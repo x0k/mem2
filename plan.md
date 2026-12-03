@@ -1,227 +1,70 @@
-# **Implementation plan: personal memory search**
+# Plan
 
-## **Goal**
+Goal: multi-user mem2 with Authelia/OIDC login, per-user memory and API keys,
+a Svelte SPA, a typed browser extension, and optional Postgres storage.
 
-Build a system that automatically captures information from different sources and makes it possible to find it later using natural-language search.
+Work items are independent unless noted. Tick a box when done; no other edits needed.
 
-The initial product is **a search interface over captured personal information**, not a note-taking app, knowledge graph, or custom memory engine.
+## 1. Authentication: OIDC / Authelia
 
-## **1. Define the MVP**
+- [ ] Replace the `MEM2_TOKEN` check in `src/auth.rs` with an `Authenticator` that returns `Principal { id, issuer, display_name }`.
+- [ ] Modes: `static` (current token, default), `oidc` (JWT via JWKS, `iss`/`aud`/`exp` checked), `forward-auth` (Authelia `Remote-User` header from trusted proxy IPs only).
+- [ ] Config: `MEM2_AUTH_MODE`, `MEM2_OIDC_ISSUER`, `MEM2_OIDC_AUDIENCE`, `MEM2_OIDC_CLIENT_ID`, `MEM2_TRUSTED_PROXIES`. Keep `MEM2_TOKEN` for static.
+- [ ] `/health` reports the auth mode; SPA and extension use it to pick a login UI.
+- [ ] Tests: expired/wrong-issuer/wrong-audience JWT rejected, spoofed forward-auth header rejected, static token still works.
 
-The user should be able to:
+## 2. Memory per user
 
-1. Capture information without manually creating notes.
-2. Search using incomplete recollections or natural-language descriptions.
-3. Find the original source.
-4. Open the source or inspect the captured content.
-5. Filter results by source and time.
+- [ ] Add `user` table and `document.user_id` with cascade delete; backfill existing rows to the default user in the migration.
+- [ ] Scope every lookup by user: hash/URL dedupe, idempotency, documents, search, tags, and the tag queue.
+- [ ] Prefilter vector KNN by user via a `user_id` metadata column; keep `?tag=` as a post-filter over user-scoped rows.
+- [ ] Add `api_key (id, user_id, name, key_hash, prefix, created_at, last_used_at, revoked_at)`; store SHA-256 + prefix only.
+- [ ] Tests: two users with the same URL/hash/tags stay isolated; cross-user id returns 404.
 
-Example:
+## 3. Abstract DB operations + Postgres
 
-> "I watched a video explaining how brushless motors control commutation."
+- [ ] Add a `Store` trait for documents, chunks, tags, idempotency and the queues; `SqliteStore` wraps current `store.rs`, `PostgresStore` uses `sqlx`.
+- [ ] Add `TextIndex` (FTS5 vs `tsvector`/`pg_trgm`) and `VectorIndex` (`vec0` vs `pgvector` halfvec/HNSW) traits; both return the same hits, hybrid merge stays in `search.rs`.
+- [ ] Keep queue claims atomic on both backends (`FOR UPDATE SKIP LOCKED` on Postgres) and keep the `body_hash` guard in `finish_tags`.
+- [ ] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both; `mem2 migrate-db` one-time copy with count/hash verification.
+- [ ] Run the same conformance tests and `scripts/e2e.sh` against both backends.
 
-The system should find the relevant video even if the user doesn't remember its title or creator.
+## 4. Svelte SPA: keys and tags
 
-**Out of scope initially:**
+- [ ] Replace `web/index.html` + `web/app.js` with a Svelte + Vite + TS app in `web/dist/`, served by axum with an SPA fallback.
+- [ ] Routes: search, document detail, tags, keys, account; OIDC PKCE login callback.
+- [ ] Key endpoints: `GET/POST/DELETE /api/keys`; create returns the secret once; revoke takes effect immediately.
+- [ ] Tag endpoints: `GET /tags` with counts, rename, delete-label-from-all, optional per-document manual tags.
+- [ ] Change `finish_tags` to preserve `kind = 'user'` rows so manual tags survive a recapture.
+- [ ] `npm run check` and `npm run build` in CI; Docker build stage emits `dist/`.
 
-- Knowledge graphs.
-- Manual note-taking and tagging.
-- User-defined memory types.
-- Social/group memory.
-- Custom event sourcing.
-- AI agents and proactive recommendations.
+## 5. API key in the browser extension
 
-## **2. Evaluate existing memory engines**
+- [ ] Replace the `MEM2_TOKEN` setting with an API key (legacy field accepted); keep it in `chrome.storage.local`, excluded from export.
+- [ ] Send `Authorization: Bearer <key>` from background, decision, options and popup code.
+- [ ] On `401`/`403` show "key revoked — open mem2 → /keys" and stop outbox retries until the key changes; keep retries for `429`/`5xx`/timeouts.
+- [ ] Optional: `chrome.identity.getAuthToken` against the same OIDC client as an SSO alternative.
+- [ ] Update `extension/README.md`; add an e2e case for capture with a generated and then revoked key.
 
-Before writing backend infrastructure, compare existing projects.
+## 6. Extension migration to TypeScript
 
-Initial candidates:
+- [ ] Add Vite + TypeScript in `extension/src/` with strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
+- [ ] Migrate in order: shared types and messages → settings → queue → policy/decision/quality → adapters → background → popup/options.
+- [ ] Optional: Svelte for popup/options only; keep the service worker framework-free.
+- [ ] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; point `scripts/e2e.sh` at `dist/`.
+- [ ] `npm run typecheck && npm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
 
-- Mimir
-- Copal
-- Mem0
-- Graphiti
+## 7. CI setup
 
-Evaluate them against the actual requirements, not their feature lists.
+- [ ] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.
+- [ ] Add frontend checks (`npm run check`, `npm run build` in `web/`) and extension checks (`npm run typecheck`, `npm run build`, Vitest in `extension/`).
+- [ ] Run `scripts/e2e.sh` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
+- [ ] Build and smoke-test the Docker image; cache Cargo and npm dependencies between runs.
 
-| Requirement                   | Importance |
-| ----------------------------- | ---------- |
-| Self-hosted                   | Critical   |
-| Small storage footprint       | Critical   |
-| API for capturing content     | Critical   |
-| Semantic search               | Critical   |
-| Full-text search              | High       |
-| Original source references    | Critical   |
-| Multiple capture integrations | High       |
-| Easy backup and migration     | High       |
-| Multi-user support            | Later      |
+## 8. Releases
 
-The objective is to find one engine that can handle extraction, indexing, and retrieval without imposing unnecessary concepts.
-
-## **3. Design the capture flow**
-
-Start with a small number of capture sources rather than trying to capture everything.
-
-Suggested order:
-
-| Source         | Captured information                        | Priority |
-| -------------- | ------------------------------------------- | -------- |
-| Browser        | URLs, titles, page text, metadata           | 1        |
-| YouTube        | URL, title, description, transcript         | 1        |
-| Documents      | Text, metadata, file reference              | 2        |
-| Desktop        | Application, window title, optional content | 3        |
-| Email and chat | Messages and attachments                    | 3        |
-
-The capture process should be automatic and require minimal user interaction.
-
-A capture adapter should:
-
-- Extract available content and metadata.
-- Preserve the original URL or file reference.
-- Submit content to the memory engine.
-- Handle duplicate captures.
-- Report failures without blocking other sources.
-
-Initially, browser history and YouTube are enough to validate the concept.
-
-## **4. Build the search interface**
-
-[Why Danswer - the biggest open source project in Enterprise Search - uses Vespa | Vespa Blog](https://images.openai.com/static-rsc-4/7oo2HACkjwO02e9XDN67Fn-3i06Tee486-s9OrDRMkkeKkc0DCs37SJavBue-upeK0MXOeKuVHr8_vdqEwp4ERlGanBLrl0FF5XwYvnWtOrOAAGGCOIoLgTzkJqZsTM7a34CN7pRcnxD1HQlfR4gjX_CanD_Nymj75n45I4GhIE?purpose=inline)
-
-[blog.vespa.ai](https://blog.vespa.ai/why-danswer-users-vespa/?utm_source=chatgpt.com)
-
-The interface should be intentionally simple.
-
-**Main search screen**
-
-- One prominent natural-language search field.
-- Recent searches.
-- Search results with title, source, date and relevant excerpt.
-- Direct link to the original source.
-
-**Search refinements**
-
-- Time range.
-- Source type.
-- Domain or application.
-
-**Result details**
-
-- Captured content or readable excerpt.
-- Original URL.
-- Capture date.
-- Related search results, if supported by the engine.
-
-Avoid building a dashboard, complex navigation, or manual organization features initially.
-
-## **5. Technical architecture**
-
-```
-┌─────────────────────────────┐
-│       Capture sources       │
-│                             │
-│ Browser   YouTube   Files   │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│       Capture adapters      │
-│                             │
-│ Extract / Normalize / Submit│
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│      Existing memory engine │
-│                             │
-│ Content storage             │
-│ Text extraction             │
-│ Embeddings                  │
-│ Full-text + semantic search │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│          Search API         │
-└──────────────┬──────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│       Search interface      │
-└─────────────────────────────┘
-```
-
-The application should own only:
-
-- Capture configuration.
-- User authentication, if not provided by the engine.
-- Search interface.
-- Minimal integration-specific metadata, if required.
-
-Don't introduce a separate database until there's a concrete requirement.
-
-## **6. Validate the system**
-
-Before expanding capture sources, test it with real usage scenarios.
-
-| Scenario                                          | Expected result                            |
-| ------------------------------------------------- | ------------------------------------------ |
-| Remember a video by its subject                   | Find the video                             |
-| Remember a web page by an approximate description | Find the page                              |
-| Search for an exact phrase                        | Find matching content                      |
-| Search for something from several months ago      | Find it using time filters                 |
-| Capture the same URL twice                        | Avoid unnecessary duplicates               |
-| Reprocess captured content                        | Preserve the original source               |
-| Restart the system                                | All captured information remains available |
-
-Also measure:
-
-- Storage consumption per captured item.
-- RAM and CPU consumption.
-- Capture latency.
-- Search latency.
-- Quality of semantic search.
-
-## **7. Suggested milestones**
-
-1. **Engine evaluation**
-
-   Run existing candidates locally. Test capture API, search quality, storage footprint and data export.
-
-2. **Capture prototype**
-
-   Implement browser and YouTube capture. Verify automatic ingestion and deduplication.
-
-3. **Search MVP**
-
-   Build a minimal interface with semantic search, filters and source previews.
-
-4. **Real-world testing**
-
-   Use it for a few weeks. Collect examples of successful and unsuccessful retrievals.
-
-5. **Expansion**
-
-   Add document and desktop capture based on actual usage.
-
-## **8. Decisions to postpone**
-
-Don't decide these prematurely:
-
-- Whether memory should be represented as events.
-- Whether to introduce a knowledge graph.
-- Whether users can share memories with groups.
-- Whether to build custom extraction models.
-- Whether to support multiple memory engines.
-- Whether to add proactive reminders and recommendations.
-
-These are potential extensions, not MVP requirements.
-
-## **Definition of success**
-
-The MVP succeeds if a user can forget where they encountered something, describe what they vaguely remember, and reliably find the original source.
-
-That's the core problem to solve. Everything else should justify itself by improving that experience.
-
-**Next step:** conduct a focused technical comparison of Mimir, Copal, Mem0 and other lightweight self-hosted alternatives, then select one for a working prototype.
-
+- [ ] Define a version scheme (semver) and keep the version in `Cargo.toml`, `extension/manifest.json` and the SPA in sync.
+- [ ] Tag-triggered workflow: build release binaries for Linux (and any other supported target), publish a Docker image, and attach artifacts with checksums to a GitHub Release.
+- [ ] Package the built extension (`extension/dist/`) as a zip for each release; document the load-unpacked path for development.
+- [ ] Generate a changelog from merged PRs, mark breaking changes and config/env changes explicitly, and document the SQLite → Postgres and static-auth → OIDC upgrade paths.
+- [ ] Publish release notes that state which backend/auth/tag migrations run at startup and how to back up before upgrading.
