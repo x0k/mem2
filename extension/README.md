@@ -28,6 +28,10 @@ Automatic capture needs access to every http(s) page, so that permission is
 granted at install time. The token is stored with `chrome.storage.local` in this
 browser profile; it is not synced and is only sent to the configured server.
 
+**Backup** exports the filters, connection settings and uploaded site registries
+as JSON and imports them into another profile. The token is never included in an
+export and an import keeps the token already configured.
+
 ## Automatic capture
 
 The worker waits for the page to settle (`Wait before reading`), extracts the
@@ -39,37 +43,147 @@ when:
   itself;
 - the host matches the **blocklist** (blocklist wins over the allowlist);
 - the mode is **Only the allowlist** and the host matches nothing there;
+- an uploaded **site registry** matches it (unless the host is explicitly
+  allowlisted);
 - the page has fewer than **Minimum characters** of text;
+- the generic extractor found mostly links, a login form or no article-like
+  content;
+- the server's decision model answers `skip` for a borderline page;
+- the page is YouTube home, search, channel or another non-video page;
 - the same URL was already captured within the **Recapture after** window.
+
+The popup explains the reason for the current page, including a recent
+automatic skip. It also has **Always allow** and **Never capture** buttons that
+add a rule for the current host, so a misclassified site can be fixed without
+opening Settings. **Always allow** removes the blocklist rules for that host and
+its subdomains first (the blocklist always wins) and then adds them to the
+allowlist, which also overrides a site registry. A broader blocklist rule — a
+parent domain or a different URL pattern — is left in place, and the popup says
+that it still wins.
 
 **Which pages?** offers two modes:
 
 - **Everything except the blocklist** — good for a personal browser.
 - **Only the allowlist** — quieter and more predictable.
 
-Patterns are one per line, blank lines and `#` comments ignored:
+Patterns are full [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern)
+strings, one per line; blank lines and `#` comments are ignored:
 
-- `example.com` — that host and its subdomains;
-- `https://example.org/docs/*` — a URL glob;
-- `*://*.example.net/*` — scheme and subdomain glob.
+- `*://example.com/*` — that host, every path;
+- `*://*.example.com/*` — every subdomain;
+- `https://example.org/docs/*` — one scheme and path;
+- `*://*.example.net/*` — any scheme, every subdomain.
 
-The defaults block the common webmail and account pages. Add your bank,
-medical portals and anything else you would not want indexed.
+The apex and its subdomains are separate patterns, so add both if you mean both.
+
+The extension ships no site list and no default blocklist. A fresh install
+captures what the readability gate accepts; add your bank, medical portals and
+anything else you would not want indexed to the blocklist, or upload a registry.
+
+### Site registries
+
+A registry is a small JSON file for a set of sites, usually a language or region.
+Upload it under **Site registries** in Settings; uploading a file with the same
+name again replaces the previous one. It is stored in the browser profile, never
+bundled with the extension, and can be included in a settings backup. Starter
+lists live in [`registries/`](../registries/) in this repository; they are not
+loaded automatically.
+
+```json
+{
+  "Webmail": [
+    { "hostname": "mail.example.com" },
+    { "hostname": "*.mail.example.com" }
+  ],
+  "Search": [
+    { "hostname": "*.example.org", "pathname": "/search*" },
+    "https://example.net/docs/*"
+  ]
+}
+```
+
+The file name is the registry name, so `en.json` becomes `en`. Top-level keys
+are categories: they only group entries inside the file, and the extension
+flattens them. Each entry is either a
+[`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) input
+object or a full URLPattern string. The apex and its subdomains are separate
+patterns: `{ "hostname": "example.com" }` does not match `www.example.com`, so
+list both when you mean both. A registry only removes pages from automatic
+capture; the popup, context menu and keyboard shortcut still capture them
+manually. An explicit allowlist entry overrides a registry rule, and the
+blocklist still wins over both.
+
+### Quality and decisions
+
+Automatic capture runs four stages, the first three in the browser:
+
+1. **User filters** — auto-capture switch, blocklist, allowlist, private hosts
+   and the mem2 server itself.
+2. **Site registries** — the optional files described above. They are the only
+   site-class policy; there is no built-in table.
+3. **Readability gate** — the generic extractor reports whether it found
+   `<main>`/`<article>`, how much text there is, link density, paragraph count and
+   whether the page has a password field. Feeds, dashboards and login screens fail
+   here even when no registry names them.
+4. **Decision model** — if the page passes both and **Ask the server's decision
+   model** is enabled, the extension sends the URL, title and readability numbers
+   to `/decide`. The server's `MEM2_CAPTURE_DECISIONS` setting decides whether the
+   model is actually called (`off`, `ambiguous` or `all`). The answer is one
+   closed `keep` / `skip` / `unsure` label; only `skip` stops the capture. A
+   timeout, a missing API key or an unavailable server means `unsure`, and the
+   local gates win.
+
+The decision request contains no page text. The URL is reduced to its path
+(no query string or fragment), so search terms and tokens in a query string are
+not sent. Decisions are cached in session storage by that URL, so reloading the
+same page does not ask twice. Site-specific extractors (currently YouTube) are
+trusted: they skip the readability gate and never call `/decide`, because the
+adapter has already identified durable content.
 
 ## Use
 
 - **Automatic** — navigate normally. The popup's **Last capture** line shows the
   most recent result.
 - **Toolbar popup** — previews the page, says whether it qualifies for automatic
-  capture, and has **Capture now** / **Save selection** overrides.
+  capture, and has **Capture now** / **Save selection** / **Highlight page**
+  overrides.
 - **Context menu** — right-click a page or a selection and choose
   **Save page to mem2** / **Save selection to mem2**.
 - **Keyboard** — <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
-  (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) captures the page.
-  Change it at `chrome://extensions/shortcuts`.
+  (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) captures the page;
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>
+  (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>) saves the selection. Change both
+  at `chrome://extensions/shortcuts`.
 
 Manual capture bypasses the filters and flashes a green badge on success, red on
 failure. Automatic capture is silent apart from the popup summary.
+
+### Outbox
+
+A capture that fails because the server is unreachable, restarting or returning a
+retryable error (timeout, `429`, `5xx`, an auth failure while the token is being
+fixed) is stored in a durable outbox instead of being lost. The worker retries it
+with the same idempotency key, so a request the server already accepted cannot
+become a duplicate. Retries back off from 30 seconds to six hours; a page capture
+replaces an older queued copy of the same URL, and a changed body gets a fresh
+key. The queue is capped at 100 items.
+
+The popup shows how many captures are waiting and a **Retry now** link. Draining
+stops at the first retryable failure so an unreachable server does not get a
+burst of requests. A permanent rejection (`400`, `413`, an invalid URL) is not
+queued: it is reported and the page is skipped for the recapture window.
+
+### Highlights
+
+**Highlight page** in the popup puts a small toolbar on the page. Select text to
+mark it; the toolbar counts the passages. **Save to mem2** sends them as one
+note (`source_type: "note"`) with a numbered list and a `Source: <page URL>`
+line. **Clear** removes the marks but keeps the toolbar; **Cancel** removes both.
+Saving uses the same outbox as every other capture, so highlights are not lost
+when the server is down.
+
+Marks live only in the current page view: a reload clears them. The highlight
+text is sent only when Save is pressed.
 
 ### Page vs. selection
 
@@ -77,15 +191,42 @@ failure. Automatic capture is silent apart from the popup summary.
 again refreshes that document in place, which is the intended behaviour for a
 page that changed.
 
-**Save selection** sends only the selected text, as a note without a URL. Sending
-the page URL would trigger mem2's canonical-URL refresh and replace the full page
-with the selection.
+**Save selection** sends the selected text as a note without a URL field, with
+`Source: <page URL>` in the body. Sending the page URL as the document URL would
+trigger mem2's canonical-URL refresh and replace the full page with the selection.
+
+## YouTube
+
+On a watch, shorts, live, embed or `youtu.be` page, the collector reads the player
+metadata and fetches the captions from the page's own session. The document is
+stored as `source_type: "video"` with the canonical
+`https://www.youtube.com/watch?v=<id>` URL, so different link forms refresh one
+document rather than creating duplicates.
+
+The body contains the channel, duration, publication date, description and a
+timestamped transcript. Caption tracks are chosen by browser language, preferring
+a manual track over an auto-generated one. Videos without captions are stored with
+their metadata and `Transcript: unavailable`; the popup shows
+`transcript: en (auto)`, `transcript: de`, or `no transcript`.
+
+Automatic capture ignores YouTube home, search, channel, playlist and other
+non-video pages. The transcript is read from the player response and
+`get_panel` data inside the page, not by scraping the visible panel, so it also
+works during in-page navigation between videos. A short video is captured even
+below **Minimum characters**, because the transcript is more meaningful than the
+page chrome.
 
 ## What is extracted
 
-The content script removes scripts, navigation, forms, sidebars and other
+The generic adapter removes scripts, navigation, forms, sidebars and other
 boilerplate, prefers `<main>` or the largest `<article>`, and collapses the
-remaining block text. It keeps the page title (`og:title`/`<title>`) and URL.
+remaining block text. It keeps the page title (`og:title`/`<title>`) and URL, and
+reports the quality numbers used by the gate. YouTube video pages use the
+metadata-and-transcript reader described above instead of the generic page text.
+
+Extraction is an adapter registry (`adapters/`). Every adapter returns the same
+normalised document (`adapter`, `trusted`, `title`, `url`, `canonicalUrl`,
+`sourceType`, `text`, `quality`), so the worker does not contain site branches.
 
 Text is capped at 900,000 UTF-8 bytes so the JSON request fits mem2's default
 1 MiB body limit. A longer page is truncated at a character boundary and the
@@ -96,9 +237,18 @@ cannot be scripted and are never captured.
 
 | File | Purpose |
 | --- | --- |
-| `manifest.json` | MV3 manifest: host permissions, scripting, storage, context menus. |
-| `settings.js` | defaults, pattern matching, filter decisions, seen/last storage. |
-| `background.js` | extraction, automatic capture, capture requests, menus, shortcut. |
-| `popup.html`, `popup.js` | preview, filter verdict, manual capture, last result. |
-| `options.html`, `options.js` | connection, capture filters, health check. |
+| `manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
+| `settings.js` | defaults, pattern matching, filter decisions, seen/skip/last storage. |
+| `queue.js` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |
+| `policy.js` | user-uploaded site registries: validation, storage, compiled matching. |
+| `quality.js` | readability gate and the compact quality summary sent to `/decide`. |
+| `decision.js` | URL-only `/decide` client, session cache, fail-open behaviour. |
+| `highlighter.js` | page-side highlight mode: floating toolbar, marks, save-as-note. |
+| `adapters/index.js` | adapter registry and document reading. |
+| `adapters/generic.js` | generic readable-page extractor and selection reader. |
+| `adapters/youtube.js` | YouTube page-side transcript extractor and adapter. |
+| `background.js` | automatic capture pipeline, outbox, site rules, menus, shortcuts. |
+| `youtube.js` | YouTube URL parsing, canonical links, transcript grouping and document building. |
+| `popup.html`, `popup.js` | preview, policy/quality verdict, site rules, outbox, last result. |
+| `options.html`, `options.js` | connection, filters, decision toggle, backup, health check. |
 | `style.css` | shared dark UI. |

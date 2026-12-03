@@ -86,8 +86,14 @@ pub struct DecisionsClient {
 
 impl DecisionsClient {
     pub fn new(cfg: &Config) -> Result<Self> {
+        Self::with_timeout(cfg, cfg.tag_timeout)
+    }
+
+    /// The same client with a different request budget. Capture decisions use a
+    /// shorter timeout than background tagging, because the collector is waiting.
+    pub fn with_timeout(cfg: &Config, timeout: Duration) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(cfg.tag_timeout)
+            .timeout(timeout)
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| anyhow!("build decisions HTTP client: {e}"))?;

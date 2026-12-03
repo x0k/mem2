@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+
+# Build a release binary against Debian bookworm's glibc. The runtime is the
+# matching distroless image: glibc and libgcc_s are present, but there is no
+# shell, package manager or curl.
+FROM rust:1.95-slim-bookworm AS build
+
+WORKDIR /src
+
+# Bundled SQLite and the sqlite-vec amalgamation are compiled by `cc`, so the
+# builder needs a C toolchain. Nothing here is linked into the runtime image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Compile dependencies in their own layer. A stub `main` is enough for Cargo to
+# resolve and build everything in Cargo.lock; the real source replaces it below,
+# so only the mem2 crate itself is rebuilt when the code changes.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --release --locked --bin mem2 \
+    && rm -rf src
+
+COPY src ./src
+COPY web ./web
+RUN cargo build --release --locked --bin mem2 \
+    && mkdir -p /data \
+    && chown 10001:10001 /data
+
+# cc-debian12 is the Debian 12 variant with glibc and libgcc_s. It already
+# includes ca-certificates and tzdata, so HTTPS calls work without a package
+# manager. There is no shell: the health check must use the exec form below.
+FROM gcr.io/distroless/cc-debian12 AS runtime
+
+COPY --from=build /src/target/release/mem2 /usr/local/bin/mem2
+COPY --from=build --chown=10001:10001 /data /data
+
+# Numeric uid/gid: distroless has no useradd, and the image does not need a
+# /etc/passwd entry for the service.
+USER 10001:10001
+WORKDIR /data
+
+# Listen on all interfaces inside the container; publish it on the host with
+# `-p 127.0.0.1:8799:8799` and put TLS in front. MEM2_TOKEN is required at run
+# time and is deliberately not baked into the image.
+ENV MEM2_ADDR=0.0.0.0:8799 \
+    MEM2_DB=/data/mem2.db
+
+EXPOSE 8799
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/mem2", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/mem2"]

@@ -60,6 +60,17 @@
           </span>
         </label>
 
+        <label class="check">
+          <input id="decisions" type="checkbox" />
+          <span>
+            Ask the server's decision model about borderline pages
+            <span class="meta">
+              — sends only the page URL, title and readability numbers; the
+              page text stays in this browser unless it is captured.
+            </span>
+          </span>
+        </label>
+
         <fieldset class="choice">
           <legend>Which pages?</legend>
 
@@ -86,7 +97,7 @@
             id="allowlist"
             rows="4"
             spellcheck="false"
-            placeholder="example.com&#10;https://docs.example.org/guide/*"
+            placeholder="*://example.com/*&#10;*://*.example.com/*"
           ></textarea>
         </label>
 
@@ -96,15 +107,15 @@
             id="blocklist"
             rows="5"
             spellcheck="false"
-            placeholder="mail.google.com&#10;*://*.bank.example/*"
+            placeholder="*://mail.google.com/*&#10;*://*.bank.example/*"
           ></textarea>
         </label>
 
         <p class="hint">
-          One pattern per line. A bare domain matches that host and its
-          subdomains; a URL glob matches the whole URL. Blocklist entries win
-          over the allowlist. The mem2 server itself and private/local addresses
-          are always skipped.
+          One URLPattern per line, for example <code>*://example.com/*</code>.
+          Add <code>*://*.example.com/*</code> to cover subdomains. Blocklist
+          entries win over the allowlist. The mem2 server itself and
+          private/local addresses are always skipped.
         </p>
 
         <div class="grid">
@@ -133,6 +144,72 @@
         <div class="actions">
           <button id="save-filters">Save filters</button>
           <button id="reset" class="secondary">Reset filters</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Site registries</h2>
+        <p class="meta">
+          Optional lists of sites to skip automatically, for example regional
+          webmail, portals and search pages. Upload one file per list, named for
+          what it covers (for example English sites and Russian sites). The
+          extension ships no lists and uses only what you upload.
+        </p>
+        <div class="actions">
+          <button id="registry-upload" class="secondary" type="button">
+            Upload registry
+          </button>
+          <input
+            id="registry-file"
+            type="file"
+            accept="application/json,.json"
+            hidden
+          />
+        </div>
+        <ul id="registries" class="registry-list"></ul>
+        <p class="hint" id="registry-empty">No registries loaded.</p>
+        <details class="registry-format">
+          <summary>Registry format</summary>
+          <pre>{
+  "Webmail": [
+    { "hostname": "mail.example.com" },
+    { "hostname": "*.mail.example.com" }
+  ],
+  "Search": [
+    { "hostname": "*.example.org", "pathname": "/search*" },
+    "https://example.net/docs/*"
+  ]
+}</pre>
+          <p class="hint">
+            Top-level keys are categories, only for grouping in the file. The
+            file name becomes the registry name. Each entry is a URLPattern
+            input object or a full URLPattern string. The apex and its
+            subdomains are separate patterns. Uploading the same file name again
+            replaces that registry. A registry only removes pages from automatic
+            capture; manual capture always works.
+          </p>
+        </details>
+      </section>
+
+      <section>
+        <h2>Backup</h2>
+        <p class="meta">
+          Move your filters, connection settings and site registries to another
+          browser profile. The token is never included in an export.
+        </p>
+        <div class="actions">
+          <button id="export" class="secondary" type="button">
+            Export settings
+          </button>
+          <button id="import" class="secondary" type="button">
+            Import settings
+          </button>
+          <input
+            id="import-file"
+            type="file"
+            accept="application/json,.json"
+            hidden
+          />
         </div>
       </section>
 

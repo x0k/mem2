@@ -25,6 +25,7 @@ pub mod auth;
 pub mod capture;
 pub mod chunk;
 pub mod config;
+pub mod decide;
 pub mod discover;
 pub mod embed;
 pub mod error;

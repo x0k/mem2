@@ -3,7 +3,13 @@
   "name": "mem2 collector",
   "version": "0.2.0",
   "description": "Automatically send the pages you read to your mem2 instance.",
-  "permissions": ["scripting", "storage", "contextMenus"],
+  "permissions": [
+    "scripting",
+    "storage",
+    "unlimitedStorage",
+    "contextMenus",
+    "alarms"
+  ],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",
@@ -24,6 +30,13 @@
         "mac": "Command+Shift+M"
       },
       "description": "Capture the current page now"
+    },
+    "capture-selection": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "Command+Shift+U"
+      },
+      "description": "Save the current selection to mem2"
     }
   }
 }

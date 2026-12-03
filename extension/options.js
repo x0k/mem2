@@ -5,9 +5,17 @@
 
 import {
   DEFAULT_SETTINGS,
+  compilePattern,
   getSettings,
   saveSettings,
 } from "./settings.js";
+import {
+  MAX_REGISTRY_BYTES,
+  parseStoredRegistry,
+  readRegistries,
+  registryFromFile,
+  saveRegistries,
+} from "./policy.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,7 +48,7 @@ function parseServer() {
   return url.origin;
 }
 
-/// One pattern per line; blank lines and # comments are ignored.
+/// One URLPattern per line; blank lines and # comments are ignored.
 function parseList(value) {
   const seen = new Set();
   for (const line of String(value || "").split(/\r?\n/)) {
@@ -48,6 +56,11 @@ function parseList(value) {
     if (!pattern || pattern.startsWith("#")) continue;
     if (/\s/.test(pattern)) {
       throw new Error(`Patterns cannot contain spaces: ${pattern}`);
+    }
+    if (!compilePattern(pattern)) {
+      throw new Error(
+        `Not a usable URLPattern: ${pattern}. Use a full pattern such as *://example.com/*.`,
+      );
     }
     seen.add(pattern);
   }
@@ -74,6 +87,7 @@ function collect() {
     allowlist: parseList($("allowlist").value),
     blocklist: parseList($("blocklist").value),
     minChars: numberField("minChars", 0, 1_000_000, DEFAULT_SETTINGS.minChars),
+    decisions: $("decisions").checked,
     delaySeconds: numberField("delaySeconds", 0, 15, DEFAULT_SETTINGS.delaySeconds),
     recaptureMinutes: numberField(
       "recaptureMinutes",
@@ -93,6 +107,7 @@ function fill(settings) {
   $("allowlist").value = (settings.allowlist || []).join("\n");
   $("blocklist").value = (settings.blocklist || []).join("\n");
   $("minChars").value = String(settings.minChars);
+  $("decisions").checked = settings.decisions !== false;
   $("delaySeconds").value = String(settings.delaySeconds);
   $("recaptureMinutes").value = String(settings.recaptureMinutes);
 }
@@ -177,9 +192,150 @@ function resetFilters() {
   $("allowlist").value = DEFAULT_SETTINGS.allowlist.join("\n");
   $("blocklist").value = DEFAULT_SETTINGS.blocklist.join("\n");
   $("minChars").value = String(DEFAULT_SETTINGS.minChars);
+  $("decisions").checked = DEFAULT_SETTINGS.decisions !== false;
   $("delaySeconds").value = String(DEFAULT_SETTINGS.delaySeconds);
   $("recaptureMinutes").value = String(DEFAULT_SETTINGS.recaptureMinutes);
   setStatus("Default filters restored; press Save to apply them.", "");
+}
+
+async function renderRegistries() {
+  const registries = await readRegistries();
+  const list = $("registries");
+  list.textContent = "";
+  for (const registry of registries) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = `${registry.name} · ${
+      registry.patterns.length
+    } pattern${registry.patterns.length === 1 ? "" : "s"}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      removeRegistry(registry.id).catch((error) =>
+        setStatus(String(error.message || error), "err"),
+      );
+    });
+    item.append(label, remove);
+    list.appendChild(item);
+  }
+  $("registry-empty").hidden = registries.length > 0;
+}
+
+async function removeRegistry(id) {
+  const registries = (await readRegistries()).filter(
+    (registry) => registry.id !== id,
+  );
+  await saveRegistries(registries);
+  await renderRegistries();
+  setStatus("Registry removed.", "ok");
+}
+
+async function uploadRegistry(file) {
+  if (file.size > MAX_REGISTRY_BYTES) {
+    throw new Error(
+      `That file is larger than ${Math.round(
+        MAX_REGISTRY_BYTES / 1024,
+      )} KiB.`,
+    );
+  }
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (_) {
+    throw new Error("That file is not valid JSON.");
+  }
+  const registry = registryFromFile(data, file.name);
+  const existing = await readRegistries();
+  // The name is the identity: uploading a corrected list with the same name
+  // replaces the old one instead of stacking two sets of rules that may disagree.
+  const key = (entry) => entry.name.trim().toLowerCase();
+  const replaced = existing.find((entry) => key(entry) === key(registry));
+  const next = replaced
+    ? existing.map((entry) =>
+        key(entry) === key(registry) ? { ...registry, id: entry.id } : entry,
+      )
+    : [registry, ...existing];
+  await saveRegistries(next);
+  await renderRegistries();
+  setStatus(
+    `${
+      replaced ? "Replaced" : "Added"
+    } “${registry.name}” · ${registry.patterns.length} pattern${
+      registry.patterns.length === 1 ? "" : "s"
+    }.`,
+    "ok",
+  );
+}
+
+async function exportSettings() {
+  const [settings, registries] = await Promise.all([
+    getSettings(),
+    readRegistries(),
+  ]);
+  const data = {
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    settings: { ...settings, token: "" },
+    registries,
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `mem2-collector-${new Date().toISOString().slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  setStatus("Exported settings without the token.", "ok");
+}
+
+async function importSettings(file) {
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (_) {
+    throw new Error("That file is not valid JSON.");
+  }
+  const incoming = data && data.settings ? data.settings : data;
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+    throw new Error("That file does not contain settings.");
+  }
+  let registries = null;
+  if (data && data.registries !== undefined) {
+    if (!Array.isArray(data.registries)) {
+      throw new Error("The registries field must be an array.");
+    }
+    registries = data.registries.map((entry) => {
+      const parsed = parseStoredRegistry(entry);
+      return {
+        ...parsed,
+        id: String(entry.id || crypto.randomUUID()),
+        addedAt: Number(entry.addedAt) || Date.now(),
+      };
+    });
+  }
+
+  const current = await getSettings();
+  // A token is profile-specific; never replace the working one with a blank or
+  // exported placeholder.
+  const merged = { ...current, ...incoming, token: current.token };
+  await saveSettings(merged);
+  if (registries) {
+    await saveRegistries(registries);
+    await renderRegistries();
+  }
+  fill(await getSettings());
+  setStatus(
+    registries
+      ? `Imported settings and ${registries.length} site registr${
+          registries.length === 1 ? "y" : "ies"
+        }. Your token was kept.`
+      : "Imported settings. Your token was kept.",
+    "ok",
+  );
 }
 
 async function init() {
@@ -195,8 +351,34 @@ async function init() {
     test().catch((error) => setStatus(String(error.message || error), "err"));
   });
   $("reset").addEventListener("click", resetFilters);
+  $("export").addEventListener("click", () => {
+    exportSettings().catch((error) =>
+      setStatus(String(error.message || error), "err"),
+    );
+  });
+  $("import").addEventListener("click", () => $("import-file").click());
+  $("import-file").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    importSettings(file).catch((error) =>
+      setStatus(String(error.message || error), "err"),
+    );
+  });
+  $("registry-upload").addEventListener("click", () =>
+    $("registry-file").click(),
+  );
+  $("registry-file").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    uploadRegistry(file).catch((error) =>
+      setStatus(String(error.message || error), "err"),
+    );
+  });
 
   fill(await getSettings());
+  await renderRegistries();
 }
 
 init().catch((error) => setStatus(String(error.message || error), "err"));

@@ -11,6 +11,7 @@ One executable, one SQLite file, one process:
 ```text
 client (browser extension / CLI / curl)
    │  POST /capture      body text already extracted at the edge
+   │  POST /decide       should the collector capture this URL? (metadata only)
    │  GET  /search       text | semantic | hybrid
    │  POST /discover     proxy one web search, store nothing
    ▼
@@ -35,8 +36,12 @@ nothing from more runtime threads while paying for their stacks, so `main` uses
 
 `/discover` is the exception to "the server never fetches": it proxies one call to
 the configured search endpoint, returns the results, and writes nothing. Capturing
-one is still an explicit `POST /capture`. Neither the query nor the result text is
-logged.
+one is still a `POST /capture`. Neither the query nor the result text is logged.
+
+The collector decides whether a page is worth sending; the server only sees the
+eventual `POST /capture` (and, for ambiguous pages, a URL/title/readability summary
+in `POST /decide`). A page the local gates or decision model rejects is never sent,
+so automatic capture does not make the archive a browsing-history log.
 
 The dependency direction is one-way, documented in `src/lib.rs`: nothing in the
 leaf modules (`store`, `vec`, `chunk`, `url`, `time`) knows HTTP exists. That is why
@@ -58,6 +63,7 @@ server and without a network.
 | `vec` | int8 quantisation, vec0 insert/KNN |
 | `embed` | OpenAI-compatible client, retry policy, the background worker |
 | `discover` | the `/discover` proxy: `SearchSource` trait, `HttpSearch`, validation |
+| `decide` | URL-only `/decide` request/response, confidence short-circuit, fail-open |
 | `tag` | decisions client, closed-label questions, the background tag worker |
 | `http` | routes, auth, JSON shapes, limits — a translation layer and nothing else |
 | `ui` | `web/index.html` + `web/app.js`, `include_str!`'d into the binary |
@@ -277,6 +283,33 @@ Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
 an empty list. The `?tag=` search filter matches a label in any kind and is applied
 after the candidate legs, so it behaves the same in text, semantic and hybrid mode.
 
+## Capture decisions
+
+Automatic capture is a policy question, and the browser answers most of it without
+the server: user filters, optional site registries uploaded by the user, a
+readability gate and the recapture window. No site list is bundled. `POST /decide`
+is the second stage for candidates that survive those gates.
+
+Privacy shaped the request: it carries the URL (query string and fragment removed),
+the title, the source type and the readability numbers. It does not carry page text,
+so an article is not uploaded just to ask whether it is worth keeping. Site
+adapters are trusted and skip `/decide` entirely; a YouTube video, for example, is
+already known to be durable content.
+
+`MEM2_CAPTURE_DECISIONS` controls how much the server asks the model:
+
+- `off` — never call it; the route answers `unsure` and the local gates win;
+- `ambiguous` — answer confidently classified pages (`article`/`main`, enough text,
+  low link density, trusted adapters) without a model call, and ask about the rest;
+- `all` — ask about every candidate.
+
+The model answers one closed question (`capture`: `keep` / `skip` / `unsure`)
+through the same decisions proxy the tag worker uses. An unknown label becomes
+`unsure`, not a new action. Only an explicit `skip` stops a capture. A missing key,
+disabled endpoint, timeout or upstream error returns `degraded: true` and `unsure`:
+a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SECS`
+(default 8) keeps the waiting browser from hanging.
+
 ## HTTP surface
 
 | Route | Auth | Purpose |
@@ -286,6 +319,7 @@ after the candidate legs, so it behaves the same in text, semantic and hybrid mo
 | `POST /capture` | token | store captured text |
 | `GET /search`, `POST /search` | token | text / semantic / hybrid, including `tag` |
 | `POST /discover` | token | proxy one web search, persist nothing |
+| `POST /decide` | token | classify one candidate from URL, title and readability numbers; closed label |
 | `GET /tags` | token | tag labels and document counts |
 | `GET /documents` | token | list, newest first, `limit` ≤ 200 |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | token | read (with body and tags) / remove |
@@ -374,9 +408,11 @@ snapshot stays searchable after the original page changes or disappears.
 
 **Discovery is a proxy, not a crawler.** `/discover` makes one explicit call to the
 configured search endpoint and returns what came back; it stores nothing and logs no
-query text. The only write is still the user's `POST /capture`. That keeps the
+query text. The only write is still a client's `POST /capture`. That keeps the
 network surface to two known endpoints (embeddings and decisions/search) and keeps
-the "nothing happens to my archive without an explicit action" property.
+the property that matters: nothing is fetched or stored on the server's initiative.
+The client may capture automatically, but the decision to send a page is made at the
+edge, where the user can see and override it.
 
 **Tags are derived, never authoritative.** `document_tag` is rebuilt by a worker
 from the body, so a body refresh clears it; the labels come from closed sets and a

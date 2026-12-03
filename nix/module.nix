@@ -62,8 +62,10 @@ in
         `head -c16 /dev/urandom | hexdump -e '16/1 "%02x"'`), `OPENAI_API_KEY`,
         `OPENAI_BASE_URL`, `EMBED_MODEL`, `EMBED_DIM`. Optional extras:
         `MEM2_TAGGING`, `MEM2_TOPICS` and `MEM2_DECISIONS_MODEL` control background
-        tagging; `MEM2_DISCOVER_TIMEOUT_SECS` bounds `/discover`. Both features use
-        `OPENAI_API_KEY` and are unavailable without it.
+        tagging; `MEM2_CAPTURE_DECISIONS` and `MEM2_DECIDE_TIMEOUT_SECS` control
+        the `/decide` route used by automatic capture; `MEM2_DISCOVER_TIMEOUT_SECS`
+        bounds `/discover`. All three features use `OPENAI_API_KEY` and are
+        unavailable without it.
 
         Keep it mode `600` and owned by root, for example
         `/run/secrets/mem2.env` or `/etc/mem2/env` created with

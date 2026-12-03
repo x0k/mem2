@@ -1,0 +1,196 @@
+// Durable outbox for captures that could not reach the server.
+//
+// An always-on collector has to survive a sleeping laptop, a restart or a server
+// that is briefly down. A capture that fails with a retryable error is stored
+// here with its idempotency key, so the eventual retry is the same request the
+// server may already have accepted. The worker drains the queue on an alarm and
+// on startup; the popup can drain it on demand.
+//
+// Items live in chrome.storage.local, not session storage: a queued page must
+// survive a browser restart. The queue is capped so a broken server cannot grow
+// storage forever.
+
+export const QUEUE_KEY = "mem2.queue";
+export const QUEUE_ALARM = "mem2-queue";
+
+export const MAX_ITEMS = 100;
+export const MAX_ATTEMPTS = 12;
+
+const BASE_DELAY_MS = 30_000;
+const MAX_DELAY_MS = 6 * 60 * 60 * 1000;
+// A long outage should not turn chrome.storage.local into a page archive. The
+// newest items win; older ones are dropped.
+const MAX_BYTES = 32 * 1024 * 1024;
+
+function payloadBytes(item) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(item.payload)).length;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function fit(items) {
+  const kept = [];
+  let bytes = 0;
+  for (const item of items.slice(0, MAX_ITEMS)) {
+    const size = payloadBytes(item);
+    if (kept.length && bytes + size > MAX_BYTES) break;
+    kept.push(item);
+    bytes += size;
+  }
+  return kept;
+}
+
+function isItem(value) {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      value.payload &&
+      typeof value.payload === "object" &&
+      typeof value.key === "string" &&
+      value.key,
+  );
+}
+
+/// The queue, newest first. Corrupt entries are ignored rather than breaking the
+/// collector on every load.
+export async function readQueue() {
+  try {
+    const stored = await chrome.storage.local.get(QUEUE_KEY);
+    const items = stored[QUEUE_KEY];
+    return Array.isArray(items) ? items.filter(isItem) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function writeQueue(items) {
+  await chrome.storage.local.set({ [QUEUE_KEY]: fit(items) });
+}
+
+/// A page capture is identified by its canonical URL, a selection by its body.
+/// Capturing the same page again while offline replaces the older queued copy
+/// instead of stacking duplicates.
+function identity(item) {
+  const payload = item.payload || {};
+  if (payload.url) return `url:${payload.url}`;
+  return `body:${payload.body || ""}`;
+}
+
+export function retryDelay(attempts) {
+  // `attempts` is the count after this failure: the first retry waits 30s.
+  const exponent = Math.max(0, Math.min(10, (Number(attempts) || 0) - 1));
+  return Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** exponent);
+}
+
+/// Statuses worth retrying. Auth failures are included on purpose: the token may
+/// be fixed while the page is still in the outbox, and the delay grows quickly.
+export function isRetryableStatus(status) {
+  return (
+    status === 401 ||
+    status === 403 ||
+    status === 408 ||
+    status === 425 ||
+    status === 429 ||
+    status >= 500
+  );
+}
+
+export async function enqueue(entry) {
+  const items = await readQueue();
+  const payload = entry.payload;
+  const item = {
+    id: entry.id || crypto.randomUUID(),
+    key: entry.key || crypto.randomUUID(),
+    payload,
+    mode: entry.mode || "page",
+    title: entry.title || "",
+    url: entry.url || "",
+    sourceUrl: entry.sourceUrl || "",
+    createdAt: Date.now(),
+    attempts: 0,
+    nextAt: Date.now(),
+    lastError: String(entry.error || "").slice(0, 200),
+  };
+
+  const id = identity(item);
+  const previous = items.find((existing) => identity(existing) === id);
+  // Keep the old key when the request is byte-for-byte the same: the server may
+  // have accepted it before the response was lost, and a replay must not create
+  // a second document. A changed body gets a fresh key.
+  if (
+    previous &&
+    previous.payload &&
+    previous.payload.body === payload.body
+  ) {
+    item.key = previous.key;
+  }
+
+  const rest = items.filter((existing) => identity(existing) !== id);
+  rest.unshift(item);
+  const pruned = rest.slice(0, MAX_ITEMS);
+  await writeQueue(pruned);
+  await scheduleAlarm(pruned);
+  return item;
+}
+
+export async function removeQueued(id) {
+  const items = await readQueue();
+  const rest = items.filter((item) => item.id !== id);
+  if (rest.length !== items.length) {
+    await writeQueue(rest);
+    await scheduleAlarm(rest);
+  }
+}
+
+/// Adds one failure to an item and moves it into the future. Returns the updated
+/// item, or null when it was already removed.
+export async function markRetry(id, error) {
+  const items = await readQueue();
+  const item = items.find((entry) => entry.id === id);
+  if (!item) return null;
+  item.attempts = (Number(item.attempts) || 0) + 1;
+  item.lastError = String(error || "").slice(0, 200);
+  item.nextAt = Date.now() + retryDelay(item.attempts);
+  await writeQueue(items);
+  await scheduleAlarm(items);
+  return item;
+}
+
+/// Items that are due now, oldest first. The worker stops at the first network
+/// failure so an unreachable server does not get a burst of requests.
+export async function dueQueue(now = Date.now()) {
+  const items = await readQueue();
+  return items
+    .filter((item) => Number(item.nextAt || 0) <= now)
+    .sort((a, b) => Number(a.nextAt || 0) - Number(b.nextAt || 0));
+}
+
+export async function queueInfo() {
+  const items = await readQueue();
+  const nextAt = items.length
+    ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
+    : null;
+  return { count: items.length, nextAt };
+}
+
+/// One alarm for the next due item, not a permanent once-a-minute wakeup. On a
+/// low-end machine an idle collector should cost nothing.
+export async function scheduleAlarm(items) {
+  if (!chrome.alarms) return;
+  const nextAt = items.length
+    ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
+    : Infinity;
+  try {
+    if (!Number.isFinite(nextAt)) {
+      await chrome.alarms.clear(QUEUE_ALARM);
+      return;
+    }
+    await chrome.alarms.create(QUEUE_ALARM, {
+      when: Math.max(Date.now() + 1_000, nextAt),
+    });
+  } catch (_) {
+    // Alarm scheduling is best effort; the startup drain still runs.
+  }
+}

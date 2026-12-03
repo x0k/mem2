@@ -13,7 +13,8 @@ no crawler, no daemon.
 
 The server **never fetches a source URL**. The browser extension, a CLI or a
 script extracts the page at the edge and POSTs the text; the URL is stored for
-provenance. Capture is always an explicit action.
+provenance. Capture happens at the edge, either automatically while you browse or
+as an explicit action.
 
 ## Quick start
 
@@ -44,16 +45,33 @@ The bundled UI at `/` has capture, search, filters, tags and Discover.
 Chromium browsers. Load it unpacked, enter the server URL and `MEM2_TOKEN` in its
 settings, and pages are captured automatically as you read.
 
-Filters decide what qualifies: an allowlist or blocklist of hosts/URL globs, a
-minimum text length, and a recapture window. The toolbar popup previews the page,
-shows whether it qualifies, and has manual **Capture now** / **Save selection**
-overrides. The right-click menu and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
-also capture immediately.
+Filters decide what qualifies: an allowlist or blocklist of URLPatterns, optional
+site registries you upload yourself (for example an English or Russian list —
+none are bundled; starter files live in [`registries/`](registries/)), a
+readability gate, and a recapture window. Borderline
+pages can be sent to the server's decision model; it sees the URL (without its
+query string), title and readability numbers, never the page text. If the model
+is unavailable, the local gates win. The toolbar popup previews the page, shows
+whether and why it qualifies, and has manual **Capture now** / **Save selection**
+/ **Highlight page** overrides plus **Always allow** / **Never capture** rules for
+the current site. The right-click menu and
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> also capture immediately;
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> saves the selection.
 
 - **Save page** sends the readable text and URL, so re-capturing refreshes the
   same document.
 - **Save selection** sends the selected text as a note without a URL, so it
-  cannot overwrite the full page.
+  cannot overwrite the full page; the source URL goes in the body.
+- **Highlights** — mark several passages on a page and save them together as one
+  note with the source URL.
+- **Outbox** — a capture that cannot reach the server is retried from a durable
+  queue with the same idempotency key, so a sleeping laptop or a restart does
+  not lose pages.
+- **Backup** — settings and site registries can be exported and imported without
+  the token.
+- **YouTube videos** are stored as `source_type: "video"` with the title,
+  channel, description, duration and timestamped transcript. Home, search and
+  channel pages are skipped automatically; opening a video captures it.
 
 See [`extension/README.md`](extension/README.md) for install and filter details.
 
@@ -67,6 +85,7 @@ Every route except `/health`, `/` and `/app.js` takes
 | `POST /capture` | Store text. `201` created, `200` updated or duplicate. Supports `Idempotency-Key`. |
 | `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `tag`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
+| `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
 | `GET /tags` | Tag labels and document counts. |
 | `GET /documents` | List newest first. |
 | `GET /documents/{id}` | One document, with body and tags. |
@@ -92,9 +111,43 @@ variable. The full set is documented in [`.env.example`](.env.example).
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible server. |
 | `EMBED_MODEL` / `EMBED_DIM` | `bge-m3` / `1024` | Pinned in the database; a mismatch is a startup error. |
 | `MEM2_TAGGING` | `1` | `0` disables the background tag worker. |
+| `MEM2_CAPTURE_DECISIONS` | `ambiguous` | `off`, `ambiguous` or `all`; how much `/decide` may ask the model. |
+| `MEM2_DECIDE_TIMEOUT_SECS` | `8` | Capture-decision budget; a timeout falls back to the local gates. |
 | `MEM2_TOPICS` | `technology,science,health,money,culture,other` | `label` or `label=description`, 2–12 entries. |
 
 Secrets are never logged; `Config`'s `Debug` prints only their lengths.
+
+## Docker
+
+The image is a two-stage build: Rust compiles a release binary, and the runtime
+is [`distroless/cc-debian12`](https://github.com/GoogleContainerTools/distroless)
+— glibc, libgcc and CA certificates, but no shell, package manager or `curl`. It
+runs as uid/gid `10001` and is about 31 MB.
+
+```sh
+docker build -t mem2 .
+
+docker run -d --name mem2 \
+  -p 127.0.0.1:8799:8799 \
+  -v mem2-data:/data \
+  --env-file .env \
+  -e MEM2_ADDR=0.0.0.0:8799 \
+  -e MEM2_DB=/data/mem2.db \
+  mem2
+```
+
+The image already sets `MEM2_ADDR=0.0.0.0:8799` and `MEM2_DB=/data/mem2.db`, but
+`.env` from the repository sets both to host values, so the two `-e` flags above
+override them. Drop those lines from your env file instead if you prefer. The
+database lives in the `/data` volume; with a bind mount, make the directory
+writable by uid `10001` (`chown 10001:10001 ./data`).
+
+`MEM2_TOKEN` is required and is read from the environment at run time, never
+baked into the image. Publish the port on loopback and put TLS in front, exactly
+as for a native install. `docker inspect --format '{{.State.Health.Status}}' mem2`
+reports the `/health` check, which runs `mem2 --healthcheck` inside the container.
+The distroless runtime has no shell, so `docker exec mem2 sh` does not work; use
+`docker logs mem2`, the API or `docker inspect` instead.
 
 ## Development
 

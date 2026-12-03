@@ -9,14 +9,16 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use mem2::Shared;
-use mem2::config::Config;
+use mem2::config::{CaptureDecisions, Config};
 use mem2::discover::{self, HttpSearch, SearchSource};
 use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
 use mem2::migrate::{self, with_conn};
 use mem2::store;
-use mem2::tag::{DecisionsClient, Worker as TagWorker};
+use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
+
+mod health;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -24,6 +26,11 @@ async fn main() -> Result<()> {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("mem2 {}", mem2::VERSION);
         return Ok(());
+    }
+    // For the distroless image, which has no curl: a container health check is
+    // this same binary asking the running service for /health.
+    if args.iter().any(|a| a == "--healthcheck") {
+        return health::check();
     }
 
     init_tracing();
@@ -118,6 +125,27 @@ async fn main() -> Result<()> {
         }
     };
 
+    // Capture decisions share the decisions endpoint but have their own, shorter
+    // timeout. The route still exists without a client; it answers degraded and the
+    // extension falls back to its local policy.
+    let decide: Option<Arc<dyn DecisionSource>> = if cfg.capture_decisions != CaptureDecisions::Off
+        && cfg.embeddings_available()
+    {
+        match DecisionsClient::with_timeout(&cfg, cfg.decide_timeout) {
+            Ok(client) => Some(Arc::new(client)),
+            Err(e) => {
+                tracing::warn!(error = %e, "could not build the capture-decision client; /decide will answer degraded");
+                None
+            }
+        }
+    } else if cfg.capture_decisions == CaptureDecisions::Off {
+        tracing::info!("capture decisions disabled by MEM2_CAPTURE_DECISIONS");
+        None
+    } else {
+        tracing::warn!("OPENAI_API_KEY is not set: capture decisions are disabled");
+        None
+    };
+
     // Tagging shares the embeddings key: without one, the decisions endpoint could
     // not be called either. `MEM2_TAGGING=0` is the explicit opt-out.
     if cfg.tagging && cfg.embeddings_available() {
@@ -138,7 +166,10 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
     }
 
-    let state = AppState::new(db.clone(), cfg.clone(), embedder, wake).with_discover(discover);
+    let mut state = AppState::new(db.clone(), cfg.clone(), embedder, wake).with_discover(discover);
+    if let Some(decide) = decide {
+        state = state.with_decide(decide);
+    }
     let server = http::serve(state, listener, shutdown_rx.clone());
 
     tokio::select! {

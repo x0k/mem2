@@ -7,6 +7,7 @@
 export const SETTINGS_KEY = "mem2.settings";
 export const LAST_KEY = "mem2.last";
 export const SEEN_KEY = "mem2.seen";
+export const SKIP_KEY = "mem2.skips";
 
 export const DEFAULT_SETTINGS = {
   serverUrl: "http://127.0.0.1:8799",
@@ -16,18 +17,15 @@ export const DEFAULT_SETTINGS = {
   autoCapture: true,
   mode: "all", // "all" (everything except the blocklist) or "allowlist"
   allowlist: [],
-  blocklist: [
-    "mail.google.com",
-    "accounts.google.com",
-    "outlook.office.com",
-    "outlook.live.com",
-    "web.whatsapp.com",
-    "web.telegram.org",
-    "discord.com",
-    "app.slack.com",
-  ],
+  // No bundled site list. Registries are uploaded by the user (see policy.js);
+  // the blocklist starts empty for the same reason.
+  blocklist: [],
   // Pages shorter than this are not captured automatically. 0 disables the check.
   minChars: 500,
+  // Ask the server's decision model about candidates that pass the local gates.
+  // The server's MEM2_CAPTURE_DECISIONS still controls off/ambiguous/all; this
+  // switch is the browser-side privacy opt-out.
+  decisions: true,
   // Give client-rendered pages a moment to settle before extracting.
   delaySeconds: 2,
   // Do not auto-capture the same URL again within this window. 0 means once per
@@ -61,6 +59,7 @@ export async function getSettings() {
     allowlist: list(merged.allowlist),
     blocklist: list(merged.blocklist),
     minChars: int(merged.minChars, DEFAULT_SETTINGS.minChars, 0, 1_000_000),
+    decisions: merged.decisions !== false,
     delaySeconds: int(merged.delaySeconds, DEFAULT_SETTINGS.delaySeconds, 0, 15),
     recaptureMinutes: int(
       merged.recaptureMinutes,
@@ -121,35 +120,25 @@ export function isPrivateHost(hostname) {
   );
 }
 
-/// A pattern is either a bare domain (`example.com`, matching that host and its
-/// subdomains) or a URL glob (`https://example.com/docs/*`, `*://*.example.com/*`).
+/// Compiles a URLPattern test. Strings must be full URLPattern patterns such as
+/// `*://example.com/*`; objects are `URLPatternInit` dictionaries. There is no
+/// bare-host shorthand: `{ hostname: "example.com" }` and
+/// `{ hostname: "*.example.com" }` are separate patterns, as they are in
+/// URLPattern itself.
 export function compilePattern(pattern) {
-  const raw = String(pattern || "").trim();
-  if (!raw) return null;
-
-  if (!raw.includes("/") && !raw.includes("*") && !raw.includes("?")) {
-    const host = raw.toLowerCase();
-    return (url) => {
-      const target = parseUrl(url);
-      if (!target) return false;
-      const targetHost = target.hostname.toLowerCase();
-      return targetHost === host || targetHost.endsWith(`.${host}`);
-    };
-  }
-
-  let glob = raw;
-  if (!glob.includes("://")) glob = `*://${glob}`;
-  const escaped = glob
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  let expression;
+  const input = typeof pattern === "string" ? pattern.trim() : pattern;
   try {
-    expression = new RegExp(`^${escaped}$`, "i");
+    const compiled = new URLPattern(input);
+    return (url) => compiled.test(url);
   } catch (_) {
     return null;
   }
-  return (url) => expression.test(url);
+}
+
+/// A pattern as it should appear in a message. Objects would otherwise render as
+/// `[object Object]`.
+export function patternLabel(pattern) {
+  return typeof pattern === "string" ? pattern : JSON.stringify(pattern);
 }
 
 export function matchingPattern(list, url) {
@@ -181,7 +170,7 @@ export function evaluate(settings, rawUrl) {
 
   const blocked = matchingPattern(settings.blocklist, url.href);
   if (blocked) {
-    return { allowed: false, reason: `blocked by ${blocked}` };
+    return { allowed: false, reason: `blocked by ${patternLabel(blocked)}` };
   }
 
   if (settings.mode === "allowlist") {
@@ -242,6 +231,62 @@ export async function markSeen(url) {
       .slice(0, 500),
   );
   await writeSeen(pruned);
+  await clearSkipped(url);
+}
+
+// The last automatic skip, per URL, so the popup can explain a page that looks
+// readable but was not captured. This is session state, not a setting.
+const memorySkips = new Map();
+
+async function readSkips() {
+  try {
+    const stored = await chrome.storage.session.get(SKIP_KEY);
+    if (stored[SKIP_KEY] && typeof stored[SKIP_KEY] === "object") {
+      return stored[SKIP_KEY];
+    }
+  } catch (_) {
+    // Fall back to memory.
+  }
+  return Object.fromEntries(memorySkips);
+}
+
+async function writeSkips(skips) {
+  try {
+    await chrome.storage.session.set({ [SKIP_KEY]: skips });
+  } catch (_) {
+    // Fall through to memory.
+  }
+  memorySkips.clear();
+  for (const [key, value] of Object.entries(skips)) memorySkips.set(key, value);
+}
+
+export async function markSkipped(url, reason) {
+  if (!url) return;
+  const skips = await readSkips();
+  skips[url] = { at: Date.now(), reason: String(reason || "").slice(0, 160) };
+  const pruned = Object.fromEntries(
+    Object.entries(skips)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, 300),
+  );
+  await writeSkips(pruned);
+}
+
+export async function readSkipped(url) {
+  if (!url) return null;
+  const skips = await readSkips();
+  const entry = skips[url];
+  if (!entry) return null;
+  if (Date.now() - entry.at > 24 * 60 * 60 * 1000) return null;
+  return entry;
+}
+
+export async function clearSkipped(url) {
+  if (!url) return;
+  const skips = await readSkips();
+  if (!(url in skips)) return;
+  delete skips[url];
+  await writeSkips(skips);
 }
 
 export async function recordLast(entry) {

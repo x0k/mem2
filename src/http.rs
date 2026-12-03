@@ -22,11 +22,13 @@ use tower_http::trace::TraceLayer;
 use crate::Shared;
 use crate::capture::{self, CaptureError};
 use crate::config::Config;
+use crate::decide;
 use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
 use crate::error::ApiError;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
 use crate::store::{self, CaptureInput, DocBody, TagCount};
+use crate::tag::DecisionSource;
 use crate::ui;
 use crate::vec;
 
@@ -46,6 +48,9 @@ pub struct AppState<E: EmbedSource> {
     /// The web-search source behind `/discover`. A trait object so tests can swap
     /// in a fake and no handler grows a second generic parameter.
     pub discover: Arc<dyn SearchSource>,
+    /// The capture-decision source behind `/decide`. `None` means the route answers
+    /// `degraded` without a model call.
+    pub decide: Option<Arc<dyn DecisionSource>>,
 }
 
 impl<E: EmbedSource> AppState<E> {
@@ -56,6 +61,7 @@ impl<E: EmbedSource> AppState<E> {
             embedder,
             wake,
             discover: Arc::new(discover::Unavailable),
+            decide: None,
         }
     }
 
@@ -64,6 +70,13 @@ impl<E: EmbedSource> AppState<E> {
     /// second argument through.
     pub fn with_discover(mut self, discover: Arc<dyn SearchSource>) -> Self {
         self.discover = discover;
+        self
+    }
+
+    /// Installs the capture-decision client (or a test double). Keeping it optional
+    /// lets the service start without an API key and answer `/decide` as degraded.
+    pub fn with_decide(mut self, decide: Arc<dyn DecisionSource>) -> Self {
+        self.decide = Some(decide);
         self
     }
 }
@@ -75,6 +88,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/capture", axum::routing::post(capture_route::<E>))
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
+        .route("/decide", axum::routing::post(decide_route::<E>))
         .route("/tags", get(list_tags::<E>))
         .route("/documents", get(list_documents::<E>))
         .route(
@@ -381,6 +395,24 @@ async fn discover_route<E: EmbedSource>(
     Ok(Json(response).into_response())
 }
 
+/// `POST /decide` answers one capture question. It is intentionally not a
+/// general-purpose classifier: the request shape is the extension's candidate
+/// summary, and the response is a closed label set.
+async fn decide_route<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("request body is empty"));
+    }
+    let req: decide::Request = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
+    req.validate().map_err(ApiError::bad_request)?;
+
+    let out = decide::evaluate(state.decide.as_deref(), &state.cfg, &req).await;
+    Ok(Json(out).into_response())
+}
+
 fn discover_failure(err: anyhow::Error) -> ApiError {
     match err.downcast::<DiscoverError>() {
         Ok(DiscoverError::Invalid(msg)) => ApiError::bad_request(msg),
@@ -684,6 +716,7 @@ mod tests {
             ("POST", "/capture"),
             ("GET", "/search?q=anything"),
             ("POST", "/discover"),
+            ("POST", "/decide"),
             ("GET", "/tags"),
             ("GET", "/documents"),
             ("POST", "/admin/requeue"),
@@ -1090,6 +1123,52 @@ mod tests {
         state(cfg, Deterministic::ok()).with_discover(Arc::new(FakeSearch { fail }))
     }
 
+    /// Decision source that answers a fixed label set, or fails, so `/decide` can be
+    /// exercised without a model.
+    #[derive(Clone)]
+    struct FakeDecision {
+        answers: std::collections::HashMap<String, String>,
+        fail: bool,
+    }
+
+    impl crate::tag::DecisionSource for FakeDecision {
+        fn decide<'a>(
+            &'a self,
+            _state: serde_json::Value,
+            _questions: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = AnyResult<std::collections::HashMap<String, String>>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            let answers = self.answers.clone();
+            let fail = self.fail;
+            Box::pin(async move {
+                if fail {
+                    bail!("upstream is down");
+                }
+                Ok(answers)
+            })
+        }
+    }
+
+    fn decide_state(
+        cfg: Arc<Config>,
+        answers: &[(&str, &str)],
+        fail: bool,
+    ) -> AppState<Deterministic> {
+        state(cfg, Deterministic::ok()).with_decide(Arc::new(FakeDecision {
+            answers: answers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            fail,
+        }))
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn discover_proxies_results_and_never_writes() {
         let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
@@ -1144,6 +1223,49 @@ mod tests {
         let app = router(discover_state(config(&[]), false));
         let resp = call(&app, post_json("/discover", r#"{"query":"x"}"#)).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn decide_answers_closed_labels_and_degrades_instead_of_failing() {
+        let body = r#"{
+            "url": "https://example.org/post",
+            "title": "A post",
+            "source_type": "web",
+            "quality": {"root": "body", "chars": 900, "link_density": 0.6, "paragraphs": 1}
+        }"#;
+
+        let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
+        let app = router(decide_state(cfg.clone(), &[("capture", "skip")], false));
+        let resp = call(&app, post_json("/decide", body)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let out = json_of(resp).await;
+        assert_eq!(out["decision"], "skip");
+        assert_eq!(out["degraded"], false);
+
+        // A model failure is a degraded answer, not a 5xx: capture must keep
+        // working when the proxy is down.
+        let broken = router(decide_state(cfg, &[], true));
+        let out = json_of(call(&broken, post_json("/decide", body)).await).await;
+        assert_eq!(out["decision"], "unsure");
+        assert_eq!(out["degraded"], true);
+
+        // Without a client, the route still answers and says why.
+        let no_client = router(state(config(&[]), Deterministic::ok()));
+        let out = json_of(call(&no_client, post_json("/decide", body)).await).await;
+        assert_eq!(out["decision"], "unsure");
+        assert_eq!(out["degraded"], true);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn decide_rejects_an_empty_url() {
+        let app = router(decide_state(
+            config(&[("OPENAI_API_KEY", "test-key-not-real")]),
+            &[],
+            false,
+        ));
+        let resp = call(&app, post_json("/decide", r#"{"url":"   "}"#)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(resp).await["error"], "bad_request");
     }
 
     #[tokio::test(flavor = "current_thread")]

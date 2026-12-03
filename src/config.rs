@@ -42,6 +42,10 @@ const DEFAULT_TAG_TIMEOUT: Duration = Duration::from_secs(20);
 /// the opening.
 const DEFAULT_TAG_MAX_CHARS: usize = 6_000;
 
+/// Budget for one capture-decision call. Shorter than tagging: the collector is
+/// waiting, and a slow model should fall back to the local policy quickly.
+const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// Topics offered to the decisions model. Override with `MEM2_TOPICS`; the values
 /// are only labels, and changing them does not invalidate stored tags (old rows
 /// keep their label, they just stop being produced).
@@ -59,6 +63,37 @@ pub const DEFAULT_TOPICS: &[&str] = &[
 pub struct Topic {
     pub label: String,
     pub description: String,
+}
+
+/// How much the capture path may ask the decision model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureDecisions {
+    /// Never call the model; the local policy is the whole decision.
+    Off,
+    /// Ask only about candidates the local policy cannot confidently classify.
+    Ambiguous,
+    /// Ask about every candidate that passes the local policy and quality gate.
+    All,
+}
+
+impl CaptureDecisions {
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.map(|v| v.trim().to_ascii_lowercase()) {
+            None => Ok(Self::Ambiguous),
+            Some(v) if v == "off" => Ok(Self::Off),
+            Some(v) if v == "ambiguous" => Ok(Self::Ambiguous),
+            Some(v) if v == "all" => Ok(Self::All),
+            Some(v) => bail!("MEM2_CAPTURE_DECISIONS must be off, ambiguous or all (got {v:?})"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Ambiguous => "ambiguous",
+            Self::All => "all",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -98,6 +133,10 @@ pub struct Config {
     /// Optional model id sent to the decisions endpoint. `None` lets the proxy
     /// choose its default.
     pub decisions_model: Option<String>,
+    /// Whether automatic capture may ask the decision model about a candidate.
+    pub capture_decisions: CaptureDecisions,
+    /// Timeout for one capture-decision call.
+    pub decide_timeout: Duration,
     /// Origins allowed to call the API from a browser. Empty means same-origin
     /// only, which is all the bundled UI needs.
     pub cors_origins: Vec<String>,
@@ -173,6 +212,8 @@ impl Config {
             tag_max_chars: num("MEM2_TAG_MAX_CHARS", DEFAULT_TAG_MAX_CHARS)?,
             tag_timeout: dur("MEM2_TAG_TIMEOUT_SECS", DEFAULT_TAG_TIMEOUT)?,
             decisions_model: var("MEM2_DECISIONS_MODEL"),
+            capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
+            decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
             cors_origins: var("MEM2_CORS_ORIGINS")
                 .map(|raw| {
                     raw.split(',')
@@ -302,7 +343,7 @@ impl Config {
         format!("{}/search", self.base_url)
     }
 
-    /// The proxy's decisions endpoint, used by the tagging worker only.
+    /// The proxy's decisions endpoint, used by the tagging worker and `/decide`.
     pub fn decisions_url(&self) -> String {
         format!("{}/decisions", self.base_url)
     }
@@ -340,6 +381,8 @@ impl std::fmt::Debug for Config {
             .field("tag_max_chars", &self.tag_max_chars)
             .field("tag_timeout", &self.tag_timeout)
             .field("decisions_model", &self.decisions_model)
+            .field("capture_decisions", &self.capture_decisions)
+            .field("decide_timeout", &self.decide_timeout)
             .field("cors_origins", &self.cors_origins)
             .finish()
     }
