@@ -15,19 +15,27 @@
     <p class="meta" id="status">Connecting…</p>
 
     <main>
+      <p class="auto" id="auto"></p>
+
       <h1 id="title">Reading the page…</h1>
       <p class="url" id="url"></p>
       <p class="meta" id="size"></p>
       <pre class="preview" id="preview"></pre>
 
       <div class="actions">
-        <button id="capture-page" disabled>Save page</button>
+        <button id="capture-page" disabled>Capture now</button>
         <button id="capture-selection" class="secondary" disabled>
           Save selection
         </button>
       </div>
 
       <p class="status" id="result"></p>
+
+      <section class="last" id="last-wrap" hidden>
+        <h2>Last capture</h2>
+        <p class="meta" id="last"></p>
+      </section>
+
       <p class="meta" id="open-wrap" hidden>
         <a href="#" id="open">Open mem2</a>
       </p>

@@ -1,6 +1,8 @@
-// Popup: show what will be captured, then ask the worker to do the POST.
-// All extraction and networking lives in background.js, so the popup and the
-// context-menu path cannot drift apart.
+// Popup: show whether this page is captured automatically, preview the text,
+// and let a manual capture override the filters.
+//
+// All extraction and networking lives in background.js, so the popup, the
+// context menu and the automatic path cannot drift apart.
 
 "use strict";
 
@@ -47,10 +49,67 @@ function setStatus(text, kind) {
   line.className = `meta ${kind || ""}`;
 }
 
+function setAuto(text, kind) {
+  const line = $("auto");
+  line.textContent = text;
+  line.className = `auto ${kind || ""}`;
+}
+
+function timeAgo(at) {
+  if (!at) return "";
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+function renderLast(last) {
+  $("last-wrap").hidden = !last;
+  if (!last) return;
+
+  if (last.error) {
+    $("last").textContent = `Failed ${timeAgo(last.at)}: ${last.error}`;
+    $("last").className = "meta err";
+    return;
+  }
+
+  const saved = last.status === "updated" ? "Updated" : "Saved";
+  const kind = last.mode === "auto" ? "Automatic" : "Manual";
+  const chunks =
+    typeof last.chunks === "number"
+      ? ` · ${last.chunks} chunk${last.chunks === 1 ? "" : "s"}`
+      : "";
+  const title = last.title ? ` · ${last.title}` : "";
+  $("last").textContent = `${kind} ${saved.toLowerCase()} ${timeAgo(last.at)}${title}${chunks}`;
+  $("last").className = "meta";
+}
+
+function autoLine(page) {
+  if (!page.autoCapture) {
+    return ["Automatic capture is off.", "off"];
+  }
+  if (!page.auto.allowed) {
+    return [`Automatic capture skips this page: ${page.auto.reason}.`, "off"];
+  }
+  if (page.minChars > 0 && page.chars < page.minChars) {
+    return [
+      `Automatic capture skips short pages (${page.chars} < ${page.minChars} characters).`,
+      "off",
+    ];
+  }
+  if (page.seen) {
+    return ["Already captured in the current recapture window.", "ok"];
+  }
+  return ["Automatic capture is on and this page qualifies.", "ok"];
+}
+
 async function run(mode) {
   if (busy) return;
   setBusy(true);
-  setResult(mode === "page" ? "Saving page…" : "Saving selection…", "");
+  setResult(mode === "page" ? "Capturing page…" : "Saving selection…", "");
   try {
     const response = await send({ type: "capture", tabId, mode });
     const result = response.result;
@@ -61,6 +120,13 @@ async function run(mode) {
     const truncated = result.truncated ? " · truncated to fit the body limit" : "";
     setResult(`${saved} · ${chunks}${truncated}`, "ok");
     $("open-wrap").hidden = false;
+
+    try {
+      const status = await send({ type: "status" });
+      renderLast(status.last);
+    } catch (_) {
+      // The capture succeeded; a failure to refresh the summary is harmless.
+    }
   } catch (error) {
     setResult(String(error.message || error), "err");
   } finally {
@@ -77,6 +143,10 @@ function renderPreview(page) {
     page.truncated ? " · will be truncated" : ""
   }`;
   $("preview").textContent = page.preview || "(no readable text)";
+
+  const [line, kind] = autoLine(page);
+  setAuto(line, kind);
+  renderLast(page.last);
 
   const selectionChars = page.selectionChars || 0;
   const selectionButton = $("capture-selection");
@@ -126,14 +196,25 @@ async function init() {
     return;
   }
   if (!status.hasPermission) {
-    setStatus("Access to this server is not granted. Open Settings.", "err");
+    setStatus(
+      "The extension has no access to web pages. Check its site access.",
+      "err",
+    );
+    setResult("Allow access on http(s) pages and reopen this popup.", "err");
+    renderLast(status.last);
     return;
   }
-  if (!status.tokenSet) {
+  if (status.tokenSet) {
+    setStatus(
+      `Connected to ${serverUrl} · automatic capture ${
+        status.autoCapture ? "on" : "off"
+      }`,
+      "ok",
+    );
+  } else {
     setStatus("No token set. Add MEM2_TOKEN in Settings.", "err");
-    return;
   }
-  setStatus(`Connected to ${serverUrl}`, "ok");
+  $("open-wrap").hidden = false;
 
   let page;
   try {
@@ -142,6 +223,7 @@ async function init() {
   } catch (error) {
     setStatus("This page cannot be read by the extension.", "err");
     setResult(String(error.message || error), "err");
+    renderLast(status.last);
     return;
   }
   renderPreview(page);

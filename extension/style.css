@@ -105,6 +105,25 @@ p {
   white-space: nowrap;
 }
 
+.auto {
+  margin: 0 0 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.auto.ok {
+  border-color: #2e5c37;
+  color: var(--ok);
+}
+
+.auto.off {
+  color: var(--dim);
+}
+
 .preview {
   max-height: 190px;
   overflow: auto;
@@ -177,7 +196,8 @@ label {
   color: var(--dim);
 }
 
-input {
+input,
+textarea {
   display: block;
   width: 100%;
   margin-top: 6px;
@@ -193,9 +213,77 @@ input {
     monospace;
 }
 
-input:focus {
+textarea {
+  resize: vertical;
+  white-space: pre;
+}
+
+input:focus,
+textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  width: auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+label.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--fg);
+}
+
+label.check span {
+  display: block;
+}
+
+label.check .meta {
+  margin-top: 2px;
+}
+
+fieldset.choice {
+  margin: 18px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+fieldset.choice legend {
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0 16px;
+}
+
+.hint {
+  display: block;
+  margin: 6px 0 0;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.last {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.last h2 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--dim);
+  font-weight: 600;
 }
 
 body.options .actions {

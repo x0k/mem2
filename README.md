@@ -42,16 +42,20 @@ The bundled UI at `/` has capture, search, filters, tags and Discover.
 
 `extension/` is a Manifest V3 extension for Chrome, Edge, Brave and other
 Chromium browsers. Load it unpacked, enter the server URL and `MEM2_TOKEN` in its
-settings, and capture with the toolbar popup, the right-click menu, or
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>.
+settings, and pages are captured automatically as you read.
+
+Filters decide what qualifies: an allowlist or blocklist of hosts/URL globs, a
+minimum text length, and a recapture window. The toolbar popup previews the page,
+shows whether it qualifies, and has manual **Capture now** / **Save selection**
+overrides. The right-click menu and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
+also capture immediately.
 
 - **Save page** sends the readable text and URL, so re-capturing refreshes the
   same document.
 - **Save selection** sends the selected text as a note without a URL, so it
   cannot overwrite the full page.
 
-See [`extension/README.md`](extension/README.md) for install and permission
-details.
+See [`extension/README.md`](extension/README.md) for install and filter details.
 
 ## API
 
