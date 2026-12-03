@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>mem2 collector settings</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="options">
+    <header>
+      <strong>◈ mem2 collector</strong>
+    </header>
+
+    <main>
+      <h1>Connect to your mem2</h1>
+      <p class="meta">
+        The page text is read in the browser. mem2 only receives the extracted
+        text, the title and the URL; it never fetches the page itself.
+      </p>
+
+      <label>
+        Server URL
+        <input
+          id="server"
+          type="url"
+          spellcheck="false"
+          placeholder="http://127.0.0.1:8799"
+        />
+      </label>
+
+      <label>
+        Token
+        <input
+          id="token"
+          type="password"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="MEM2_TOKEN"
+        />
+      </label>
+
+      <div class="actions">
+        <button id="save">Save</button>
+        <button id="test" class="secondary">Test connection</button>
+      </div>
+
+      <p class="status" id="status"></p>
+
+      <section class="note">
+        <h2>Permissions</h2>
+        <p>
+          Saving asks Chrome for access to the server's origin only. The token
+          is kept in this browser profile with
+          <code>chrome.storage.local</code>; it is not synced and is never sent
+          anywhere except that server.
+        </p>
+        <p>
+          <strong>Save page</strong> sends the readable text and the page URL, so
+          re-capturing that page refreshes the same document.
+          <strong>Save selection</strong> sends the selected text as a note
+          without a URL, so it cannot overwrite the full page.
+        </p>
+        <p>
+          The toolbar button, the context menu, and
+          <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
+          (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) all capture the
+          current page.
+        </p>
+      </section>
+    </main>
+
+    <script src="options.js"></script>
+  </body>
+</html>

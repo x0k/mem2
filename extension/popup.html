@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>mem2</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="popup">
+    <header>
+      <strong>◈ mem2</strong>
+      <a href="#" id="settings">Settings</a>
+    </header>
+
+    <p class="meta" id="status">Connecting…</p>
+
+    <main>
+      <h1 id="title">Reading the page…</h1>
+      <p class="url" id="url"></p>
+      <p class="meta" id="size"></p>
+      <pre class="preview" id="preview"></pre>
+
+      <div class="actions">
+        <button id="capture-page" disabled>Save page</button>
+        <button id="capture-selection" class="secondary" disabled>
+          Save selection
+        </button>
+      </div>
+
+      <p class="status" id="result"></p>
+      <p class="meta" id="open-wrap" hidden>
+        <a href="#" id="open">Open mem2</a>
+      </p>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

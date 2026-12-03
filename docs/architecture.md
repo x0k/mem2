@@ -1,0 +1,398 @@
+# mem2 architecture
+
+What the binary is, how a request moves through it, and which invariants the code
+enforces. Written against the MVP as implemented; `plan.md` keeps the requirements,
+[`benchmark.md`](benchmark.md) keeps the measurements.
+
+## Shape
+
+One executable, one SQLite file, one process:
+
+```text
+client (browser extension / CLI / curl)
+   │  POST /capture      body text already extracted at the edge
+   │  GET  /search       text | semantic | hybrid
+   │  POST /discover     proxy one web search, store nothing
+   ▼
+axum router  ──►  bearer-token gate  ──►  handler
+   │                                       │
+   │  embeds the query (semantic/hybrid)   │  validate + normalise
+   │  before touching the database         ▼
+   │                              tokio::task::spawn_blocking
+   │                                       │  one Arc<Mutex<Connection>>
+   ▼                                       ▼
+embedding worker  ◄── chunk queue ──  SQLite (WAL)
+tag worker        ◄── document queue ── ├─ document / chunk  (rows)
+   │                                     ├─ document_tag      (labels)
+   └─ POST {base}/decisions ────────────►├─ document_fts      (FTS5, trigram)
+      (bge-m3 vectors: {base}/embeddings)└─ chunk_vec         (vec0, int8[1024])
+```
+
+Two threads carry the whole service: the current-thread tokio runtime (HTTP, the
+workers' `.await`s) and the blocking pool (every SQL statement). A 1 vCPU host gains
+nothing from more runtime threads while paying for their stacks, so `main` uses
+`#[tokio::main(flavor = "current_thread")]`.
+
+`/discover` is the exception to "the server never fetches": it proxies one call to
+the configured search endpoint, returns the results, and writes nothing. Capturing
+one is still an explicit `POST /capture`. Neither the query nor the result text is
+logged.
+
+The dependency direction is one-way, documented in `src/lib.rs`: nothing in the
+leaf modules (`store`, `vec`, `chunk`, `url`, `time`) knows HTTP exists. That is why
+110-odd unit tests and the benchmark drive the same code the API does, without a
+server and without a network.
+
+## Module map
+
+| Module | Responsibility |
+| --- | --- |
+| `main` | config → database → worker → listener → signal handling |
+| `config` | every environment variable, its default and its bounds; `Debug` redacts secrets |
+| `migrate` | schema ladder, `PRAGMA` setup, vec0 extension registration, the shared connection, `with_conn` |
+| `store` | the only writer of `document`/`chunk` rows; lookups, listing, deletion, queue bookkeeping |
+| `capture` | validate → normalise → dedupe → write, in one transaction |
+| `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
+| `url` | canonicalisation (the reason re-capturing a page updates instead of duplicating) |
+| `search` | the three search legs, filters, RRF fusion, grouping by document |
+| `vec` | int8 quantisation, vec0 insert/KNN |
+| `embed` | OpenAI-compatible client, retry policy, the background worker |
+| `discover` | the `/discover` proxy: `SearchSource` trait, `HttpSearch`, validation |
+| `tag` | decisions client, closed-label questions, the background tag worker |
+| `http` | routes, auth, JSON shapes, limits — a translation layer and nothing else |
+| `ui` | `web/index.html` + `web/app.js`, `include_str!`'d into the binary |
+| `time` | one fixed-width UTC timestamp format, used as a sortable key |
+
+## The database
+
+`SCHEMA_VERSION = 4`, recorded in `PRAGMA user_version` and mirrored in
+`meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
+migration runs in one transaction; a fresh database applies the whole ladder, so the
+upgrade path is exercised by the same code that builds a new file. Migration 3 added
+the `document_url` partial index after measurement showed capture cost growing with
+corpus size (see [`benchmark.md`](benchmark.md)); migration 4 added tagging.
+
+Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
+`busy_timeout = 10 s`.
+
+- `document` — one row per captured item. `id` is a UUIDv7 text primary key;
+  `seq` is a monotonic integer from the `sequence` table and is **the join key**
+  used as both the FTS5 rowid and vec0's `document_seq`. `body_hash`, `captured_at`
+  and `domain` are indexed for the dedupe and filter paths. The tag columns
+  (`tag_state`, `tag_attempts`, `tag_after`, `tag_error`) live here too: tagging is
+  one queue row per document, and `(tag_state, tag_after)` is its index.
+- `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
+  `kind` is `topic|durability|language`; `label` is the filter value, indexed with
+  `document_id` for `?tag=`. Labels are a closed set (config topics plus the fixed
+  durability/language lists), so the model cannot invent filter values.
+- `chunk` — one row per chunk, `status` doubles as the embedding queue
+  (`pending → running → embedded`, `running → failed → dead` at 8 attempts).
+  Keeping the queue beside the text avoids a second copy of every chunk and makes
+  "what still needs work" one indexed scan.
+- `sequence` — the `doc` counter. A table rather than `sqlite_sequence` because it
+  must survive FTS/vec0 churn and be bumped inside the capture transaction with one
+  `UPDATE … RETURNING`.
+- `idempotency` — `Idempotency-Key → document_id` plus the stored response, so a
+  retried POST replays instead of creating a second document.
+- `document_fts` — FTS5, `tokenize = 'trigram'`. Only `body` and `title` are
+  indexed; `document_id`, `domain`, `source_type`, `captured_at` are `UNINDEXED`
+  payload, so a query filters and projects with no join.
+- `chunk_vec` — sqlite-vec `vec0`: `chunk_id INTEGER PRIMARY KEY`,
+  `document_seq integer`, `embedding int8[1024] distance_metric=cosine`.
+
+### Two virtual-table rules that cost real debugging time
+
+`vec0` and FTS5 are virtual tables, and neither accepts the usual upsert:
+
+- Every int8 vector must be wrapped in SQL: `… VALUES (?, ?, vec_int8(?))` and
+  `WHERE embedding MATCH vec_int8(?)`. A raw bound blob fails with *"a float32
+  vector was provided"*.
+- `vec0` supports no `ON CONFLICT` of any kind; replacing a vector is `DELETE` then
+  `INSERT` (`vec::upsert`). FTS5 rejects it too, so `store::insert_rows` does
+  `DELETE FROM document_fts WHERE rowid = ?1` before the plain insert.
+- `vec0` 0.1.9's parsers only accept the type spellings `integer`/`int`/`text` for
+  primary keys and metadata columns — `bigint` fails to parse and the `CREATE`
+  errors.
+- The extension is registered once through `rusqlite::auto_extension`, in a
+  `OnceLock`, before any SQL runs. That also covers the connections SQLite opens
+  internally for `VACUUM` and `backup()`. The Nix `sqlite3` CLI has no `vec0`
+  module, so vec0 behaviour can only be probed from Rust — which is what
+  `migrate::verify_vec` does at every start (insert, read back, delete a probe
+  vector) before the service accepts traffic.
+
+### Model pinning
+
+`meta` stores `embedding_model` and `embedding_dim`. At startup `migrate::open`
+refuses a database whose stored values differ from the running configuration: a
+different model or width makes every stored similarity score meaningless, and the
+failure mode people would otherwise see is silently bad search results. There is no
+re-embedding command yet; the answer is a fresh `MEM2_DB`.
+
+## Capture path
+
+`POST /capture` with `{"body": …, "title": …, "url": …, "source_type": …}`.
+The server **never fetches `url`** — it is provenance only, which is the whole
+reason this service fits a 1 GB box (no crawler, no headless browser).
+
+1. Parse. `Idempotency-Key` from the header wins over the body field (≤ 200 chars).
+2. `capture::prepare` on the blocking thread: collapse whitespace, enforce
+   `MEM2_MAX_BODY_BYTES`, canonicalise the URL, derive the domain, validate
+   `source_type` against `note|web|video|document|other`, trim the title to 500 chars.
+3. Dedupe, in this order:
+   1. `Idempotency-Key` → replay the recorded response (`matched_by: idempotency_key`);
+   2. `body_hash` → duplicate, nothing written (`content_hash`);
+   3. canonical URL → refresh in place: same `id`, **new `seq`**, chunks and vectors
+      replaced (`canonical_url`);
+   4. otherwise insert (`none`) with a new `id` and `seq`.
+4. Chunk (~3500 chars target, ~300 overlap, ≤ 512 chunks, UTF-8-safe cuts), insert
+   `document` + `chunk` rows + one FTS row keyed by `seq`, all inside one
+   transaction together with the idempotency record. A retry after a crash can
+   therefore never see half a capture. A refresh also clears the document's tags and
+   resets `tag_state = 'pending'`, because labels for the old body are no longer true.
+5. `state.wake.notify_one()` when the capture queued new chunks (a replay or a content
+   duplicate queued none), so the worker starts a batch immediately instead of after its
+   idle poll.
+
+Response: `201` when storage created a document, `200` when it did not — a duplicate,
+an in-place refresh, or an idempotent replay (which answers with the code the original
+capture got, so a retry is indistinguishable from the request it retries). Body:
+`{id, seq, status, chunk_count, word_count, duplicate, matched_by, embedded}`, where
+`status` is `created | duplicate | updated` and `matched_by` is
+`none | content_hash | canonical_url | idempotency_key`. `embedded: false` simply means
+semantic coverage is not complete yet.
+
+`GET /documents` (newest first, `limit` ≤ 200), `GET /documents/{id}` (with the
+body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
+`store::delete_chunk_rows`, the FTS row, the idempotency records, the document row)
+and `POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
+every non-`pending` chunk goes back to `pending` with its attempt counter cleared and
+the vector index is emptied. It rebuilds the index for the **same** dimension — a
+dimension change is refused at startup (`verify_vec`) and needs a fresh `MEM2_DB`.
+
+## Search path
+
+`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=`
+— and the same fields as JSON via `POST /search`.
+
+Three legs, one answer:
+
+- **text** — FTS5 with the `trigram` tokenizer, so a query is a substring search.
+  That is what a person typing half a remembered sentence actually wants, and it
+  needs no embeddings. Ranking is `bm25(document_fts, 1.0, 2.0)` (title weighted
+  higher); context comes from `snippet(document_fts, 0, '', '', ' … ', 64)`. 64 is
+  FTS5's hard maximum (the argument must be > 0 and <= 64) and, since a trigram token
+  is three characters, it is roughly 200 characters of context: anything narrower
+  chops words in half. Even at 64 the budget is counted in three-character tokens, so
+  the excerpt still ends mid-word (`… he sensorless cas … `) and `trim_snippet` pulls
+  each cut end back to a word boundary — widest trim first, and never one that would
+  drop a query term the original excerpt contained. Terms are quoted as phrases; terms
+  shorter than 3 characters are dropped, because the trigram index cannot answer them.
+- **semantic** — `vec0` KNN over int8 vectors, top 50 chunk candidates
+  (`SEMANTIC_CANDIDATES`). Cosine distance, so int8 rounding of unit-length vectors
+  does not drift the ranking.
+- **hybrid** (default) — reciprocal rank fusion, `1 / (60 + rank)`, grouped by
+  `document.seq`. RRF instead of mixing scores because bm25 is corpus-dependent and
+  cosine distance is absolute: rank is the only thing they share. Grouping matters —
+  a long page is many chunks, and a result list where one document takes eight of
+  ten slots is a leak from the chunker, not a search result.
+
+The query embedding is the only network call in the request path, and it happens
+**before** the connection mutex is taken, bounded by `MEM2_SEARCH_TIMEOUT_SECS`
+(10 s, deliberately shorter than the 25 s request budget). If it fails: semantic
+search answers 503, hybrid answers from full text with `degraded: true` and a
+`notes` entry — a degraded answer is never mistaken for an empty archive.
+
+Filters are applied in SQL where possible and re-checked in Rust after KNN
+(`vec0` can only filter by metadata equality), so `source_type`/`domain`/`since`/
+`until` mean the same thing in every mode. `tag` is always a post-filter: it lives
+in `document_tag`, which neither leg joins, and matching it in Rust keeps all three
+modes identical.
+
+### Timestamps
+
+Every timestamp is `YYYY-MM-DDTHH:MM:SS.mmmZ`, fixed width, UTC. That makes
+`captured_at` comparisons chronological as plain text, which is what the `since`/
+`until` filters do. A bare `until=YYYY-MM-DD` is expanded to `T23:59:59.999Z` so
+"until Tuesday" includes Tuesday.
+
+## Embeddings
+
+`OPENAI_BASE_URL` + `OPENAI_API_KEY`, `POST {base}/embeddings` with exactly
+`{"model": "bge-m3", "input": [ … ]}` — no `dimensions`, no `encoding_format`. Those
+are OpenAI extensions; a self-hosted bge-m3 gateway rejects them, and asking the
+upstream to truncate vectors is how an index quietly fills with vectors that do not
+match the model's own geometry. Response `data` is sorted by `index` rather than
+trusted to arrive in input order.
+
+Vectors are quantised with `vec::quantize`: L2-normalise, ×127, round, clamp to
+[-127, 127]. A zero or NaN vector becomes all zeros rather than poisoning the index.
+Storage is 1024 bytes per chunk instead of 4096.
+
+The worker is one task on the same runtime: claim a batch
+(`MEM2_EMBED_BATCH`, default 32), embed, quantise, write vec0, mark `embedded`. On a
+batch failure it retries per item, then applies backoff
+`5 / 15 / 60 / 300 s` with deterministic jitter (`(chunk_id % 7) × (base/10)`, floor
+1 s) so a restart does not synchronise every stuck chunk. A chunk is `dead` after 8
+attempts. Idle poll 1 s, busy 250 ms. At startup `store::reset_running` requeues
+whatever a previous process left `running`, because `claim_chunks` only takes
+`pending` and `failed`.
+
+Without `OPENAI_API_KEY` the service starts anyway, captures, and answers full-text
+search; semantic search is disabled, chunks stay `pending`, and the reason is logged
+once at startup. The worker is not started at all in that case — otherwise it would
+spend all 8 attempts on every chunk and mark the corpus `dead` for nothing.
+
+## Discover and tagging
+
+`POST /discover` takes `{"query": …, "max_results": 5}` (1–20) and proxies one call
+to `{OPENAI_BASE_URL}/search`, returning `{query, results: [{title, url, content,
+score}], took_ms}`. It writes nothing, has no cache, and deliberately logs neither
+the query nor the result text. Failures are explicit: `503` without a key, `502` for
+an upstream error or unreadable response, `504` when the proxy times out. The UI's
+Discover section shows the results and offers a per-result **Capture** button, which
+is an ordinary `POST /capture` with the result's `content`, `title` and `url`.
+
+Tagging is a second background worker on the same runtime. A document starts
+`tag_state = 'pending'`; the worker claims one at a time (`running`, attempts
+incremented in the claim transaction), sends the title, URL and first
+`MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and stores the answers in
+`document_tag`:
+
+- **topic** — one of `MEM2_TOPICS` (default technology, science, health, money,
+  culture, other);
+- **durability** — `evergreen` or `ephemeral`;
+- **language** — English, German, French, Spanish, Russian, Chinese, or other.
+
+Every question is a `choice` with an object `criteria` (label → description). The
+answer is validated against the closed set before it is stored; an unknown topic is
+a failed attempt, not a new label. Failures back off `30 s / 2 min / 10 min /
+30 min` and the document is `dead` after 5 attempts. On success the write carries
+the `body_hash` that was claimed: a capture that refreshed the body in the meantime
+has already reset the document and cleared its tags, and the stale result must not
+resurrect them. At startup `store::reset_running_tags` requeues claims interrupted
+by a crash, just as `reset_running` does for chunks.
+
+Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
+`MEM2_TAGGING=0`, the worker is simply not started; `GET /tags` still answers, with
+an empty list. The `?tag=` search filter matches a label in any kind and is applied
+after the candidate legs, so it behaves the same in text, semantic and hybrid mode.
+
+## HTTP surface
+
+| Route | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | open | version, schema version, model/dim, counts |
+| `GET /`, `GET /app.js` | open | the bundled one-page UI |
+| `POST /capture` | token | store captured text |
+| `GET /search`, `POST /search` | token | text / semantic / hybrid, including `tag` |
+| `POST /discover` | token | proxy one web search, persist nothing |
+| `GET /tags` | token | tag labels and document counts |
+| `GET /documents` | token | list, newest first, `limit` ≤ 200 |
+| `GET /documents/{id}`, `DELETE /documents/{id}` | token | read (with body and tags) / remove |
+| `POST /admin/requeue` | token | requeue failed chunks |
+
+Auth is `Authorization: Bearer <token>` (a bare token is also accepted: clients
+disagree about this in practice) compared in constant time via
+`subtle::ConstantTimeEq`. `MEM2_TOKEN` is required — the service refuses to start
+without it. `/health` and the UI are open so a reverse proxy can probe and a person
+can reach the page before typing a token.
+
+Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
+`TimeoutLayer::with_status_code(cfg.request_timeout)`, `TraceLayer`. No
+`catch-panic` layer: a panic in a handler closes the connection and is visible in
+the trace, which is better than pretending it was a 500. `MEM2_CORS_ORIGINS` is an
+exact-origin allowlist (no wildcards); empty means same-origin only, which is all the
+bundled UI needs.
+
+## Error handling and logging
+
+Handlers return `ApiError` — `{error, message}` JSON with a status code chosen by
+the layer that understood the failure: validation problems are `400`/`413` from
+`capture::CaptureError` and `search::SearchError::Invalid`, unavailable embeddings is
+`503`, anything else is logged with `tracing::error!` and answered as a generic `500`
+so internal messages never leak to a client.
+
+`RUST_LOG` drives `tracing-subscriber`; the default is
+`info,mem2=info,tower_http=info,reqwest=warn`. Startup logs name variables and
+counts, never values: `OPENAI_API_KEY` and `MEM2_TOKEN` are never printed, and
+`Config`'s `Debug` renders them as `<N chars>`.
+
+## Shutdown
+
+SIGINT/SIGTERM → stop accepting → let the worker notice the `watch` channel →
+`PRAGMA wal_checkpoint(TRUNCATE)` so the next start does not replay the WAL.
+
+## Design decisions
+
+Why this engine, in the terms of the host it runs on. Milestone 1 was a different
+one: Copal (a pre-release TypeScript memory engine) plus Postgres/pgvector in
+Docker. It worked — edge capture, idempotent replay, full-text search — and it was
+replaced.
+
+**Not Postgres, not Copal.** The target is a 1 vCPU / 1 GB VPS, and that stack is
+mostly machinery beside the feature:
+
+| | Copal + pgvector | mem2 |
+| --- | --- | --- |
+| Services to run | 2 containers + a Node runtime | 1 binary |
+| Store | Postgres server, volume, `initdb` scripts | one SQLite file |
+| Cold start | image build, `db` health, seed, token mint | exec |
+| Toolchain | Node + pnpm + TS build | cargo |
+
+Two details made it decisive rather than merely heavy:
+
+1. **Vector width was hardcoded.** Copal's schema declares
+   `vector("embedding", { dimensions: 1536 })` (`src/db/schema.ts`) and
+   `EMBED_DIM` is metadata, not a knob. The endpoint here serves `bge-m3`, which is
+   1024-dimensional, so the pinned model's output does not fit the engine.
+2. **The fork was the product.** Staying current with a pre-release engine on a
+   pinned commit, for one person's archive, is a maintenance liability out of
+   proportion to the feature.
+
+**SQLite + FTS5 + sqlite-vec.** One file, no daemon, no second service to upgrade.
+`document_fts` uses FTS5's `trigram` tokenizer, which is substring search — what a
+half-remembered sentence actually needs, and something Postgres `tsvector` does not
+give without extra work. `chunk_vec` uses `vec0` with exact KNN: at personal scale
+(20 000 documents, 31 368 chunks, 30.6 MiB of vectors, search mean 33 ms) an exact
+scan is faster than the approximate index would be, and it has no tuning. Both are
+extensions compiled into the binary through the `rusqlite` bundled SQLite, so there
+is nothing to operate.
+
+**`bge-m3` at 1024 dims, stored as int8.** It is the model the configured gateway
+serves; it is pinned, and its name and width are recorded in `meta` so a mismatch is
+a startup error rather than silently bad ranking. Float32 would be 4096 bytes per
+chunk; `vec::quantize` stores 1024. Because vectors are L2-normalised before
+quantisation and the metric is cosine, the rounding error does not reorder results —
+which `vec`'s tests check directly rather than assume.
+
+**Capture is edge-only; the server never fetches `source_url`.** Extraction is what
+makes self-hosted memory engines expensive — crawler, headless Chrome, search
+daemon, fetch timeouts, anti-bot. Deleting that requirement deletes the whole class.
+The client supplies text, the URL is provenance, and canonicalisation makes a
+re-captured page an update to the same document instead of a duplicate. The stored
+snapshot stays searchable after the original page changes or disappears.
+
+**Discovery is a proxy, not a crawler.** `/discover` makes one explicit call to the
+configured search endpoint and returns what came back; it stores nothing and logs no
+query text. The only write is still the user's `POST /capture`. That keeps the
+network surface to two known endpoints (embeddings and decisions/search) and keeps
+the "nothing happens to my archive without an explicit action" property.
+
+**Tags are derived, never authoritative.** `document_tag` is rebuilt by a worker
+from the body, so a body refresh clears it; the labels come from closed sets and a
+model answer outside them is a failure, not a new category. Nothing in search
+depends on tagging: a dead decisions endpoint degrades the tag menu, not retrieval.
+
+`plan.md` says not to build a custom memory engine, and that still holds: what
+looked like a large re-implementation turned out to be chunking (~120 lines), an
+embeddings client (~150 lines), three indexed dedupe lookups, and indexing delegated
+to two SQLite extensions. The warning was against rebuilding a product, not against
+using an index SQLite already ships.
+
+## Deliberate limits
+
+- No user accounts, no workspaces, no multi-tenancy: one token, one archive.
+- No server-side fetching, ever.
+- No re-embedding command: changing model or dimension means a new database.
+- No prune command for `idempotency` (it is one small row per retried capture).
+- No migrations beyond the ladder in `migrate.rs`; nothing is auto-destructive.

@@ -1,0 +1,15 @@
+# Rust build output.
+target/
+
+# mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Local config.
+.env
+
+# Nix
+result
+.direnv/

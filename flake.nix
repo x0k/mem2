@@ -1,0 +1,103 @@
+{
+  description = "Personal memory search";
+
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
+    # Task runner for the `mkfile` in this repository. It brings fenix as its own
+    # input, but mem2's dev shell and package still use nixpkgs' rustc/cargo:
+    # restoring `mk` must not change the toolchain that builds the service.
+    mk.url = "github:x0k/mk";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      mk,
+    }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; };
+      lib = pkgs.lib;
+
+      # Only the Rust crate belongs in the build source: data/ holds local
+      # databases and target/ is build output.
+      source = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./src
+          ./web
+        ];
+      };
+
+      mem2 = pkgs.rustPlatform.buildRustPackage {
+        pname = "mem2";
+        version = "0.1.0";
+        # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.95), the same one
+        # the dev shell uses: no fenix, no rust-overlay, so the two cannot drift.
+        src = source;
+        cargoLock.lockFile = ./Cargo.lock;
+        # Tests are offline by construction (temporary SQLite files, a fake
+        # embedder); the real endpoint is only used by scripts/e2e.sh.
+        doCheck = true;
+        meta = with lib; {
+          description = "Personal memory search over SQLite (FTS5 + sqlite-vec)";
+          mainProgram = "mem2";
+          license = licenses.asl20;
+        };
+      };
+    in
+    {
+      packages.${system} = {
+        default = mem2;
+        mem2 = mem2;
+      };
+
+      # `meta.mainProgram` already makes `nix run path:.` work; the explicit app is
+      # for `nix run path:.#apps.x86_64-linux.default`. (`lib.mkAppMdl` was removed
+      # from nixpkgs, so this is written out.)
+      apps.${system}.default = {
+        type = "app";
+        program = "${mem2}/bin/mem2";
+        meta = {
+          description = "Run the mem2 HTTP service";
+        };
+      };
+
+      nixosModules.default = import ./nix/module.nix;
+
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [
+          # The service: Rust + a C toolchain for the bundled SQLite and the
+          # vendored sqlite-vec amalgamation. The toolchain is nixpkgs' own
+          # rustc/cargo (1.95) on purpose — no fenix, no rust-overlay — so the
+          # dev shell and buildRustPackage cannot drift apart. Edition 2024 is
+          # supported by it.
+          pkgs.cargo
+          pkgs.rustc
+          pkgs.rustfmt
+          pkgs.clippy
+          pkgs.gcc
+          pkgs.pkg-config
+          pkgs.sqlite # sqlite3 CLI: .backup, ad-hoc queries against data/mem2.db
+
+          pkgs.curl # the capture/search smoke test
+          pkgs.jq
+          pkgs.git
+          mk.packages.${system}.default
+        ];
+
+        # `mk <task>` reads `mkfile`; completion is a nice extra that costs one
+        # process substitution. Guarded because a non-bash shell has no `source <()`.
+        shellHook = ''
+          if [ -n "''${BASH_VERSION:-}" ]; then
+            source <(COMPLETE=bash mk) 2>/dev/null || true
+          fi
+        '';
+      };
+
+      formatter.${system} = pkgs.nixfmt;
+    };
+}

@@ -1,0 +1,56 @@
+[package]
+name = "mem2"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Personal memory search: capture text, find it again by full text or by meaning"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+bytemuck = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dotenvy = "0.15"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "json",
+] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlite-vec = "0.1.9"
+subtle = "2.6"
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt",
+    "macros",
+    "net",
+    "signal",
+    "time",
+    "sync",
+] }
+tower-http = { version = "0.6", features = [
+    "cors",
+    "limit",
+    "timeout",
+    "trace",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

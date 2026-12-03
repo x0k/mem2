@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>mem2 — personal memory search</title>
+    <style>
+      :root {
+        --bg: #101014;
+        --panel: #17171d;
+        --line: #26262f;
+        --text: #e6e6ec;
+        --dim: #9a9aa8;
+        --accent: #7fb4ff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main { max-width: 780px; margin: 0 auto; padding: 24px 16px 72px; }
+      h1 { font-size: 19px; margin: 0 0 2px; letter-spacing: 0.01em; }
+      .sub { color: var(--dim); font-size: 13px; margin-bottom: 20px; }
+      fieldset {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 14px;
+        margin: 0 0 18px;
+        background: var(--panel);
+      }
+      legend { padding: 0 6px; font-size: 13px; color: var(--dim); }
+      input, select, textarea, button {
+        font: inherit;
+        color: var(--text);
+        background: #101014;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      textarea { width: 100%; min-height: 140px; resize: vertical; }
+      input[type="search"] { flex: 1 1 220px; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+      .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+      button { cursor: pointer; background: #1d1d26; }
+      button:hover { border-color: var(--accent); }
+      .meta { color: var(--dim); font-size: 13px; margin: 0 0 14px; }
+      .note {
+        border-left: 3px solid var(--accent);
+        background: #14141b;
+        padding: 8px 12px;
+        margin: 0 0 14px;
+        font-size: 13px;
+        color: var(--dim);
+      }
+      article {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+        background: var(--panel);
+      }
+      article h2 { font-size: 15px; margin: 0 0 4px; }
+      article h2 a { color: var(--accent); text-decoration: none; }
+      .tags { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin-bottom: 8px; }
+      .tag { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+      .snippet { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+      .err { color: #ff9a9a; }
+      .ok { color: #9ee6a8; }
+      .hidden { display: none; }
+      code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>mem2</h1>
+      <p class="sub">Capture text, find it again by exact words or by meaning.</p>
+
+      <fieldset>
+        <legend>Search</legend>
+        <div class="row">
+          <input id="q" type="search" placeholder="what you remember…" autofocus />
+          <select id="mode">
+            <option value="hybrid">hybrid</option>
+            <option value="text">text</option>
+            <option value="semantic">semantic</option>
+          </select>
+          <button id="go">Search</button>
+        </div>
+        <div class="filters">
+          <label>source <select id="source_type">
+            <option value="">any</option>
+            <option>note</option>
+            <option>web</option>
+            <option>video</option>
+            <option>document</option>
+            <option>other</option>
+          </select></label>
+          <label>domain <input id="domain" placeholder="example.org" /></label>
+          <label>since <input id="since" type="date" /></label>
+          <label>until <input id="until" type="date" /></label>
+          <label>tag <select id="tag"><option value="">any</option></select></label>
+        </div>
+      </fieldset>
+
+      <p class="meta" id="meta"></p>
+      <div id="notes"></div>
+      <div id="results"></div>
+
+      <fieldset>
+        <legend>Discover</legend>
+        <div class="row">
+          <input id="discover-q" type="search" placeholder="search the web… results are not saved until you capture one" />
+          <button id="discover">Discover</button>
+        </div>
+        <p class="meta" id="discover-meta"></p>
+        <div id="discover-results"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Capture</legend>
+        <div class="row">
+          <input id="title" placeholder="title" />
+          <input id="url" placeholder="https://source of the text (optional)" />
+          <select id="capture_source_type">
+            <option value="note">note</option>
+            <option value="web">web</option>
+            <option value="video">video</option>
+            <option value="document">document</option>
+            <option value="other">other</option>
+          </select>
+        </div>
+        <textarea id="body" placeholder="paste the text you want to keep"></textarea>
+        <div class="row" style="margin-top: 10px">
+          <button id="save">Capture</button>
+          <span class="meta" id="capture-meta"></span>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Access token</legend>
+        <div class="row">
+          <input id="token" type="password" placeholder="MEM2_TOKEN" autocomplete="off" />
+          <button id="forget">Forget</button>
+        </div>
+        <p class="meta" id="auth-hint"></p>
+      </fieldset>
+
+      <script>
+        // Filled in by the server: true when MEM2_TOKEN is configured.
+        window.MEM2_TOKEN_REQUIRED = __TOKEN_REQUIRED__;
+      </script>
+      <script src="/app.js"></script>
+    </main>
+  </body>
+</html>

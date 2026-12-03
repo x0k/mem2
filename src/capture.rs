@@ -1,0 +1,807 @@
+//! Capture: validate a client-supplied text, dedupe it, store it, queue it for
+//! embedding.
+//!
+//! The server never fetches anything. A capture is the text the client already
+//! extracted, plus optional metadata; `url` is stored for provenance and for the
+//! `domain` filter, not as something to visit later. That keeps the process
+//! network-quiet apart from the embeddings endpoint, and means a capture cannot be
+//! used to make this box fetch arbitrary URLs.
+//!
+//! Dedupe runs in this order:
+//!
+//! 1. `Idempotency-Key` — a retried POST must replay the original answer, not
+//!    create a second memory.
+//! 2. `body_hash` — the same text twice is one memory, whatever its URL says.
+//! 3. canonical `url` — the same page re-captured with updated content replaces
+//!    the old copy.
+//!
+//! Otherwise: insert, or update in place.
+
+use crate::chunk::{self, Chunk};
+use crate::config::Config;
+use crate::store::{self, CaptureInput, CaptureResult, MatchedBy};
+use crate::url;
+use anyhow::{Context as _, Result, bail};
+use rusqlite::Connection;
+use sha2::{Digest as _, Sha256};
+
+/// Longest idempotency key accepted. Long enough for a UUID or a client-derived
+/// slug, short enough that a hostile client cannot grow the table for free.
+pub const MAX_IDEMPOTENCY_KEY_CHARS: usize = 200;
+
+/// Document kinds are a closed set, so the `source_type` filter is a filter and
+/// not a free-text field a client can spray.
+pub const SOURCE_TYPES: [&str; 5] = ["note", "web", "video", "document", "other"];
+
+/// A capture request, from the JSON body plus the `Idempotency-Key` header.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub body: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub source_type: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+impl Request {
+    /// The wire shape plus the header-derived key.
+    pub fn from_capture_input(input: &CaptureInput) -> Self {
+        Self {
+            body: input.body.clone(),
+            title: input.title.clone(),
+            url: input.url.clone(),
+            source_type: input.source_type.clone(),
+            idempotency_key: input.idempotency_key.clone(),
+        }
+    }
+}
+
+/// Validation and normalization, with the configured byte ceiling.
+///
+/// Returns the normalized body (whitespace collapsed, guaranteed non-empty), the
+/// canonical URL and the domain key. Anything unusable is a `CaptureError`, which
+/// the HTTP layer turns into a 400 with a message that says what to send.
+pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
+    let body = chunk::normalize_body(&req.body);
+    if body.is_empty() {
+        return Err(CaptureError::EmptyBody.into());
+    }
+    if req.body.len() > cfg.max_body_bytes {
+        return Err(CaptureError::TooBig {
+            bytes: req.body.len(),
+            limit: cfg.max_body_bytes,
+        }
+        .into());
+    }
+
+    let canonical_url = match req.url.as_deref() {
+        None => None,
+        Some(raw) => {
+            Some(url::canonicalize(raw).ok_or_else(|| CaptureError::BadUrl(raw.to_string()))?)
+        }
+    };
+    let domain = canonical_url.as_deref().and_then(url::domain_of);
+
+    let source_type = match req.source_type.as_deref() {
+        None | Some("") => "note".to_string(),
+        Some(raw) => {
+            let v = raw.trim().to_ascii_lowercase();
+            if !SOURCE_TYPES.contains(&v.as_str()) {
+                return Err(CaptureError::BadSourceType {
+                    given: v,
+                    allowed: SOURCE_TYPES,
+                }
+                .into());
+            }
+            v
+        }
+    };
+
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.chars().take(500).collect());
+
+    // The key is stored verbatim: it is an opaque identifier, and normalizing it
+    // would silently merge two different clients' retries.
+    let idempotency_key = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            if k.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS {
+                Err(CaptureError::IdempotencyKeyTooLong)
+            } else {
+                Ok(k.to_string())
+            }
+        })
+        .transpose()?;
+
+    Ok(Prepared {
+        body_hash: body_hash(&body),
+        body,
+        title,
+        url: canonical_url,
+        domain,
+        source_type,
+        idempotency_key,
+    })
+}
+
+/// A capture that has been validated and hashed but not yet written.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub body: String,
+    pub body_hash: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub domain: Option<String>,
+    pub source_type: String,
+    pub idempotency_key: Option<String>,
+}
+
+impl Prepared {
+    fn doc(&self) -> store::NewDoc<'_> {
+        store::NewDoc {
+            body: &self.body,
+            body_hash: &self.body_hash,
+            title: self.title.as_deref(),
+            url: self.url.as_deref(),
+            domain: self.domain.as_deref(),
+            source_type: &self.source_type,
+        }
+    }
+}
+
+/// sha256 of the normalized body, lowercase hex.
+///
+/// Normalizing before hashing is what makes "the same page captured twice from
+/// different scrape settings" one memory: raw HTML-to-text differences are almost
+/// always whitespace differences.
+pub fn body_hash(body: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(body.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Runs one capture on the shared connection.
+///
+/// `IMMEDIATE` transaction: the whole flow is read-then-write (find, then insert),
+/// and a deferred transaction would already have taken a read snapshot when it
+/// tries to upgrade to a write, which is exactly how SQLITE_BUSY shows up under a
+/// busy embedder. Taking the write lock first trades a little throughput for not
+/// failing at all.
+pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result<CaptureOutcome> {
+    let tx = db.transaction().context("begin capture transaction")?;
+
+    // 1. Idempotency first: a replay must be cheap and exact, and it must not
+    //    depend on whether the content also happens to match something else.
+    if let Some(key) = prepared.idempotency_key.as_deref() {
+        if let Some(hit) = store::find_idempotent(&tx, key)? {
+            let mut result = match hit.result {
+                Some(result) => result,
+                None => reconstruct(&tx, &hit.document_id)?,
+            };
+            // The document was originally created some other way, but this request
+            // was answered from the key alone — which is what `matched_by` describes.
+            result.matched_by = MatchedBy::IdempotencyKey;
+            tx.commit().context("commit idempotent replay")?;
+            return Ok(CaptureOutcome {
+                result,
+                chunks: Vec::new(),
+            });
+        }
+    }
+
+    // 2. Identical content already stored.
+    if let Some((id, seq)) = store::find_by_hash(&tx, &prepared.body_hash)? {
+        let result = CaptureResult {
+            id: id.clone(),
+            seq,
+            status: "duplicate".into(),
+            chunk_count: chunk_count(&tx, &id)?,
+            word_count: chunk::word_count(&prepared.body),
+            duplicate: true,
+            matched_by: MatchedBy::ContentHash,
+            embedded: coverage(&tx, &id)?,
+        };
+        finish_idempotency(&tx, prepared, &result)?;
+        tx.commit().context("commit duplicate capture")?;
+        return Ok(CaptureOutcome {
+            result,
+            chunks: Vec::new(),
+        });
+    }
+
+    // 3. Same canonical URL, different content: refresh in place.
+    if let Some(ref canonical) = prepared.url {
+        if let Some((id, seq)) = store::find_by_url(&tx, canonical)? {
+            let chunks = plan_chunks(&prepared.body, cfg)?;
+            // The replacement owns a new `seq`, so everything the previous capture
+            // wrote under the old one — the FTS row, the chunk rows, their vectors —
+            // is dropped here rather than re-keyed: a stale vector would answer
+            // queries from text the document no longer contains. `refresh_embedded_count`
+            // does not need to run: it counts `chunk` rows, all of which are gone.
+            store::delete_document_rows(&tx, &id, seq)?;
+            let new_seq = store::next_seq(&tx)?;
+            store::insert_rows(&tx, &id, new_seq, &prepared.doc(), &chunks)?;
+
+            let result = CaptureResult {
+                id: id.clone(),
+                seq: new_seq,
+                status: "updated".into(),
+                chunk_count: chunks.len(),
+                word_count: chunk::word_count(&prepared.body),
+                duplicate: false,
+                matched_by: MatchedBy::CanonicalUrl,
+                embedded: false,
+            };
+            finish_idempotency(&tx, prepared, &result)?;
+            tx.commit().context("commit url update")?;
+            tracing::info!(id = %id, seq, chunks = chunks.len(), "document updated");
+            return Ok(CaptureOutcome { result, chunks });
+        }
+    }
+
+    // 4. New memory.
+    let chunks = plan_chunks(&prepared.body, cfg)?;
+    let id = uuid::Uuid::now_v7().to_string();
+    let seq = store::next_seq(&tx)?;
+    store::insert_rows(&tx, &id, seq, &prepared.doc(), &chunks)?;
+
+    let result = CaptureResult {
+        id: id.clone(),
+        seq,
+        status: "created".into(),
+        chunk_count: chunks.len(),
+        word_count: chunk::word_count(&prepared.body),
+        duplicate: false,
+        matched_by: MatchedBy::None,
+        embedded: false,
+    };
+    finish_idempotency(&tx, prepared, &result)?;
+    tx.commit().context("commit new document")?;
+    tracing::info!(id = %id, seq, chunks = chunks.len(), "document captured");
+    Ok(CaptureOutcome { result, chunks })
+}
+
+pub struct CaptureOutcome {
+    pub result: CaptureResult,
+    /// Chunks that now need embedding. Empty for a replay or a duplicate.
+    pub chunks: Vec<Chunk>,
+}
+
+/// The chunk plan for one body, using the configured geometry.
+pub fn plan_chunks(body: &str, cfg: &Config) -> Result<Vec<Chunk>> {
+    let chunks = chunk::chunk(body, cfg.chunk_target, cfg.chunk_overlap);
+    if chunks.is_empty() {
+        // `prepare` guarantees a non-empty body, so this is a bug in the chunker
+        // rather than bad input, and it must not pass silently: an unchunked
+        // document is invisible to semantic search.
+        tracing::error!(chars = body.chars().count(), "chunker produced no chunks");
+        bail!("internal error: body produced no chunks");
+    }
+    Ok(chunks)
+}
+
+/// Writes the idempotency record inside the same transaction as the document, so
+/// a crash cannot leave a key pointing at a document that does not exist.
+fn finish_idempotency(tx: &Connection, prepared: &Prepared, result: &CaptureResult) -> Result<()> {
+    if let Some(key) = prepared.idempotency_key.as_deref() {
+        store::record_idempotency(tx, key, result)?;
+    }
+    Ok(())
+}
+
+fn chunk_count(conn: &Connection, id: &str) -> Result<usize> {
+    Ok(conn.query_row(
+        "SELECT chunk_count FROM document WHERE id = ?1",
+        [id],
+        |r| r.get::<_, i64>(0),
+    )? as usize)
+}
+
+fn coverage(conn: &Connection, id: &str) -> Result<bool> {
+    let (chunks, embedded): (i64, i64) = conn.query_row(
+        "SELECT chunk_count, embedded_count FROM document WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(chunks > 0 && embedded == chunks)
+}
+
+/// Rebuilds a capture result for a document referenced by an idempotency key whose
+/// stored response could not be parsed (an upgrade, or a key written by an older
+/// build).
+fn reconstruct(conn: &Connection, id: &str) -> Result<CaptureResult> {
+    let doc = store::get_document(conn, id)?
+        .ok_or_else(|| anyhow::anyhow!("idempotency key refers to missing document {id}"))?;
+    Ok(CaptureResult {
+        id: doc.id,
+        seq: doc.seq,
+        status: "duplicate".into(),
+        chunk_count: doc.chunk_count as usize,
+        word_count: doc.word_count as usize,
+        duplicate: true,
+        matched_by: MatchedBy::IdempotencyKey,
+        embedded: doc.embedded,
+    })
+}
+
+/// Validation errors, so the HTTP layer can answer 400 with something actionable
+/// instead of a generic parse failure.
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureError {
+    #[error(
+        "body is empty after whitespace normalization: send the captured text, not an empty string"
+    )]
+    EmptyBody,
+    #[error("body is {bytes} bytes, over the limit of {limit} bytes (MEM2_MAX_BODY_BYTES)")]
+    TooBig { bytes: usize, limit: usize },
+    #[error("url {0:?} is not an http(s) URL with a host")]
+    BadUrl(String),
+    #[error("source_type {given:?} is not one of: {}", allowed.join(", "))]
+    BadSourceType {
+        given: String,
+        allowed: [&'static str; 5],
+    },
+    #[error("idempotency key is longer than {MAX_IDEMPOTENCY_KEY_CHARS} characters")]
+    IdempotencyKeyTooLong,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrate::{Expect, open_in_memory};
+
+    fn cfg() -> Config {
+        Config::from_lookup(|k| (k == "MEM2_TOKEN").then(|| "test-token-value-1234".to_string()))
+            .unwrap()
+    }
+
+    /// Tests in this module drive the storage layer directly: one plain
+    /// in-memory connection, no `Shared` wrapper, no runtime.
+    fn db() -> Connection {
+        open_in_memory(&Expect::new("bge-m3", 4)).unwrap()
+    }
+
+    fn req(body: &str) -> Request {
+        Request {
+            body: body.to_string(),
+            title: None,
+            url: None,
+            source_type: None,
+            idempotency_key: None,
+        }
+    }
+
+    fn capture_one(conn: &mut Connection, r: &Request) -> CaptureResult {
+        let cfg = cfg();
+        let prepared = prepare(&cfg, r).unwrap();
+        capture(conn, &cfg, &prepared).unwrap().result
+    }
+
+    #[test]
+    fn a_new_capture_creates_a_document_and_a_chunk() {
+        let mut conn = db();
+        let result = capture_one(
+            &mut conn,
+            &Request {
+                body: "A brushless DC motor has no brushes: the rotor is a permanent magnet."
+                    .into(),
+                title: Some("Brushless motors".into()),
+                url: Some("https://example.org/brushless".into()),
+                source_type: Some("web".into()),
+                idempotency_key: None,
+            },
+        );
+        assert_eq!(result.status, "created");
+        assert_eq!(result.matched_by, MatchedBy::None);
+        assert_eq!(result.chunk_count, 1);
+        assert!(result.word_count > 5);
+        assert!(!result.duplicate);
+        assert!(!result.embedded, "nothing is embedded at capture time");
+
+        let stored = store::get_document(&conn, &result.id).unwrap().unwrap();
+        assert_eq!(stored.domain.as_deref(), Some("example.org"));
+        assert_eq!(stored.source_type, "web");
+        assert_eq!(stored.title.as_deref(), Some("Brushless motors"));
+
+        // Exactly one pending chunk, holding the whole short body.
+        let chunks: Vec<(i64, String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT ordinal, text, status FROM chunk WHERE document_id = ?1")
+                .unwrap();
+            stmt.query_map([&result.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect()
+        };
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            chunks[0].1,
+            "A brushless DC motor has no brushes: the rotor is a permanent magnet."
+        );
+        assert_eq!(chunks[0].2, "pending");
+    }
+
+    #[test]
+    fn whitespace_differences_do_not_create_a_second_memory() {
+        // Runs of spaces, tabs, soft wraps and extra blank lines all normalize to
+        // the same body, so the second capture is a duplicate of the first.
+        let mut conn = db();
+        let a = capture_one(&mut conn, &req("the   quick\n\n brown  fox"));
+        let b = capture_one(&mut conn, &req("the quick\n\n\n\tbrown fox \n"));
+        assert_eq!(a.id, b.id, "same text, different whitespace");
+        assert_eq!(b.status, "duplicate");
+        assert_eq!(b.matched_by, MatchedBy::ContentHash);
+        assert!(b.duplicate);
+
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM document", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn an_idempotency_key_replays_the_original_id() {
+        let mut conn = db();
+        let first = capture_one(
+            &mut conn,
+            &Request {
+                idempotency_key: Some("key-1".into()),
+                ..req("capture once, retried twice")
+            },
+        );
+        let second = capture_one(
+            &mut conn,
+            &Request {
+                idempotency_key: Some("key-1".into()),
+                // A retried POST that lost the body must still be answerable from
+                // the recorded response.
+                ..req("totally different body text")
+            },
+        );
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.chunk_count, first.chunk_count);
+        assert_eq!(second.matched_by, MatchedBy::IdempotencyKey);
+
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM document", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_different_idempotency_key_is_a_different_capture() {
+        let mut conn = db();
+        let a = capture_one(
+            &mut conn,
+            &Request {
+                idempotency_key: Some("key-a".into()),
+                ..req("first capture")
+            },
+        );
+        // Same text, new key: content dedupe still catches it, so this is a
+        // duplicate rather than a second document.
+        let b = capture_one(
+            &mut conn,
+            &Request {
+                idempotency_key: Some("key-b".into()),
+                ..req("first capture")
+            },
+        );
+        assert_eq!(a.id, b.id);
+        assert_eq!(b.status, "duplicate");
+    }
+
+    #[test]
+    fn re_capturing_a_url_with_new_content_updates_in_place() {
+        let mut conn = db();
+        let first = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/post".into()),
+                body: "the original text of the page".into(),
+                ..req_default()
+            },
+        );
+        let second = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("HTTPS://example.org/post#section-2".into()),
+                body: "the updated text of the page, which is longer".into(),
+                ..req_default()
+            },
+        );
+        assert_eq!(
+            first.id, second.id,
+            "same canonical URL updates the same row"
+        );
+        assert_eq!(second.status, "updated");
+        assert_eq!(second.matched_by, MatchedBy::CanonicalUrl);
+        assert!(!second.duplicate);
+
+        let doc = store::get_document(&conn, &first.id).unwrap().unwrap();
+        assert!(doc.body.contains("updated text"));
+        assert!(!doc.body.contains("original text"));
+        assert_eq!(doc.url.as_deref(), Some("https://example.org/post"));
+
+        // One chunk set, not two: the old rows and their vectors are gone.
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM chunk_vec", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "old vectors must not survive an update");
+
+        // And the FTS index points at the new text only.
+        let hits: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM document_fts WHERE document_fts MATCH 'original'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 0, "stale FTS row survived the update");
+    }
+
+    fn req_default() -> Request {
+        Request {
+            body: String::new(),
+            title: None,
+            url: None,
+            source_type: None,
+            idempotency_key: None,
+        }
+    }
+
+    #[test]
+    fn an_update_allocated_a_new_seq_and_moved_the_fts_rowid() {
+        let mut conn = db();
+        let first = capture_one(&mut conn, &req("first version"));
+        let second = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/x".into()),
+                body: "second version".into(),
+                ..req_default()
+            },
+        );
+        let refreshed = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/x".into()),
+                body: "third version".into(),
+                ..req_default()
+            },
+        );
+        assert_eq!(second.id, refreshed.id);
+        assert!(
+            refreshed.seq > second.seq,
+            "seq must move so the FTS row is new"
+        );
+
+        // No FTS row is left pointing at a stale document: the row written under
+        // `second.seq` was deleted when that document moved to a new seq, and the
+        // unrelated first capture keeps its own row.
+        let rowids: Vec<i64> = {
+            let mut stmt = conn
+                .prepare("SELECT rowid FROM document_fts ORDER BY rowid")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect()
+        };
+        assert_eq!(rowids, vec![first.seq, refreshed.seq], "{rowids:?}");
+
+        // And `document.seq` itself moved to the new rowid: the FTS row, the chunk
+        // rows and the document row all have to carry the same integer, because
+        // search resolves candidates back to documents through `document.seq`.
+        let stored = store::get_document(&conn, &refreshed.id).unwrap().unwrap();
+        assert_eq!(stored.seq, refreshed.seq);
+        let fts_document: Option<String> = conn
+            .query_row(
+                "SELECT document_id FROM document_fts WHERE rowid = ?1",
+                [refreshed.seq],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        assert_eq!(fts_document.as_deref(), Some(refreshed.id.as_str()));
+        let chunks_at_new_seq: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM chunk WHERE document_seq = ?1",
+                [refreshed.seq],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(chunks_at_new_seq, refreshed.chunk_count as i64);
+    }
+
+    #[test]
+    fn a_long_document_is_split_into_many_chunks() {
+        let body = "word ".repeat(20_000);
+        let mut conn = db();
+        let result = capture_one(&mut conn, &req(&body));
+        assert!(result.chunk_count > 5, "{}", result.chunk_count);
+        assert!(result.chunk_count <= chunk::MAX_CHUNKS);
+
+        let stored = store::get_document(&conn, &result.id).unwrap().unwrap();
+        assert_eq!(stored.chunk_count as usize, result.chunk_count);
+
+        // Consecutive chunks overlap, so a phrase that straddles a boundary is
+        // still findable in full inside one chunk.
+        let overlap: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM chunk WHERE length(text) > ?1",
+                [(chunk::TARGET_CHARS - chunk::OVERLAP_CHARS) as i64],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(overlap > 1, "{overlap}");
+    }
+
+    #[test]
+    fn rejects_an_empty_body() {
+        let err = prepare(&cfg(), &req("   \n\n  \t ")).unwrap_err();
+        assert!(err.to_string().contains("empty after whitespace"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_oversized_body() {
+        let body = "x".repeat(cfg().max_body_bytes + 1);
+        let err = prepare(&cfg(), &req(&body)).unwrap_err();
+        assert!(err.to_string().contains("over the limit"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_non_web_url() {
+        let err = prepare(
+            &cfg(),
+            &Request {
+                url: Some("file:///etc/passwd".into()),
+                ..req("text")
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("http(s)"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_unknown_source_type() {
+        let err = prepare(
+            &cfg(),
+            &Request {
+                source_type: Some("tweet".into()),
+                ..req("text")
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("tweet"), "{err}");
+        assert!(err.to_string().contains("note"), "{err}");
+    }
+
+    #[test]
+    fn source_type_defaults_to_note_and_is_lowercased() {
+        let prepared = prepare(
+            &cfg(),
+            &Request {
+                source_type: Some("WEB".into()),
+                ..req("text")
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared.source_type, "web");
+
+        let prepared = prepare(&cfg(), &req("text")).unwrap();
+        assert_eq!(prepared.source_type, "note");
+    }
+
+    #[test]
+    fn a_url_without_a_scheme_still_produces_a_domain() {
+        let prepared = prepare(
+            &cfg(),
+            &Request {
+                url: Some("Docs.Example.com/post".into()),
+                ..req("text")
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.url.as_deref(),
+            Some("https://docs.example.com/post")
+        );
+        assert_eq!(prepared.domain.as_deref(), Some("docs.example.com"));
+    }
+
+    #[test]
+    fn titles_are_trimmed_and_capped() {
+        let long = "t".repeat(2000);
+        let prepared = prepare(
+            &cfg(),
+            &Request {
+                title: Some(format!("  {long}  ")),
+                ..req("text")
+            },
+        )
+        .unwrap();
+        let title = prepared.title.unwrap();
+        assert_eq!(title.chars().count(), 500);
+        assert!(!title.starts_with(' '));
+
+        let prepared = prepare(
+            &cfg(),
+            &Request {
+                title: Some("   ".into()),
+                ..req("text")
+            },
+        )
+        .unwrap();
+        assert!(prepared.title.is_none());
+    }
+
+    #[test]
+    fn an_overlong_idempotency_key_is_rejected() {
+        let key = "k".repeat(MAX_IDEMPOTENCY_KEY_CHARS + 1);
+        let err = prepare(
+            &cfg(),
+            &Request {
+                idempotency_key: Some(key),
+                ..req("text")
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("idempotency key"), "{err}");
+    }
+
+    #[test]
+    fn body_hash_is_sha256_hex_of_the_normalized_body() {
+        // printf 'a b' | sha256sum
+        assert_eq!(
+            body_hash("a b"),
+            "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65"
+        );
+        assert_eq!(body_hash("a b").len(), 64);
+        assert_ne!(
+            body_hash("a b"),
+            body_hash("a  b"),
+            "hashing is not normalizing"
+        );
+        assert_eq!(
+            body_hash("a b"),
+            body_hash(&chunk::normalize_body("  a\n b  ")),
+            "whitespace-only differences must hash the same"
+        );
+    }
+
+    #[test]
+    fn capturing_then_deleting_then_re_capturing_start_a_fresh_seq() {
+        let mut conn = db();
+        let first = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/a".into()),
+                body: "content".into(),
+                ..req_default()
+            },
+        );
+        store::delete_document(&conn, &first.id).unwrap();
+        let again = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/a".into()),
+                body: "content".into(),
+                ..req_default()
+            },
+        );
+        assert_ne!(again.id, first.id);
+        assert_eq!(again.status, "created");
+        assert!(again.seq > first.seq, "seq is never reused");
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "mem2 collector",
+  "version": "0.1.0",
+  "description": "Save the page you are reading to your mem2 instance.",
+  "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Save to mem2",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "capture-page": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+M",
+        "mac": "Command+Shift+M"
+      },
+      "description": "Save the current page to mem2"
+    }
+  }
+}
