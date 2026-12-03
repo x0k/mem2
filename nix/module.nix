@@ -21,7 +21,7 @@ let
 in
 {
   options.services.mem2 = {
-    enable = lib.mkEnableOption "mem2, a personal memory search service (SQLite + FTS5 + sqlite-vec)";
+    enable = lib.mkEnableOption "mem2, a self-hosted personal memory service (SQLite + FTS5 + sqlite-vec)";
 
     package = lib.mkOption {
       type = lib.types.package;

@@ -1,5 +1,5 @@
 {
-  description = "Personal memory search";
+  description = "mem2 — a private, searchable second memory";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
@@ -43,9 +43,9 @@
         # embedder); the real endpoint is only used by scripts/e2e.sh.
         doCheck = true;
         meta = with lib; {
-          description = "Personal memory search over SQLite (FTS5 + sqlite-vec)";
+          description = "mem2: a private, searchable archive of what you read";
           mainProgram = "mem2";
-          license = licenses.asl20;
+          license = licenses.mit;
         };
       };
     in

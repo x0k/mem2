@@ -39,8 +39,8 @@ readable text, and sends it only if it passes the filters. A page is skipped
 when:
 
 - automatic capture is off;
-- the URL is not http(s), is a private/local address, or is the mem2 server
-  itself;
+- the URL is not http(s), is a private/local address, or is the mem2
+  server itself;
 - the host matches the **blocklist** (blocklist wins over the allowlist);
 - the mode is **Only the allowlist** and the host matches nothing there;
 - an uploaded **site registry** matches it (unless the host is explicitly
@@ -228,7 +228,7 @@ Extraction is an adapter registry (`adapters/`). Every adapter returns the same
 normalised document (`adapter`, `trusted`, `title`, `url`, `canonicalUrl`,
 `sourceType`, `text`, `quality`), so the worker does not contain site branches.
 
-Text is capped at 900,000 UTF-8 bytes so the JSON request fits mem2's default
+Text is capped at 900,000 UTF-8 bytes so the JSON request fits the server's default
 1 MiB body limit. A longer page is truncated at a character boundary and the
 result says so. `chrome://` pages, the extension's own pages and local files
 cannot be scripted and are never captured.

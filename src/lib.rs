@@ -1,4 +1,4 @@
-//! mem2 — a personal memory search service in one binary.
+//! mem2 — a private, searchable second memory service in one binary.
 //!
 //! The layout is deliberately flat and the dependency direction is one-way:
 //!
