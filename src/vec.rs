@@ -71,14 +71,22 @@ pub fn check_embedding(v: &[f32], expect_dim: usize) -> Result<()> {
 /// * A bound blob is read as a float32 vector unless the value carries the
 ///   int8 subtype, so the byte slice has to go through `vec_int8(...)`. That
 ///   wrapper is what tags it; without it an int8 column rejects the insert.
-pub fn upsert(conn: &Connection, chunk_id: i64, document_seq: i64, vector: &[i8]) -> Result<()> {
+pub fn upsert(
+    conn: &Connection,
+    user_id: i64,
+    chunk_id: i64,
+    document_seq: i64,
+    vector: &[i8],
+) -> Result<()> {
     conn.execute("DELETE FROM chunk_vec WHERE chunk_id = ?1", [chunk_id])
         .with_context(|| format!("vec0 delete of chunk {chunk_id}"))?;
     conn.execute(
-        "INSERT INTO chunk_vec (chunk_id, document_seq, embedding) VALUES (?1, ?2, vec_int8(?3))",
+        "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+         VALUES (?1, ?2, ?3, vec_int8(?4))",
         params![
             chunk_id,
             document_seq,
+            user_id,
             crate::migrate::i8_slice_to_blob(vector)
         ],
     )
@@ -91,7 +99,11 @@ pub fn delete(conn: &Connection, chunk_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// KNN over the vector index.
+/// KNN over one user's vectors.
+///
+/// `user_id` is a metadata column on `chunk_vec`, so it is applied inside the KNN
+/// query as an equality prefilter: another user's chunks never enter the candidate
+/// set, and `k` counts only this user's neighbours.
 ///
 /// `k` is a bound on examined candidates, not on returned rows: with
 /// `min_distance` set, a query whose nearest neighbours are all noise yields
@@ -99,6 +111,7 @@ pub fn delete(conn: &Connection, chunk_id: i64) -> Result<()> {
 /// box.
 pub fn search(
     conn: &Connection,
+    user_id: i64,
     query: &[i8],
     k: usize,
     min_distance: Option<f64>,
@@ -106,23 +119,28 @@ pub fn search(
     let k = k.clamp(1, 4096);
     let sql = if min_distance.is_some() {
         "SELECT chunk_id, document_seq, distance FROM chunk_vec
-         WHERE embedding MATCH vec_int8(?1) AND k = ?2 AND distance <= ?3
+         WHERE embedding MATCH vec_int8(?1) AND k = ?2 AND user_id = ?3 AND distance <= ?4
          ORDER BY distance"
     } else {
         "SELECT chunk_id, document_seq, distance FROM chunk_vec
-         WHERE embedding MATCH vec_int8(?1) AND k = ?2
+         WHERE embedding MATCH vec_int8(?1) AND k = ?2 AND user_id = ?3
          ORDER BY distance"
     };
 
     let mut stmt = conn.prepare(sql).context("prepare vec0 KNN query")?;
     let rows = if let Some(max) = min_distance {
         stmt.query_map(
-            params![crate::migrate::i8_slice_to_blob(query), k as i64, max],
+            params![
+                crate::migrate::i8_slice_to_blob(query),
+                k as i64,
+                user_id,
+                max
+            ],
             read_match,
         )
     } else {
         stmt.query_map(
-            params![crate::migrate::i8_slice_to_blob(query), k as i64],
+            params![crate::migrate::i8_slice_to_blob(query), k as i64, user_id],
             read_match,
         )
     }
@@ -143,6 +161,7 @@ fn read_match(r: &rusqlite::Row<'_>) -> rusqlite::Result<Match> {
 mod tests {
     use super::*;
     use crate::migrate::{Expect, i8_slice_to_blob, open_in_memory};
+    use crate::store::DEFAULT_USER_ID;
 
     fn db(dim: i64) -> Connection {
         open_in_memory(&Expect::new("test-model", dim)).unwrap()
@@ -159,7 +178,7 @@ mod tests {
         assert_eq!(i8_slice_to_blob(&q).len(), 8, "one byte per dimension");
         // Round-trip through SQLite unchanged.
         let conn = db(8);
-        upsert(&conn, 1, 1, &q).unwrap();
+        upsert(&conn, DEFAULT_USER_ID, 1, 1, &q).unwrap();
         let stored: Vec<u8> = conn
             .query_row(
                 "SELECT embedding FROM chunk_vec WHERE chunk_id = 1",
@@ -209,13 +228,20 @@ mod tests {
                 let m = d.iter().map(|x| x * x).sum::<f32>().sqrt();
                 d.iter().map(|x| x / m).collect()
             };
-            upsert(&conn, (i + 1) as i64, (i + 1) as i64, &quantize(&unit)).unwrap();
+            upsert(
+                &conn,
+                DEFAULT_USER_ID,
+                (i + 1) as i64,
+                (i + 1) as i64,
+                &quantize(&unit),
+            )
+            .unwrap();
         }
         let q_unit: Vec<f32> = query
             .iter()
             .map(|x| x / query.iter().map(|x| x * x).sum::<f32>().sqrt())
             .collect();
-        let hits = search(&conn, &quantize(&q_unit), 3, None).unwrap();
+        let hits = search(&conn, DEFAULT_USER_ID, &quantize(&q_unit), 3, None).unwrap();
         let ids: Vec<i64> = hits.iter().map(|h| h.chunk_id).collect();
         assert_eq!(
             ids,
@@ -227,26 +253,47 @@ mod tests {
     #[test]
     fn min_distance_filters_irrelevant_neighbours() {
         let conn = db(4);
-        upsert(&conn, 1, 1, &quantize(&[1.0, 0.0, 0.0, 0.0])).unwrap();
-        upsert(&conn, 2, 2, &quantize(&[0.0, 1.0, 0.0, 0.0])).unwrap();
+        upsert(
+            &conn,
+            DEFAULT_USER_ID,
+            1,
+            1,
+            &quantize(&[1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        upsert(
+            &conn,
+            DEFAULT_USER_ID,
+            2,
+            2,
+            &quantize(&[0.0, 1.0, 0.0, 0.0]),
+        )
+        .unwrap();
         let q = quantize(&[1.0, 0.0, 0.0, 0.0]);
 
-        let all = search(&conn, &q, 2, None).unwrap();
+        let all = search(&conn, DEFAULT_USER_ID, &q, 2, None).unwrap();
         assert_eq!(all.len(), 2);
         assert!((all[1].distance - 1.0).abs() < 1e-6);
 
-        let tight = search(&conn, &q, 2, Some(0.2)).unwrap();
+        let tight = search(&conn, DEFAULT_USER_ID, &q, 2, Some(0.2)).unwrap();
         assert_eq!(tight.len(), 1);
         assert_eq!(tight[0].chunk_id, 1);
 
-        let none = search(&conn, &q, 2, Some(-0.5)).unwrap();
+        let none = search(&conn, DEFAULT_USER_ID, &q, 2, Some(-0.5)).unwrap();
         assert!(none.is_empty(), "everything is further than the threshold");
     }
 
     #[test]
     fn empty_index_returns_nothing() {
         let conn = db(4);
-        let hits = search(&conn, &quantize(&[1.0, 0.0, 0.0, 0.0]), 10, None).unwrap();
+        let hits = search(
+            &conn,
+            DEFAULT_USER_ID,
+            &quantize(&[1.0, 0.0, 0.0, 0.0]),
+            10,
+            None,
+        )
+        .unwrap();
         assert!(hits.is_empty());
     }
 

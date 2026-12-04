@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
@@ -36,6 +36,12 @@ use crate::vec;
 
 /// Largest value accepted for `limit`.
 pub const MAX_LIMIT: u32 = 200;
+
+/// The request's owner, resolved from [`crate::auth::Principal`] by the auth
+/// middleware. Handlers take this extension instead of re-reading the principal,
+/// so there is exactly one place where an identity becomes a database user.
+#[derive(Debug, Clone, Copy)]
+pub struct CurrentUser(pub i64);
 
 /// Everything the handlers need: cheap to clone, and cloned per blocking task so
 /// the connection mutex is never held across an await.
@@ -147,9 +153,28 @@ async fn require_auth<E: EmbedSource>(
 
     match state.auth.authenticate(req.headers(), peer).await {
         Ok(principal) => {
-            // Handlers can use this once memories are scoped per user.
-            req.extensions_mut().insert(principal);
-            next.run(req).await
+            // Materialise the user before any handler writes a document: the
+            // foreign key needs a row, and the first request from a new identity
+            // does not otherwise have one.
+            let db = state.db.clone();
+            let issuer = principal.issuer.clone();
+            let subject = principal.id.clone();
+            let display_name = principal.display_name.clone();
+            let user = crate::migrate::with_conn(&db, move |conn| {
+                store::ensure_user(conn, &issuer, &subject, &display_name)
+            })
+            .await;
+            match user {
+                Ok(user) => {
+                    req.extensions_mut().insert(CurrentUser(user.id));
+                    req.extensions_mut().insert(principal);
+                    next.run(req).await
+                }
+                Err(e) => {
+                    tracing::error!("could not resolve the authenticated user: {e:#}");
+                    ApiError::internal("could not resolve the authenticated user").into_response()
+                }
+            }
         }
         Err(AuthError::Unauthorized(message)) => ApiError::unauthorized(message).into_response(),
         Err(AuthError::Unavailable(message)) => {
@@ -194,6 +219,7 @@ async fn app_js() -> Response {
 
 async fn capture_route<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
@@ -210,12 +236,13 @@ async fn capture_route<E: EmbedSource>(
 
     let db = state.db.clone();
     let cfg = state.cfg.clone();
+    let user_id = user.0;
     let out = crate::migrate::with_conn(&db, move |conn| {
         // Validation happens on the connection thread on purpose: `prepare` is pure
         // CPU over bytes we already have, and doing it here keeps the whole
         // validate-then-write sequence in one blocking task.
         let prepared = capture::prepare(&cfg, &capture::Request::from_capture_input(&input))?;
-        capture::capture(conn, &cfg, &prepared)
+        capture::capture(conn, &cfg, user_id, &prepared)
     })
     .await
     .map_err(capture_failure)?;
@@ -271,13 +298,15 @@ fn capture_failure(err: anyhow::Error) -> ApiError {
 /// fields as JSON in the body (query string still fills in anything the body omits).
 async fn search_get<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     Query(params): Query<SearchQuery>,
 ) -> Result<Response, ApiError> {
-    run_search(state, params, None).await
+    run_search(state, user.0, params, None).await
 }
 
 async fn search_post<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     Query(params): Query<SearchQuery>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
@@ -289,11 +318,12 @@ async fn search_post<E: EmbedSource>(
                 ApiError::bad_request(format!("request body is not valid JSON: {e}"))
             })?)
         };
-    run_search(state, params, from_body).await
+    run_search(state, user.0, params, from_body).await
 }
 
 async fn run_search<E: EmbedSource>(
     state: AppState<E>,
+    user_id: i64,
     params: SearchQuery,
     from_body: Option<SearchQuery>,
 ) -> Result<Response, ApiError> {
@@ -327,7 +357,7 @@ async fn run_search<E: EmbedSource>(
     let degraded = req.mode != Mode::Text && query_vec.is_none();
 
     let out = crate::migrate::with_conn(&db, move |conn| {
-        search::run(conn, &req, query_vec.as_deref())
+        search::run(conn, user_id, &req, query_vec.as_deref())
     })
     .await
     .map_err(search_failure)?;
@@ -454,9 +484,14 @@ fn discover_failure(err: anyhow::Error) -> ApiError {
 }
 
 /// `GET /tags` — labels in use, with document counts.
-async fn list_tags<E: EmbedSource>(State(state): State<AppState<E>>) -> Result<Response, ApiError> {
+async fn list_tags<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
     let db = state.db.clone();
-    let tags: Vec<TagCount> = crate::migrate::with_conn(&db, |conn| store::list_tags(conn)).await?;
+    let user_id = user.0;
+    let tags: Vec<TagCount> =
+        crate::migrate::with_conn(&db, move |conn| store::list_tags(conn, user_id)).await?;
     Ok(Json(serde_json::json!({ "tags": tags })).into_response())
 }
 
@@ -474,16 +509,19 @@ struct ListParams {
 
 async fn list_documents<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     Query(params): Query<ListParams>,
 ) -> Result<Response, ApiError> {
     let limit = params.limit.unwrap_or(25).clamp(1, MAX_LIMIT);
     let offset = params.offset.unwrap_or(0);
     let db = state.db.clone();
+    let user_id = user.0;
     let domain = params.domain.clone();
     let source_type = params.source_type.clone();
     let docs = crate::migrate::with_conn(&db, move |conn| {
         store::list_documents(
             conn,
+            user_id,
             limit as i64,
             offset as i64,
             domain.as_deref(),
@@ -499,22 +537,27 @@ async fn list_documents<E: EmbedSource>(
 
 async fn get_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let db = state.db.clone();
+    let user_id = user.0;
     let doc: Option<DocBody> =
-        crate::migrate::with_conn(&db, move |conn| store::get_document(conn, &id)).await?;
+        crate::migrate::with_conn(&db, move |conn| store::get_document(conn, user_id, &id)).await?;
     doc.map(|doc| Json(doc).into_response())
         .ok_or_else(|| ApiError::not_found("no such document"))
 }
 
 async fn delete_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let db = state.db.clone();
+    let user_id = user.0;
     let removed =
-        crate::migrate::with_conn(&db, move |conn| store::delete_document(conn, &id)).await?;
+        crate::migrate::with_conn(&db, move |conn| store::delete_document(conn, user_id, &id))
+            .await?;
     if removed.is_some() {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
@@ -522,9 +565,13 @@ async fn delete_document<E: EmbedSource>(
     }
 }
 
-async fn requeue<E: EmbedSource>(State(state): State<AppState<E>>) -> Result<Response, ApiError> {
+async fn requeue<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
     let db = state.db.clone();
-    let n = crate::migrate::with_conn(&db, move |conn| store::requeue_all(conn)).await?;
+    let user_id = user.0;
+    let n = crate::migrate::with_conn(&db, move |conn| store::requeue_user(conn, user_id)).await?;
     Ok(Json(serde_json::json!({ "requeued_chunks": n })).into_response())
 }
 
@@ -675,6 +722,20 @@ mod tests {
             .unwrap()
     }
 
+    /// A request authenticated by the forward-auth middleware, as if it arrived
+    /// from the trusted 127.0.0.1 proxy for `user`.
+    fn forward(method: &str, path: &str, user: &str, body: Option<String>) -> Request<Body> {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("remote-user", user)
+            .body(body.map(Body::from).unwrap_or_else(Body::empty))
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+        req
+    }
+
     /// A capture carrying an `Idempotency-Key` header.
     fn keyed(path: &str, body: &str, key: &str) -> Request<Body> {
         let mut req = post_json(path, &capture_body(body));
@@ -744,6 +805,75 @@ mod tests {
         // The same `Remote-User` header from an untrusted socket is rejected.
         let spoofed = call(&app, request(SocketAddr::from(([10, 0, 0, 5], 4000)))).await;
         assert_eq!(spoofed.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn two_users_capture_the_same_url_and_cannot_read_each_other() {
+        let cfg = config(&[
+            ("MEM2_AUTH_MODE", "forward-auth"),
+            ("MEM2_TRUSTED_PROXIES", "127.0.0.1"),
+        ]);
+        let app = router(state(cfg, Deterministic::ok()));
+        let text = "An isolated memory contains the word isolated for every user that captured it.";
+
+        let alice = call(
+            &app,
+            forward("POST", "/capture", "alice", Some(capture_body(text))),
+        )
+        .await;
+        assert_eq!(alice.status(), StatusCode::CREATED);
+        let alice = json_of(alice).await;
+        let alice_id = alice["id"].as_str().unwrap().to_string();
+        assert_eq!(alice["status"], "created");
+
+        // The same URL and body from another user is a new memory, not a duplicate.
+        let bob = call(
+            &app,
+            forward("POST", "/capture", "bob", Some(capture_body(text))),
+        )
+        .await;
+        assert_eq!(bob.status(), StatusCode::CREATED);
+        let bob = json_of(bob).await;
+        let bob_id = bob["id"].as_str().unwrap().to_string();
+        assert_eq!(bob["status"], "created");
+        assert_ne!(alice_id, bob_id);
+
+        // Each user lists and searches only their own copy.
+        let listed = json_of(call(&app, forward("GET", "/documents", "alice", None)).await).await;
+        assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["documents"][0]["id"], alice_id);
+        let hits = json_of(
+            call(
+                &app,
+                forward("GET", "/search?q=isolated&mode=text", "bob", None),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["results"][0]["document_id"], bob_id);
+
+        // Bob's id is indistinguishable from a missing document for Alice.
+        let denied = call(
+            &app,
+            forward("GET", &format!("/documents/{bob_id}"), "alice", None),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        let denied = call(
+            &app,
+            forward("DELETE", &format!("/documents/{bob_id}"), "alice", None),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+
+        // The owner still has it after that failed delete.
+        let owned = call(
+            &app,
+            forward("GET", &format!("/documents/{bob_id}"), "bob", None),
+        )
+        .await;
+        assert_eq!(owned.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "current_thread")]

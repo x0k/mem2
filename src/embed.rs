@@ -757,6 +757,7 @@ mod tests {
             store::delete_document_rows(c, "doc-0", 1)?;
             let new_seq = store::next_seq(c)?;
             let doc = store::NewDoc {
+                user_id: store::DEFAULT_USER_ID,
                 body: "revised body",
                 body_hash: "hash-revised",
                 title: None,
@@ -824,6 +825,7 @@ mod tests {
                 "doc-0",
                 store::next_seq(c)?,
                 &store::NewDoc {
+                    user_id: store::DEFAULT_USER_ID,
                     body: "revised body",
                     body_hash: "hash-revised",
                     title: None,

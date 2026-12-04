@@ -493,7 +493,9 @@ mod tests {
         assert_eq!(state, "done");
         assert_eq!(attempts, 1);
 
-        let tags = with_conn(&db, move |c| store::list_tags(c)).await.unwrap();
+        let tags = with_conn(&db, move |c| store::list_tags(c, store::DEFAULT_USER_ID))
+            .await
+            .unwrap();
         assert_eq!(tags.len(), 3, "{tags:?}");
         assert!(
             tags.iter()

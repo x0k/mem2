@@ -15,11 +15,11 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 2. Memory per user
 
-- [ ] Add `user` table and `document.user_id` with cascade delete; backfill existing rows to the default user in the migration.
-- [ ] Scope every lookup by user: hash/URL dedupe, idempotency, documents, search, tags, and the tag queue.
-- [ ] Prefilter vector KNN by user via a `user_id` metadata column; keep `?tag=` as a post-filter over user-scoped rows.
-- [ ] Add `api_key (id, user_id, name, key_hash, prefix, created_at, last_used_at, revoked_at)`; store SHA-256 + prefix only.
-- [ ] Tests: two users with the same URL/hash/tags stay isolated; cross-user id returns 404.
+- [x] Add `user` table and `document.user_id` with cascade delete; backfill existing rows to the default user in the migration.
+- [x] Scope every lookup by user: hash/URL dedupe, idempotency, documents, search, tags, and the tag queue.
+- [x] Prefilter vector KNN by user via a `user_id` metadata column; keep `?tag=` as a post-filter over user-scoped rows.
+- [x] Add `api_key (id, user_id, name, key_hash, prefix, created_at, last_used_at, revoked_at)`; store SHA-256 + prefix only.
+- [x] Tests: two users with the same URL/hash/tags stay isolated; cross-user id returns 404.
 
 ## 3. Abstract DB operations + Postgres
 

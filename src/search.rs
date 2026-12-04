@@ -330,6 +330,7 @@ pub enum SearchError {
 /// leg still answers, and the caller marks the response degraded.
 pub fn run(
     conn: &Connection,
+    user_id: i64,
     req: &SearchRequest,
     query_vector: Option<&[i8]>,
 ) -> Result<SearchResponse> {
@@ -342,7 +343,7 @@ pub fn run(
     let mut fused: HashMap<i64, Candidate> = HashMap::new();
 
     if req.mode != Mode::Semantic {
-        match text_leg(conn, req)? {
+        match text_leg(conn, user_id, req)? {
             Some(rows) => {
                 for (rank, row) in rows.into_iter().enumerate() {
                     let entry = fused.entry(row.seq).or_default();
@@ -361,7 +362,7 @@ pub fn run(
     if req.mode != Mode::Text {
         match query_vector {
             Some(vector) => {
-                let hits = vec::search(conn, vector, SEMANTIC_CANDIDATES, None)?;
+                let hits = vec::search(conn, user_id, vector, SEMANTIC_CANDIDATES, None)?;
                 for (rank, hit) in hits.into_iter().enumerate() {
                     let entry = fused.entry(hit.document_seq).or_default();
                     // vec::search returns the closest first, so the first hit for a
@@ -386,11 +387,11 @@ pub fn run(
     // Both legs only know integers. Everything the result list needs — id, title,
     // URL, and the filters the vector leg could not apply — comes from `document`.
     let seqs: Vec<i64> = fused.keys().copied().collect();
-    let mut docs = documents(conn, &seqs)?;
+    let mut docs = documents(conn, user_id, &seqs)?;
     // Tags are loaded in one query for the whole candidate set: the vector leg
     // cannot filter on them, so the filter is applied after this point.
     let ids: Vec<String> = docs.values().map(|d| d.id.clone()).collect();
-    let mut doc_tags = crate::store::tags_for(conn, &ids)?;
+    let mut doc_tags = crate::store::tags_for(conn, user_id, &ids)?;
     for doc in docs.values_mut() {
         let id = doc.id.clone();
         doc.tags = doc_tags.remove(&id).unwrap_or_default();
@@ -503,7 +504,7 @@ struct DocMeta {
 ///
 /// `Ok(None)` means the query is unusable against a trigram index (all terms under
 /// 3 characters) rather than that nothing matched.
-fn text_leg(conn: &Connection, req: &SearchRequest) -> Result<Option<Vec<TextRow>>> {
+fn text_leg(conn: &Connection, user_id: i64, req: &SearchRequest) -> Result<Option<Vec<TextRow>>> {
     let Some(expression) = fts_expression(&req.q) else {
         return Ok(None);
     };
@@ -525,8 +526,9 @@ fn text_leg(conn: &Connection, req: &SearchRequest) -> Result<Option<Vec<TextRow
     sql.push_str("', ");
     sql.push_str(&SNIPPET_TOKENS.to_string());
     sql.push_str(") AS snippet FROM document_fts WHERE document_fts MATCH ?1");
-    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(expression)];
-    let mut index = 2;
+    sql.push_str(" AND rowid IN (SELECT seq FROM document WHERE user_id = ?2)");
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(expression), Box::new(user_id)];
+    let mut index = 3;
 
     if let Some(source_type) = &req.filters.source_type {
         sql.push_str(&format!(" AND source_type = ?{index}"));
@@ -698,20 +700,26 @@ fn split_terms(query: &str) -> Vec<String> {
 }
 
 /// Loads the metadata of the candidate documents in one query.
-fn documents(conn: &Connection, seqs: &[i64]) -> Result<HashMap<i64, DocMeta>> {
+fn documents(conn: &Connection, user_id: i64, seqs: &[i64]) -> Result<HashMap<i64, DocMeta>> {
     let placeholders = seqs
         .iter()
         .enumerate()
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
+    let owner = seqs.len() + 1;
     let sql = format!(
         "SELECT id, seq, title, url, domain, source_type, captured_at FROM document \
-         WHERE seq IN ({placeholders})"
+         WHERE seq IN ({placeholders}) AND user_id = ?{owner}"
     );
     let mut stmt = conn.prepare(&sql).context("prepare document lookup")?;
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = seqs
+        .iter()
+        .map(|seq| Box::new(*seq) as Box<dyn rusqlite::ToSql>)
+        .collect();
+    args.push(Box::new(user_id));
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(seqs.iter()), |r| {
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             Ok(DocMeta {
                 id: r.get(0)?,
                 seq: r.get(1)?,
@@ -820,7 +828,7 @@ mod tests {
     use super::*;
     use crate::chunk::Chunk;
     use crate::migrate::{Expect, open_in_memory};
-    use crate::store::{self, CaptureInput};
+    use crate::store::{self, CaptureInput, DEFAULT_USER_ID};
     use rusqlite::params;
     use std::collections::HashSet;
 
@@ -927,7 +935,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
 
-        let out = run(&conn, &req("permanent magnet"), None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &req("permanent magnet"), None).unwrap();
         assert_eq!(out.mode, Mode::Hybrid);
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].document_id, "doc-1");
@@ -962,7 +970,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
 
-        let out = run(&conn, &req("commutation"), None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &req("commutation"), None).unwrap();
         assert_eq!(out.total, 1);
         let snippet = &out.results[0].snippet;
         assert!(
@@ -1036,7 +1044,7 @@ mod tests {
             "note",
             "2026-11-01T00:00:00.000Z",
         );
-        let out = run(&conn, &req("hydraulic turbines"), None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &req("hydraulic turbines"), None).unwrap();
         assert_eq!(out.total, 0);
         assert!(out.results.is_empty());
     }
@@ -1044,7 +1052,7 @@ mod tests {
     #[test]
     fn a_query_of_only_short_terms_says_why_it_found_nothing() {
         let conn = db();
-        let out = run(&conn, &req("ab cd"), None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &req("ab cd"), None).unwrap();
         assert_eq!(out.total, 0);
         assert!(
             out.notes.iter().any(|n| n.contains("3 characters")),
@@ -1081,14 +1089,14 @@ mod tests {
             ..SearchQuery::default()
         };
         let request = SearchRequest::parse(query.clone(), MAX_QUERY_CHARS).unwrap();
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1, "only a.example");
         assert_eq!(out.results[0].seq, 1);
 
         query.domain = None;
         query.source_type = Some("NOTE".into());
         let request = SearchRequest::parse(query, MAX_QUERY_CHARS).unwrap();
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 2);
     }
@@ -1130,7 +1138,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 1);
         assert_eq!(out.results[0].tags.len(), 1);
@@ -1146,7 +1154,10 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        assert_eq!(run(&conn, &request, None).unwrap().total, 0);
+        assert_eq!(
+            run(&conn, DEFAULT_USER_ID, &request, None).unwrap().total,
+            0
+        );
     }
 
     #[test]
@@ -1174,7 +1185,7 @@ mod tests {
             request.filters.until.as_deref(),
             Some("2026-11-01T23:59:59.999Z")
         );
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1, "the end of the day must be inside the filter");
     }
 
@@ -1209,7 +1220,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 2);
     }
@@ -1232,9 +1243,9 @@ mod tests {
             )
             .unwrap();
         }
-        vec::upsert(&conn, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, 2, 2, &unit([0.9, 0.1, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, 3, 1, &unit([0.8, 0.2, 0.0, 0.0])).unwrap();
+        vec::upsert(&conn, DEFAULT_USER_ID, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
+        vec::upsert(&conn, DEFAULT_USER_ID, 2, 2, &unit([0.9, 0.1, 0.0, 0.0])).unwrap();
+        vec::upsert(&conn, DEFAULT_USER_ID, 3, 1, &unit([0.8, 0.2, 0.0, 0.0])).unwrap();
 
         let request = SearchRequest::parse(
             SearchQuery {
@@ -1245,7 +1256,13 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, &request, Some(&unit([1.0, 0.0, 0.0, 0.0]))).unwrap();
+        let out = run(
+            &conn,
+            DEFAULT_USER_ID,
+            &request,
+            Some(&unit([1.0, 0.0, 0.0, 0.0])),
+        )
+        .unwrap();
 
         assert_eq!(out.mode, Mode::Semantic);
         // Three vectors, two documents: chunk 1 and chunk 3 belong to doc-1.
@@ -1282,11 +1299,12 @@ mod tests {
             "note",
             "2026-11-02T00:00:00.000Z",
         );
-        vec::upsert(&conn, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, 2, 2, &unit([0.0, 1.0, 0.0, 0.0])).unwrap();
+        vec::upsert(&conn, DEFAULT_USER_ID, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
+        vec::upsert(&conn, DEFAULT_USER_ID, 2, 2, &unit([0.0, 1.0, 0.0, 0.0])).unwrap();
 
         let out = run(
             &conn,
+            DEFAULT_USER_ID,
             &req("brushless motor"),
             Some(&unit([1.0, 0.0, 0.0, 0.0])),
         )
@@ -1311,7 +1329,7 @@ mod tests {
             "web",
             "2026-11-01T00:00:00.000Z",
         );
-        let out = run(&conn, &req("brushless"), None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &req("brushless"), None).unwrap();
         assert_eq!(out.total, 1);
         assert!(!out.notes.is_empty(), "the missing leg must be reported");
     }
@@ -1337,7 +1355,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, &request, None).unwrap();
+        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 0);
     }
 
@@ -1367,7 +1385,7 @@ mod tests {
                 MAX_QUERY_CHARS,
             )
             .unwrap();
-            let out = run(&conn, &request, None).unwrap();
+            let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
             assert_eq!(out.total, 5, "total is the answer set, not the page");
             assert_eq!(out.offset as u32, offset);
             out.results.iter().map(|h| h.seq).collect::<Vec<_>>()
@@ -1404,9 +1422,19 @@ mod tests {
             "note",
             "2026-11-01T00:00:00.000Z",
         );
-        assert_eq!(run(&conn, &req("searchable"), None).unwrap().total, 1);
-        store::delete_document(&conn, &id).unwrap();
-        assert_eq!(run(&conn, &req("searchable"), None).unwrap().total, 0);
+        assert_eq!(
+            run(&conn, DEFAULT_USER_ID, &req("searchable"), None)
+                .unwrap()
+                .total,
+            1
+        );
+        store::delete_document(&conn, DEFAULT_USER_ID, &id).unwrap();
+        assert_eq!(
+            run(&conn, DEFAULT_USER_ID, &req("searchable"), None)
+                .unwrap()
+                .total,
+            0
+        );
     }
 
     #[test]

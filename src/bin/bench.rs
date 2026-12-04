@@ -1062,7 +1062,7 @@ fn run_bench(
         let started = Instant::now();
         let prepared = capture::prepare(cfg, &request)
             .with_context(|| format!("preparing {}", sample.title))?;
-        let outcome = capture::capture(&mut conn, cfg, &prepared)
+        let outcome = capture::capture(&mut conn, cfg, store::DEFAULT_USER_ID, &prepared)
             .with_context(|| format!("capturing {}", sample.title))?;
         capture_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         seq_to_topic.insert(outcome.result.seq, sample.topic);
@@ -1156,7 +1156,7 @@ fn run_bench(
         .map_err(|e| anyhow::anyhow!("bad benchmark query {:?}: {e}", query.text))?;
 
         let started = Instant::now();
-        let response = search::run(&conn, &request, Some(&qvec))
+        let response = search::run(&conn, store::DEFAULT_USER_ID, &request, Some(&qvec))
             .with_context(|| format!("searching {:?}", query.text))?;
         search_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         hits_total += response.results.len();

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Schema version this binary writes. Stored in `PRAGMA user_version` (for the
 /// migration ladder) and mirrored in `meta.schema_version` (for humans and
 /// `sqlite3 data/mem2.db 'select * from meta'`).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const KEY_SCHEMA_VERSION: &str = "schema_version";
 pub const KEY_EMBEDDING_MODEL: &str = "embedding_model";
@@ -184,6 +184,109 @@ CREATE INDEX IF NOT EXISTS document_tag_label ON document_tag (label, document_i
 UPDATE meta SET value = '4' WHERE key = 'schema_version';
 "#;
 
+/// Migration 5 makes memory multi-user.
+///
+/// `document` has to be rebuilt rather than altered: SQLite refuses
+/// `ALTER TABLE ... ADD COLUMN ... REFERENCES` when the default is not NULL, and
+/// every existing row belongs to the default user, so the column is both NOT NULL
+/// and has a non-NULL default. The rebuild copies every row and recreates the
+/// indexes with `user_id` first, which is the column every scoped lookup filters
+/// on. Foreign keys are disabled around this migration by [`migrate`]: dropping
+/// the old table with them on would cascade into `chunk` and `document_tag` and
+/// delete the data we are trying to keep.
+///
+/// `chunk_vec` is rebuilt separately in [`migration_5_vec`] because its SQL needs
+/// the configured dimensionality.
+const MIGRATION_5: &str = r#"
+CREATE TABLE user (
+  id           INTEGER PRIMARY KEY,
+  issuer       TEXT NOT NULL,
+  subject      TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (issuer, subject)
+);
+
+INSERT INTO user (id, issuer, subject, display_name, created_at)
+VALUES (1, 'static', 'default', 'default', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE document_new (
+  id             TEXT    NOT NULL PRIMARY KEY,
+  seq            INTEGER NOT NULL,
+  user_id        INTEGER NOT NULL DEFAULT 1 REFERENCES user (id) ON DELETE CASCADE,
+  body           TEXT    NOT NULL,
+  body_hash      TEXT    NOT NULL,
+  title          TEXT,
+  url            TEXT,
+  domain         TEXT,
+  source_type    TEXT    NOT NULL DEFAULT 'note',
+  captured_at    TEXT    NOT NULL,
+  updated_at     TEXT    NOT NULL,
+  word_count     INTEGER NOT NULL DEFAULT 0,
+  chunk_count    INTEGER NOT NULL DEFAULT 0,
+  embedded_count INTEGER NOT NULL DEFAULT 0,
+  tag_state      TEXT    NOT NULL DEFAULT 'pending',
+  tag_attempts   INTEGER NOT NULL DEFAULT 0,
+  tag_after      TEXT,
+  tag_error      TEXT
+);
+
+INSERT INTO document_new (
+  id, seq, user_id, body, body_hash, title, url, domain, source_type, captured_at,
+  updated_at, word_count, chunk_count, embedded_count, tag_state, tag_attempts,
+  tag_after, tag_error
+)
+SELECT id, seq, 1, body, body_hash, title, url, domain, source_type, captured_at,
+       updated_at, word_count, chunk_count, embedded_count, tag_state, tag_attempts,
+       tag_after, tag_error
+FROM document;
+
+DROP TABLE document;
+ALTER TABLE document_new RENAME TO document;
+
+CREATE UNIQUE INDEX document_seq  ON document (seq);
+CREATE INDEX        document_hash ON document (user_id, body_hash);
+CREATE INDEX        document_time ON document (user_id, captured_at);
+CREATE INDEX        document_domain ON document (user_id, domain);
+CREATE INDEX        document_user_seq ON document (user_id, seq DESC);
+CREATE INDEX        document_url ON document (user_id, url, seq DESC) WHERE url IS NOT NULL;
+CREATE INDEX        document_tag_state ON document (tag_state, tag_after);
+
+-- Idempotency keys are the client's, so two users may legitimately use the same
+-- one. The primary key carries the owner; the old rows belong to the default user.
+CREATE TABLE idempotency_new (
+  user_id     INTEGER NOT NULL DEFAULT 1 REFERENCES user (id) ON DELETE CASCADE,
+  key         TEXT    NOT NULL,
+  document_id TEXT    NOT NULL,
+  created_at  TEXT    NOT NULL,
+  response    TEXT    NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
+
+INSERT INTO idempotency_new (user_id, key, document_id, created_at, response)
+SELECT 1, key, document_id, created_at, response FROM idempotency;
+
+DROP TABLE idempotency;
+ALTER TABLE idempotency_new RENAME TO idempotency;
+CREATE INDEX idempotency_time ON idempotency (created_at);
+CREATE INDEX idempotency_doc  ON idempotency (document_id);
+
+CREATE TABLE api_key (
+  id           TEXT    NOT NULL PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  name         TEXT    NOT NULL,
+  key_hash     TEXT    NOT NULL UNIQUE,
+  prefix       TEXT    NOT NULL,
+  created_at   TEXT    NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT
+);
+CREATE INDEX api_key_user ON api_key (user_id, created_at);
+
+UPDATE meta SET value = '5' WHERE key = 'schema_version';
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
 
 /// Registers sqlite-vec as an automatic extension: every new connection gets it,
@@ -271,6 +374,36 @@ pub fn migrate(conn: &Connection, expect: &Expect) -> Result<()> {
         return Ok(());
     }
 
+    // Migration 5 rebuilds tables that other tables reference. With foreign keys
+    // on, `DROP TABLE document` performs an implicit DELETE whose cascade would
+    // erase every chunk and tag. The pragma cannot change inside a transaction, so
+    // it is toggled around the whole migration.
+    let fk_was_on = conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))? != 0;
+    let rebuilding = from < 5;
+    if rebuilding && fk_was_on {
+        conn.execute_batch("PRAGMA foreign_keys = OFF")
+            .context("disable foreign keys for migration")?;
+    }
+
+    let result = apply_migrations(conn, expect, from);
+    match result {
+        Ok(()) => {
+            if rebuilding && fk_was_on {
+                conn.execute_batch("PRAGMA foreign_keys = ON")
+                    .context("restore foreign keys after migration")?;
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if rebuilding && fk_was_on {
+                let _ = conn.execute_batch("PRAGMA foreign_keys = ON");
+            }
+            Err(e)
+        }
+    }
+}
+
+fn apply_migrations(conn: &Connection, expect: &Expect, from: i64) -> Result<()> {
     let tx = conn
         .unchecked_transaction()
         .context("begin migration transaction")?;
@@ -297,6 +430,13 @@ pub fn migrate(conn: &Connection, expect: &Expect) -> Result<()> {
         tx.execute_batch(MIGRATION_4)
             .context("apply migration 4 (tagging)")?;
         record(&tx, 4)?;
+    }
+    if from < 5 {
+        tx.execute_batch(MIGRATION_5)
+            .context("apply migration 5 (users)")?;
+        tx.execute_batch(&migration_5_vec(expect.dim))
+            .context("apply migration 5 (chunk_vec user metadata)")?;
+        record(&tx, 5)?;
     }
     tx.commit().context("commit migrations")?;
     Ok(())
@@ -407,8 +547,9 @@ fn verify_vec_roundtrip(conn: &Connection, expect: &Expect) -> Result<()> {
     let probe = vec![7i8; expect.dim as usize];
     let blob: Vec<u8> = i8_slice_to_blob(&probe).to_vec();
     conn.execute(
-        "INSERT INTO chunk_vec (chunk_id, document_seq, embedding) VALUES (?1, ?2, vec_int8(?3))",
-        rusqlite::params![i64::MAX, 0i64, blob],
+        "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+         VALUES (?1, ?2, ?3, vec_int8(?4))",
+        rusqlite::params![i64::MAX, 0i64, crate::store::DEFAULT_USER_ID, blob],
     )
     .context("vec0 int8 insert probe")?;
 
@@ -441,12 +582,49 @@ fn verify_vec_roundtrip(conn: &Connection, expect: &Expect) -> Result<()> {
 /// norm away from 1.0. Cosine ignores magnitude, so ranking stays correct where
 /// raw L2 would drift with quantisation error.
 pub fn create_vec_table(dim: i64) -> String {
+    create_vec_table_named(dim, "chunk_vec")
+}
+
+fn create_vec_table_named(dim: i64, name: &str) -> String {
     format!(
-        r#"CREATE VIRTUAL TABLE chunk_vec USING vec0(
+        r#"CREATE VIRTUAL TABLE {name} USING vec0(
   chunk_id INTEGER PRIMARY KEY,
   document_seq integer,
+  user_id integer,
   embedding int8[{dim}] distance_metric=cosine
 )"#
+    )
+}
+
+/// Rebuilds `chunk_vec` with the `user_id` metadata column migration 5 needs.
+///
+/// The KNN prefilter compares metadata columns for equality before ranking, so
+/// scoping a vector search costs no extra query and cannot leak another user's
+/// chunks into the candidate set. Existing vectors are copied across by looking up
+/// the owner through `document.seq`; orphaned vectors (whose document is gone) are
+/// deliberately dropped.
+fn migration_5_vec(dim: i64) -> String {
+    // vec0 shadow tables do not follow an `ALTER TABLE ... RENAME` cleanly, so the
+    // old rows are parked in an ordinary table and the virtual table is created
+    // under its final name. `v.embedding` comes back as the raw int8 blob, which
+    // has to be tagged again with `vec_int8()` on the way back in.
+    format!(
+        "CREATE TABLE chunk_vec_migrate (\n\
+           chunk_id     INTEGER PRIMARY KEY,\n\
+           document_seq INTEGER NOT NULL,\n\
+           user_id      INTEGER NOT NULL,\n\
+           embedding    BLOB    NOT NULL\n\
+         );\n\
+         INSERT INTO chunk_vec_migrate (chunk_id, document_seq, user_id, embedding)\n\
+         SELECT v.chunk_id, v.document_seq, d.user_id, v.embedding\n\
+         FROM chunk_vec v JOIN document d ON d.seq = v.document_seq;\n\
+         DROP TABLE chunk_vec;\n\
+         {};\n\
+         INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)\n\
+         SELECT chunk_id, document_seq, user_id, vec_int8(embedding)\n\
+         FROM chunk_vec_migrate;\n\
+         DROP TABLE chunk_vec_migrate;",
+        create_vec_table(dim)
     )
 }
 
@@ -514,6 +692,7 @@ pub fn counts(conn: &Connection) -> Result<(i64, i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::DEFAULT_USER_ID;
 
     fn expect(dim: i64) -> Expect {
         Expect::new("test-model", dim)
@@ -554,30 +733,40 @@ mod tests {
     }
 
     /// Exercises the upgrade path the same code uses in the field: a database
-    /// left at version 2 (no `document_url` index) gains it on the next start,
-    /// and keeps the rows it already had.
+    /// left at version 2 gains the URL index, the tag tables and the user columns
+    /// on the next start, and keeps the rows it already had.
     #[test]
-    fn upgrading_from_version_2_adds_the_url_index() {
+    fn upgrading_from_version_2_adds_later_schema_and_backfills_users() {
         let dir = std::env::temp_dir().join(format!("mem2-up-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.db");
 
         {
-            let conn = open(path.to_str().unwrap(), &expect(8)).unwrap();
+            register_extension().unwrap();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+            // Build the version-2 schema explicitly: applying today's migration 1
+            // would already include columns that arrived later.
+            conn.execute_batch(MIGRATION_1).unwrap();
+            conn.execute_batch(
+                "CREATE VIRTUAL TABLE chunk_vec USING vec0(
+                   chunk_id INTEGER PRIMARY KEY,
+                   document_seq integer,
+                   embedding int8[8] distance_metric=cosine
+                 );",
+            )
+            .unwrap();
+            conn.execute_batch(MIGRATION_2_META).unwrap();
             conn.execute(
                 "INSERT INTO document (id, seq, body, body_hash, url, captured_at, updated_at)
                  VALUES ('d1', 1, 'x', 'h', 'https://example.com/a', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
                 [],
             )
             .unwrap();
-            // Pretend this file predates migrations 3 and 4.
-            conn.execute("DROP INDEX document_url", []).unwrap();
-            conn.execute("DROP INDEX document_tag_state", []).unwrap();
-            conn.execute("DROP TABLE document_tag", []).unwrap();
-            for column in ["tag_state", "tag_attempts", "tag_after", "tag_error"] {
-                conn.execute(&format!("ALTER TABLE document DROP COLUMN {column}"), [])
-                    .unwrap();
-            }
             conn.pragma_update(None, "user_version", "2").unwrap();
             conn.execute(
                 "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
@@ -590,7 +779,7 @@ mod tests {
         assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
         assert_eq!(
             get_meta(&conn, KEY_SCHEMA_VERSION).unwrap().as_deref(),
-            Some("4")
+            Some("5")
         );
         let indexed: i64 = conn
             .query_row(
@@ -609,6 +798,104 @@ mod tests {
             .unwrap();
         assert_eq!(tag_table, 1, "migration 4 must add document_tag");
         assert_eq!(counts(&conn).unwrap().0, 1, "existing rows survive");
+        let owner: i64 = conn
+            .query_row("SELECT user_id FROM document WHERE id = 'd1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(owner, 1, "migration 5 backfills rows to the default user");
+        let users: i64 = conn
+            .query_row("SELECT count(*) FROM user WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(users, 1, "the default user exists");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The migration that adds users rebuilds `document` and `chunk_vec`; the
+    /// upgrade must keep every child row and every vector, and tag them with the
+    /// default owner.
+    #[test]
+    fn upgrading_from_version_4_keeps_chunks_tags_and_vectors() {
+        let dir = std::env::temp_dir().join(format!("mem2-up4-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.db");
+        let vector = vec![3i8; 8];
+
+        {
+            register_extension().unwrap();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+                .unwrap();
+            conn.execute_batch(MIGRATION_1).unwrap();
+            conn.execute_batch(
+                "CREATE VIRTUAL TABLE chunk_vec USING vec0(
+                   chunk_id INTEGER PRIMARY KEY,
+                   document_seq integer,
+                   embedding int8[8] distance_metric=cosine
+                 );",
+            )
+            .unwrap();
+            conn.execute_batch(MIGRATION_2_META).unwrap();
+            conn.execute_batch(MIGRATION_3).unwrap();
+            conn.execute_batch(MIGRATION_4).unwrap();
+            conn.execute(
+                "INSERT INTO document (id, seq, body, body_hash, captured_at, updated_at)
+                 VALUES ('d1', 1, 'x', 'h', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chunk (id, document_id, document_seq, ordinal, text, start, length, status)
+                 VALUES (1, 'd1', 1, 0, 'x', 0, 1, 'embedded')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO document_tag (document_id, kind, label, created_at)
+                 VALUES ('d1', 'topic', 'technology', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chunk_vec (chunk_id, document_seq, embedding)
+                 VALUES (1, 1, vec_int8(?1))",
+                [i8_slice_to_blob(&vector)],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", "4").unwrap();
+            conn.execute(
+                "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let conn = open(path.to_str().unwrap(), &expect(8)).unwrap();
+        let (owner, seq, chunks, tags): (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT d.user_id, d.seq,
+                        (SELECT count(*) FROM chunk WHERE document_id = d.id),
+                        (SELECT count(*) FROM document_tag WHERE document_id = d.id)
+                 FROM document d WHERE d.id = 'd1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(owner, DEFAULT_USER_ID);
+        assert_eq!(seq, 1);
+        assert_eq!(chunks, 1, "chunks survive the document rebuild");
+        assert_eq!(tags, 1, "tags survive the document rebuild");
+
+        let (vector_owner, stored): (i64, Vec<u8>) = conn
+            .query_row(
+                "SELECT user_id, embedding FROM chunk_vec WHERE chunk_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(vector_owner, DEFAULT_USER_ID, "vectors get their owner");
+        assert_eq!(stored, i8_slice_to_blob(&vector), "the vector is unchanged");
+
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -645,7 +932,8 @@ mod tests {
             (3, 3, vec![90, 90, 0, 0]),
         ] {
             conn.execute(
-                "INSERT INTO chunk_vec (chunk_id, document_seq, embedding) VALUES (?1, ?2, vec_int8(?3))",
+                "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+                 VALUES (?1, ?2, 1, vec_int8(?3))",
                 rusqlite::params![id, seq, i8_slice_to_blob(&v)],
             )
             .unwrap();

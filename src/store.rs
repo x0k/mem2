@@ -10,6 +10,7 @@ use crate::vec;
 use anyhow::{Context as _, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -39,6 +40,217 @@ pub const TAG_MAX_ATTEMPTS: i64 = 5;
 /// retries: tags are a convenience, and a decisions endpoint that is down should
 /// not consume the small box's request budget all afternoon.
 pub const TAG_BACKOFF_SECS: [i64; 4] = [30, 120, 600, 1_800];
+
+/// The user every pre-multi-user row is backfilled to, and the identity static
+/// mode maps to. The migration inserts this row explicitly, so the id is stable.
+pub const DEFAULT_USER_ID: i64 = 1;
+pub const DEFAULT_ISSUER: &str = "static";
+pub const DEFAULT_SUBJECT: &str = "default";
+
+/// A row of `user`: one authenticated identity, keyed by the issuer that vouched
+/// for it. `subject` is the `Principal::id` from [`crate::auth`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    pub id: i64,
+    pub issuer: String,
+    pub subject: String,
+    pub display_name: String,
+}
+
+/// Finds or creates the user behind an authenticated principal.
+///
+/// Called once per request by the HTTP middleware, so a first login materialises a
+/// row before any handler needs it in a foreign key. The lookup is on the
+/// `(issuer, subject)` unique index; the display name is refreshed when an
+/// identity provider changes it, but only when it actually differs.
+pub fn ensure_user(
+    conn: &Connection,
+    issuer: &str,
+    subject: &str,
+    display_name: &str,
+) -> Result<User> {
+    let found = conn
+        .query_row(
+            "SELECT id, display_name FROM user WHERE issuer = ?1 AND subject = ?2",
+            params![issuer, subject],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .context("look up user")?;
+
+    if let Some((id, current_name)) = found {
+        if current_name != display_name {
+            conn.execute(
+                "UPDATE user SET display_name = ?1 WHERE id = ?2",
+                params![display_name, id],
+            )
+            .context("refresh user display name")?;
+        }
+        return Ok(User {
+            id,
+            issuer: issuer.to_string(),
+            subject: subject.to_string(),
+            display_name: display_name.to_string(),
+        });
+    }
+
+    let id = conn
+        .query_row(
+            "INSERT INTO user (issuer, subject, display_name, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             RETURNING id",
+            params![issuer, subject, display_name, time::now_iso()],
+            |r| r.get::<_, i64>(0),
+        )
+        .context("insert user")?;
+    Ok(User {
+        id,
+        issuer: issuer.to_string(),
+        subject: subject.to_string(),
+        display_name: display_name.to_string(),
+    })
+}
+
+/// Characters of a newly minted key that stay readable. The prefix is shown in
+/// key lists so a person can tell two keys apart without ever seeing the secret
+/// again; it is deliberately long enough to be distinctive, not to be a secret.
+pub const API_KEY_PREFIX_CHARS: usize = 12;
+
+/// A stored API key. Only the hash and the prefix exist in the database; the
+/// secret itself is returned once by [`create_api_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKey {
+    pub id: String,
+    pub user_id: i64,
+    pub name: String,
+    pub prefix: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+/// A freshly minted key: the only time the secret is available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewApiKey {
+    pub secret: String,
+    pub key: ApiKey,
+}
+
+/// SHA-256 of a presented API key, lowercase hex.
+///
+/// Keys are high-entropy random strings, so a fast hash is right here: unlike a
+/// password there is nothing to brute-force, and storing the plaintext would turn
+/// one database leak into every integration's credentials.
+pub fn hash_api_key(secret: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(secret.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Creates a key owned by `user_id` and returns the secret exactly once.
+pub fn create_api_key(conn: &Connection, user_id: i64, name: &str) -> Result<NewApiKey> {
+    let secret = format!("mem2_{}", uuid::Uuid::new_v4().simple());
+    let prefix: String = secret.chars().take(API_KEY_PREFIX_CHARS).collect();
+    let id = uuid::Uuid::now_v7().to_string();
+    let created_at = time::now_iso();
+    let hash = hash_api_key(&secret);
+
+    conn.execute(
+        "INSERT INTO api_key (id, user_id, name, key_hash, prefix, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, user_id, name, hash, prefix, created_at],
+    )
+    .context("insert api key")?;
+
+    Ok(NewApiKey {
+        secret,
+        key: ApiKey {
+            id,
+            user_id,
+            name: name.to_string(),
+            prefix,
+            created_at,
+            last_used_at: None,
+            revoked_at: None,
+        },
+    })
+}
+
+/// The user a presented API key belongs to, if the key exists and is not revoked.
+///
+/// A successful lookup stamps `last_used_at`; the caller is an authenticated
+/// request, so the extra write is the cost of being able to tell an unused key
+/// from a broken one.
+pub fn api_key_user(conn: &Connection, secret: &str) -> Result<Option<User>> {
+    let hash = hash_api_key(secret);
+    let found = conn
+        .query_row(
+            "SELECT u.id, u.issuer, u.subject, u.display_name, k.id
+             FROM api_key k JOIN user u ON u.id = k.user_id
+             WHERE k.key_hash = ?1 AND k.revoked_at IS NULL",
+            [&hash],
+            |r| {
+                Ok((
+                    User {
+                        id: r.get(0)?,
+                        issuer: r.get(1)?,
+                        subject: r.get(2)?,
+                        display_name: r.get(3)?,
+                    },
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .context("look up api key")?;
+
+    let Some((user, key_id)) = found else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE api_key SET last_used_at = ?1 WHERE id = ?2",
+        params![time::now_iso(), key_id],
+    )
+    .context("stamp api key use")?;
+    Ok(Some(user))
+}
+
+/// Lists a user's keys, newest first. The secret is not derivable from these rows.
+pub fn list_api_keys(conn: &Connection, user_id: i64) -> Result<Vec<ApiKey>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, user_id, name, prefix, created_at, last_used_at, revoked_at
+             FROM api_key WHERE user_id = ?1 ORDER BY created_at DESC, id DESC",
+        )
+        .context("prepare api key list")?;
+    let rows = stmt
+        .query_map([user_id], |r| {
+            Ok(ApiKey {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                name: r.get(2)?,
+                prefix: r.get(3)?,
+                created_at: r.get(4)?,
+                last_used_at: r.get(5)?,
+                revoked_at: r.get(6)?,
+            })
+        })
+        .context("read api keys")?;
+    rows.collect::<Result<_, _>>().context("collect api keys")
+}
+
+/// Revokes one of a user's keys. Returns false when the id does not belong to
+/// this user, so the caller can answer 404 without revealing another user's key.
+pub fn revoke_api_key(conn: &Connection, user_id: i64, id: &str) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE api_key SET revoked_at = ?1
+             WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+            params![time::now_iso(), id, user_id],
+        )
+        .context("revoke api key")?;
+    Ok(changed > 0)
+}
 
 /// What a capture request carries, after validation.
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +372,7 @@ pub fn next_seq(tx: &Connection) -> Result<i64> {
 /// there corrupts provenance silently, so the columns travel as one named value.
 #[derive(Debug, Clone, Copy)]
 pub struct NewDoc<'a> {
+    pub user_id: i64,
     pub body: &'a str,
     pub body_hash: &'a str,
     pub title: Option<&'a str>,
@@ -198,11 +411,12 @@ pub fn insert_rows(
         .context("clear stale tags")?;
 
     tx.execute(
-        "INSERT INTO document (id, seq, body, body_hash, title, url, domain, source_type,
+        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain, source_type,
                                captured_at, updated_at, word_count, chunk_count, embedded_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, 0)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, 0)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
+           user_id        = excluded.user_id,
            body           = excluded.body,
            body_hash      = excluded.body_hash,
            title          = excluded.title,
@@ -220,6 +434,7 @@ pub fn insert_rows(
         params![
             id,
             seq,
+            doc.user_id,
             doc.body,
             doc.body_hash,
             doc.title,
@@ -303,37 +518,43 @@ pub fn delete_document_rows(tx: &Connection, document_id: &str, seq: i64) -> Res
     Ok(())
 }
 
-/// Finds a stored document by id.
-pub fn find_document(conn: &Connection, id: &str) -> Result<Option<(i64, String)>> {
+/// Finds a stored document by id, scoped to its owner.
+pub fn find_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<(i64, String)>> {
     Ok(conn
         .query_row(
-            "SELECT seq, body_hash FROM document WHERE id = ?1",
-            [id],
+            "SELECT seq, body_hash FROM document WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
 }
 
-/// Finds a document whose body hashes to `body_hash`.
+/// Finds a document whose body hashes to `body_hash` for one user.
 ///
 /// `ORDER BY seq DESC LIMIT 1` picks the most recent when a body was captured
 /// twice before dedupe existed, so the answer is the copy a user would expect.
-pub fn find_by_hash(conn: &Connection, body_hash: &str) -> Result<Option<(String, i64)>> {
+pub fn find_by_hash(
+    conn: &Connection,
+    user_id: i64,
+    body_hash: &str,
+) -> Result<Option<(String, i64)>> {
     Ok(conn
         .query_row(
-            "SELECT id, seq FROM document WHERE body_hash = ?1 ORDER BY seq DESC LIMIT 1",
-            [body_hash],
+            "SELECT id, seq FROM document WHERE body_hash = ?1 AND user_id = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![body_hash, user_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
 }
 
-/// Finds a document by its canonical URL.
-pub fn find_by_url(conn: &Connection, url: &str) -> Result<Option<(String, i64)>> {
+/// Finds a document by its canonical URL for one user.
+pub fn find_by_url(conn: &Connection, user_id: i64, url: &str) -> Result<Option<(String, i64)>> {
     Ok(conn
         .query_row(
-            "SELECT id, seq FROM document WHERE url = ?1 ORDER BY seq DESC LIMIT 1",
-            [url],
+            "SELECT id, seq FROM document WHERE url = ?1 AND user_id = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![url, user_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
@@ -348,11 +569,15 @@ pub struct IdempotentHit {
     pub result: Option<CaptureResult>,
 }
 
-pub fn find_idempotent(conn: &Connection, key: &str) -> Result<Option<IdempotentHit>> {
+pub fn find_idempotent(
+    conn: &Connection,
+    user_id: i64,
+    key: &str,
+) -> Result<Option<IdempotentHit>> {
     let row = conn
         .query_row(
-            "SELECT document_id, response FROM idempotency WHERE key = ?1",
-            [key],
+            "SELECT document_id, response FROM idempotency WHERE user_id = ?1 AND key = ?2",
+            params![user_id, key],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()
@@ -370,17 +595,22 @@ pub fn find_idempotent(conn: &Connection, key: &str) -> Result<Option<Idempotent
     }))
 }
 
-/// Records (or replaces) the response for an idempotency key.
-pub fn record_idempotency(conn: &Connection, key: &str, result: &CaptureResult) -> Result<()> {
+/// Records (or replaces) the response for an idempotency key owned by `user_id`.
+pub fn record_idempotency(
+    conn: &Connection,
+    user_id: i64,
+    key: &str,
+    result: &CaptureResult,
+) -> Result<()> {
     let json = serde_json::to_string(result).context("serialize capture result")?;
     conn.execute(
-        "INSERT INTO idempotency (key, document_id, created_at, response)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (key) DO UPDATE SET
+        "INSERT INTO idempotency (user_id, key, document_id, created_at, response)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (user_id, key) DO UPDATE SET
            document_id = excluded.document_id,
            created_at  = excluded.created_at,
            response    = excluded.response",
-        params![key, result.id, time::now_iso(), json],
+        params![user_id, key, result.id, time::now_iso(), json],
     )
     .context("record idempotency key")?;
     Ok(())
@@ -395,8 +625,8 @@ pub fn claim_chunks(conn: &Connection, limit: usize) -> Result<Vec<PendingChunk>
     let now = time::now_iso();
     let mut stmt = conn
         .prepare(
-            "SELECT c.id, c.document_id, c.document_seq, c.ordinal, c.text, c.attempts
-             FROM chunk c
+            "SELECT c.id, c.document_id, c.document_seq, c.ordinal, c.text, c.attempts, d.user_id
+             FROM chunk c JOIN document d ON d.id = c.document_id
              WHERE (c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= ?2))
                 OR (c.status = 'failed' AND c.next_attempt <= ?2)
              ORDER BY c.document_seq, c.ordinal
@@ -411,6 +641,7 @@ pub fn claim_chunks(conn: &Connection, limit: usize) -> Result<Vec<PendingChunk>
             ordinal: r.get(3)?,
             text: r.get(4)?,
             attempts: r.get(5)?,
+            user_id: r.get(6)?,
         })
     })?;
     rows.collect::<Result<_, _>>()
@@ -425,6 +656,9 @@ pub struct PendingChunk {
     pub ordinal: i64,
     pub text: String,
     pub attempts: i64,
+    /// Owner of the document, written into the vector's metadata so searches can
+    /// prefilter by user.
+    pub user_id: i64,
 }
 
 /// Flips claimed rows to `running`, so a restart or a second worker does not
@@ -480,7 +714,7 @@ pub fn finish_chunk(conn: &Connection, chunk: &PendingChunk, vector: &[i8]) -> R
         tx.commit().context("commit discarded embedding")?;
         return Ok(false);
     }
-    vec::upsert(&tx, chunk.id, chunk.document_seq, vector)?;
+    vec::upsert(&tx, chunk.user_id, chunk.id, chunk.document_seq, vector)?;
     refresh_embedded_count(&tx, &chunk.document_id)?;
     tx.commit().context("commit finish_chunk")?;
     Ok(true)
@@ -590,35 +824,28 @@ pub fn counts(conn: &Connection) -> Result<Counts> {
     Ok(c)
 }
 
-/// Lists documents, newest first.
+/// Lists one user's documents, newest first.
 pub fn list_documents(
     conn: &Connection,
+    user_id: i64,
     limit: i64,
     offset: i64,
     domain: Option<&str>,
     source_type: Option<&str>,
 ) -> Result<Vec<Doc>> {
-    let mut sql = String::from(
-        "SELECT id, seq, title, url, domain, source_type, captured_at, updated_at,
-                word_count, chunk_count, embedded_count
-         FROM document WHERE 1=1",
-    );
-    if domain.is_some() {
-        sql.push_str(" AND domain = ?1");
-    }
-    if source_type.is_some() {
-        sql.push_str(" AND source_type = ?2");
-    }
-    sql.push_str(" ORDER BY seq DESC LIMIT ?3 OFFSET ?4");
-
-    let mut stmt = conn.prepare(&sql).context("prepare document list")?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, seq, title, url, domain, source_type, captured_at, updated_at,
+                    word_count, chunk_count, embedded_count
+             FROM document
+             WHERE user_id = ?1
+               AND (?2 IS NULL OR domain = ?2)
+               AND (?3 IS NULL OR source_type = ?3)
+             ORDER BY seq DESC LIMIT ?4 OFFSET ?5",
+        )
+        .context("prepare document list")?;
     let rows = stmt.query_map(
-        params![
-            domain.unwrap_or_default(),
-            source_type.unwrap_or_default(),
-            limit,
-            offset
-        ],
+        params![user_id, domain, source_type, limit, offset],
         map_doc,
     )?;
     let mut docs: Vec<Doc> = rows
@@ -626,7 +853,7 @@ pub fn list_documents(
         .context("read document list")?;
 
     let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
-    let mut tags = tags_for(conn, &ids)?;
+    let mut tags = tags_for(conn, user_id, &ids)?;
     for doc in &mut docs {
         let id = doc.id.clone();
         doc.tags = tags.remove(&id).unwrap_or_default();
@@ -654,13 +881,13 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
     })
 }
 
-pub fn get_document(conn: &Connection, id: &str) -> Result<Option<DocBody>> {
+pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<DocBody>> {
     let row = conn
         .query_row(
             "SELECT id, seq, body, title, url, domain, source_type, captured_at, updated_at,
                     word_count, chunk_count, embedded_count
-             FROM document WHERE id = ?1",
-            [id],
+             FROM document WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
             |r| {
                 let chunk_count: i64 = r.get(10)?;
                 let embedded_count: i64 = r.get(11)?;
@@ -688,43 +915,59 @@ pub fn get_document(conn: &Connection, id: &str) -> Result<Option<DocBody>> {
         return Ok(None);
     };
     let id = doc.id.clone();
-    let mut tags = tags_for(conn, std::slice::from_ref(&id))?;
+    let mut tags = tags_for(conn, user_id, std::slice::from_ref(&id))?;
     doc.tags = tags.remove(&id).unwrap_or_default();
     Ok(Some(doc))
 }
 
-/// Deletes a document, its chunks, its vectors and its FTS row.
-pub fn delete_document(conn: &Connection, id: &str) -> Result<Option<i64>> {
-    let Some((seq, _)) = find_document(conn, id)? else {
+/// Deletes one of a user's documents, its chunks, its vectors and its FTS row.
+pub fn delete_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<i64>> {
+    let Some((seq, _)) = find_document(conn, user_id, id)? else {
         return Ok(None);
     };
     let tx = conn.unchecked_transaction().context("begin delete")?;
     delete_chunk_rows(&tx, id)?;
     tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
         .context("delete fts row")?;
-    tx.execute("DELETE FROM idempotency WHERE document_id = ?1", [id])
-        .context("delete idempotency records")?;
-    tx.execute("DELETE FROM document WHERE id = ?1", [id])
-        .context("delete document row")?;
+    tx.execute(
+        "DELETE FROM idempotency WHERE user_id = ?1 AND document_id = ?2",
+        params![user_id, id],
+    )
+    .context("delete idempotency records")?;
+    tx.execute(
+        "DELETE FROM document WHERE id = ?1 AND user_id = ?2",
+        params![id, user_id],
+    )
+    .context("delete document row")?;
     tx.commit().context("commit delete")?;
     Ok(Some(seq))
 }
 
-/// Requeues every chunk and empties the vector index, for a model or dimension
-/// change.
-pub fn requeue_all(conn: &Connection) -> Result<usize> {
+/// Requeues one user's chunks and empties their vectors, for a model or dimension
+/// change. Other users' work is left alone.
+pub fn requeue_user(conn: &Connection, user_id: i64) -> Result<usize> {
     let tx = conn.unchecked_transaction().context("begin requeue")?;
     let n = tx
         .execute(
             "UPDATE chunk SET status = 'pending', next_attempt = NULL, attempts = 0, error = NULL
-             WHERE status <> 'pending'",
-            [],
+             WHERE status <> 'pending'
+               AND document_id IN (SELECT id FROM document WHERE user_id = ?1)",
+            [user_id],
         )
         .context("requeue chunks")?;
-    tx.execute("DELETE FROM chunk_vec", [])
-        .context("clear vector index")?;
-    tx.execute("UPDATE document SET embedded_count = 0", [])
-        .context("reset embedded counts")?;
+    tx.execute(
+        "DELETE FROM chunk_vec WHERE chunk_id IN (
+             SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id
+             WHERE d.user_id = ?1
+         )",
+        [user_id],
+    )
+    .context("clear vector index")?;
+    tx.execute(
+        "UPDATE document SET embedded_count = 0 WHERE user_id = ?1",
+        [user_id],
+    )
+    .context("reset embedded counts")?;
     tx.commit().context("commit requeue")?;
     Ok(n)
 }
@@ -742,7 +985,11 @@ pub fn prune(conn: &Connection, idempotency_days: i64) -> Result<(usize, usize)>
 ///
 /// Ordering by `kind, label` makes the response stable: the UI renders tags in
 /// returned order, and a filter that reorders on every request looks broken.
-pub fn tags_for(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec<Tag>>> {
+pub fn tags_for(
+    conn: &Connection,
+    user_id: i64,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Tag>>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -752,13 +999,21 @@ pub fn tags_for(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
+    let owner = ids.len() + 1;
     let sql = format!(
         "SELECT document_id, kind, label FROM document_tag \
-         WHERE document_id IN ({placeholders}) ORDER BY kind, label"
+         WHERE document_id IN ({placeholders}) \
+           AND document_id IN (SELECT id FROM document WHERE user_id = ?{owner}) \
+         ORDER BY kind, label"
     );
     let mut stmt = conn.prepare(&sql).context("prepare tag lookup")?;
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = ids
+        .iter()
+        .map(|id| Box::new(id.clone()) as Box<dyn rusqlite::ToSql>)
+        .collect();
+    args.push(Box::new(user_id));
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 Tag {
@@ -777,17 +1032,20 @@ pub fn tags_for(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec
     Ok(out)
 }
 
-/// Every tag label in use, with its document count. The UI turns this into the
-/// filter menu; it is also the cheapest way to see whether tagging is working.
-pub fn list_tags(conn: &Connection) -> Result<Vec<TagCount>> {
+/// Every tag label one user has in use, with their document count. The UI turns
+/// this into the filter menu; it is also the cheapest way to see whether tagging is
+/// working.
+pub fn list_tags(conn: &Connection, user_id: i64) -> Result<Vec<TagCount>> {
     let mut stmt = conn
         .prepare(
-            "SELECT kind, label, count(*) FROM document_tag \
-             GROUP BY kind, label ORDER BY kind, count(*) DESC, label",
+            "SELECT t.kind, t.label, count(*) FROM document_tag t \
+             JOIN document d ON d.id = t.document_id \
+             WHERE d.user_id = ?1 \
+             GROUP BY t.kind, t.label ORDER BY t.kind, count(*) DESC, t.label",
         )
         .context("prepare tag list")?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map([user_id], |r| {
             Ok(TagCount {
                 kind: r.get(0)?,
                 label: r.get(1)?,
@@ -949,4 +1207,123 @@ pub fn require_schema(conn: &Connection, expected: i64) -> Result<()> {
         bail!("database is at schema version {v}, expected {expected}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrate::{Expect, open_in_memory};
+
+    #[test]
+    fn api_keys_store_only_a_hash_and_the_prefix() {
+        let conn = open_in_memory(&Expect::new("test-model", 4)).unwrap();
+        let alice = ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        let bob = ensure_user(&conn, "forward-auth", "bob", "Bob").unwrap();
+
+        let created = create_api_key(&conn, alice.id, "laptop").unwrap();
+        assert!(created.secret.starts_with("mem2_"));
+        assert_eq!(
+            created.key.prefix,
+            &created.secret[..API_KEY_PREFIX_CHARS],
+            "the prefix is the readable start of the key"
+        );
+
+        // The database never sees the secret: only its SHA-256 and the prefix.
+        let (stored_hash, stored_prefix): (String, String) = conn
+            .query_row(
+                "SELECT key_hash, prefix FROM api_key WHERE id = ?1",
+                [&created.key.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_hash, hash_api_key(&created.secret));
+        assert_eq!(stored_hash.len(), 64);
+        assert_ne!(stored_hash, created.secret);
+        assert_eq!(stored_prefix, created.key.prefix);
+        let leaked: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM api_key
+                 WHERE key_hash = ?1 OR prefix = ?1 OR name = ?1",
+                [&created.secret],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leaked, 0, "the secret must not be stored in any column");
+
+        // A valid key resolves to its owner and stamps `last_used_at`.
+        let user = api_key_user(&conn, &created.secret).unwrap().unwrap();
+        assert_eq!(user.id, alice.id);
+        let used: Option<String> = conn
+            .query_row(
+                "SELECT last_used_at FROM api_key WHERE id = ?1",
+                [&created.key.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(used.is_some());
+        assert!(
+            api_key_user(&conn, "mem2_not-a-real-key")
+                .unwrap()
+                .is_none(),
+            "an unknown key is not a user"
+        );
+
+        // Revocation is owner-scoped and immediate.
+        assert!(!revoke_api_key(&conn, bob.id, &created.key.id).unwrap());
+        assert!(revoke_api_key(&conn, alice.id, &created.key.id).unwrap());
+        assert!(api_key_user(&conn, &created.secret).unwrap().is_none());
+
+        // Each user only lists their own keys.
+        let alice_keys = list_api_keys(&conn, alice.id).unwrap();
+        assert_eq!(alice_keys.len(), 1);
+        assert_eq!(alice_keys[0].id, created.key.id);
+        assert!(alice_keys[0].revoked_at.is_some());
+        assert!(list_api_keys(&conn, bob.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn requeue_only_touches_the_requested_users_rows() {
+        let conn = open_in_memory(&Expect::new("test-model", 4)).unwrap();
+        let alice = ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        let bob = ensure_user(&conn, "forward-auth", "bob", "Bob").unwrap();
+
+        for (id, seq, user_id) in [("a", 1, alice.id), ("b", 2, bob.id)] {
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'x', ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![id, seq, user_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chunk (id, document_id, document_seq, ordinal, text, start, length, status)
+                 VALUES (?1, ?2, ?3, 0, 'x', 0, 1, 'embedded')",
+                params![seq, id, seq],
+            )
+            .unwrap();
+            vec::upsert(&conn, user_id, seq, seq, &[1i8, 2, 3, 4]).unwrap();
+            conn.execute("UPDATE document SET embedded_count = 1 WHERE id = ?1", [id])
+                .unwrap();
+        }
+
+        assert_eq!(requeue_user(&conn, alice.id).unwrap(), 1);
+        let (alice_vectors, bob_vectors): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM chunk_vec WHERE user_id = ?1),
+                        (SELECT count(*) FROM chunk_vec WHERE user_id = ?2)",
+                params![alice.id, bob.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(alice_vectors, 0, "alice's vector was cleared");
+        assert_eq!(bob_vectors, 1, "bob's vector was not touched");
+
+        let alice_status: String = conn
+            .query_row("SELECT status FROM chunk WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        let bob_status: String = conn
+            .query_row("SELECT status FROM chunk WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(alice_status, "pending");
+        assert_eq!(bob_status, "embedded");
+    }
 }

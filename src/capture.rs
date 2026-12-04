@@ -144,8 +144,9 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    fn doc(&self) -> store::NewDoc<'_> {
+    fn doc(&self, user_id: i64) -> store::NewDoc<'_> {
         store::NewDoc {
+            user_id,
             body: &self.body,
             body_hash: &self.body_hash,
             title: self.title.as_deref(),
@@ -174,16 +175,21 @@ pub fn body_hash(body: &str) -> String {
 /// tries to upgrade to a write, which is exactly how SQLITE_BUSY shows up under a
 /// busy embedder. Taking the write lock first trades a little throughput for not
 /// failing at all.
-pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result<CaptureOutcome> {
+pub fn capture(
+    db: &mut Connection,
+    cfg: &Config,
+    user_id: i64,
+    prepared: &Prepared,
+) -> Result<CaptureOutcome> {
     let tx = db.transaction().context("begin capture transaction")?;
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not
     //    depend on whether the content also happens to match something else.
     if let Some(key) = prepared.idempotency_key.as_deref() {
-        if let Some(hit) = store::find_idempotent(&tx, key)? {
+        if let Some(hit) = store::find_idempotent(&tx, user_id, key)? {
             let mut result = match hit.result {
                 Some(result) => result,
-                None => reconstruct(&tx, &hit.document_id)?,
+                None => reconstruct(&tx, user_id, &hit.document_id)?,
             };
             // The document was originally created some other way, but this request
             // was answered from the key alone — which is what `matched_by` describes.
@@ -196,8 +202,8 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
         }
     }
 
-    // 2. Identical content already stored.
-    if let Some((id, seq)) = store::find_by_hash(&tx, &prepared.body_hash)? {
+    // 2. Identical content already stored by this user.
+    if let Some((id, seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
         let result = CaptureResult {
             id: id.clone(),
             seq,
@@ -208,7 +214,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
             matched_by: MatchedBy::ContentHash,
             embedded: coverage(&tx, &id)?,
         };
-        finish_idempotency(&tx, prepared, &result)?;
+        finish_idempotency(&tx, user_id, prepared, &result)?;
         tx.commit().context("commit duplicate capture")?;
         return Ok(CaptureOutcome {
             result,
@@ -218,7 +224,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
 
     // 3. Same canonical URL, different content: refresh in place.
     if let Some(ref canonical) = prepared.url {
-        if let Some((id, seq)) = store::find_by_url(&tx, canonical)? {
+        if let Some((id, seq)) = store::find_by_url(&tx, user_id, canonical)? {
             let chunks = plan_chunks(&prepared.body, cfg)?;
             // The replacement owns a new `seq`, so everything the previous capture
             // wrote under the old one — the FTS row, the chunk rows, their vectors —
@@ -227,7 +233,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
             // does not need to run: it counts `chunk` rows, all of which are gone.
             store::delete_document_rows(&tx, &id, seq)?;
             let new_seq = store::next_seq(&tx)?;
-            store::insert_rows(&tx, &id, new_seq, &prepared.doc(), &chunks)?;
+            store::insert_rows(&tx, &id, new_seq, &prepared.doc(user_id), &chunks)?;
 
             let result = CaptureResult {
                 id: id.clone(),
@@ -239,7 +245,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
                 matched_by: MatchedBy::CanonicalUrl,
                 embedded: false,
             };
-            finish_idempotency(&tx, prepared, &result)?;
+            finish_idempotency(&tx, user_id, prepared, &result)?;
             tx.commit().context("commit url update")?;
             tracing::info!(id = %id, seq, chunks = chunks.len(), "document updated");
             return Ok(CaptureOutcome { result, chunks });
@@ -250,7 +256,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
     let chunks = plan_chunks(&prepared.body, cfg)?;
     let id = uuid::Uuid::now_v7().to_string();
     let seq = store::next_seq(&tx)?;
-    store::insert_rows(&tx, &id, seq, &prepared.doc(), &chunks)?;
+    store::insert_rows(&tx, &id, seq, &prepared.doc(user_id), &chunks)?;
 
     let result = CaptureResult {
         id: id.clone(),
@@ -262,7 +268,7 @@ pub fn capture(db: &mut Connection, cfg: &Config, prepared: &Prepared) -> Result
         matched_by: MatchedBy::None,
         embedded: false,
     };
-    finish_idempotency(&tx, prepared, &result)?;
+    finish_idempotency(&tx, user_id, prepared, &result)?;
     tx.commit().context("commit new document")?;
     tracing::info!(id = %id, seq, chunks = chunks.len(), "document captured");
     Ok(CaptureOutcome { result, chunks })
@@ -289,9 +295,14 @@ pub fn plan_chunks(body: &str, cfg: &Config) -> Result<Vec<Chunk>> {
 
 /// Writes the idempotency record inside the same transaction as the document, so
 /// a crash cannot leave a key pointing at a document that does not exist.
-fn finish_idempotency(tx: &Connection, prepared: &Prepared, result: &CaptureResult) -> Result<()> {
+fn finish_idempotency(
+    tx: &Connection,
+    user_id: i64,
+    prepared: &Prepared,
+    result: &CaptureResult,
+) -> Result<()> {
     if let Some(key) = prepared.idempotency_key.as_deref() {
-        store::record_idempotency(tx, key, result)?;
+        store::record_idempotency(tx, user_id, key, result)?;
     }
     Ok(())
 }
@@ -316,8 +327,8 @@ fn coverage(conn: &Connection, id: &str) -> Result<bool> {
 /// Rebuilds a capture result for a document referenced by an idempotency key whose
 /// stored response could not be parsed (an upgrade, or a key written by an older
 /// build).
-fn reconstruct(conn: &Connection, id: &str) -> Result<CaptureResult> {
-    let doc = store::get_document(conn, id)?
+fn reconstruct(conn: &Connection, user_id: i64, id: &str) -> Result<CaptureResult> {
+    let doc = store::get_document(conn, user_id, id)?
         .ok_or_else(|| anyhow::anyhow!("idempotency key refers to missing document {id}"))?;
     Ok(CaptureResult {
         id: doc.id,
@@ -356,6 +367,7 @@ pub enum CaptureError {
 mod tests {
     use super::*;
     use crate::migrate::{Expect, open_in_memory};
+    use crate::store::DEFAULT_USER_ID;
 
     fn cfg() -> Config {
         Config::from_lookup(|k| (k == "MEM2_TOKEN").then(|| "test-token-value-1234".to_string()))
@@ -381,7 +393,9 @@ mod tests {
     fn capture_one(conn: &mut Connection, r: &Request) -> CaptureResult {
         let cfg = cfg();
         let prepared = prepare(&cfg, r).unwrap();
-        capture(conn, &cfg, &prepared).unwrap().result
+        capture(conn, &cfg, DEFAULT_USER_ID, &prepared)
+            .unwrap()
+            .result
     }
 
     #[test]
@@ -405,7 +419,9 @@ mod tests {
         assert!(!result.duplicate);
         assert!(!result.embedded, "nothing is embedded at capture time");
 
-        let stored = store::get_document(&conn, &result.id).unwrap().unwrap();
+        let stored = store::get_document(&conn, DEFAULT_USER_ID, &result.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.domain.as_deref(), Some("example.org"));
         assert_eq!(stored.source_type, "web");
         assert_eq!(stored.title.as_deref(), Some("Brushless motors"));
@@ -525,7 +541,9 @@ mod tests {
         assert_eq!(second.matched_by, MatchedBy::CanonicalUrl);
         assert!(!second.duplicate);
 
-        let doc = store::get_document(&conn, &first.id).unwrap().unwrap();
+        let doc = store::get_document(&conn, DEFAULT_USER_ID, &first.id)
+            .unwrap()
+            .unwrap();
         assert!(doc.body.contains("updated text"));
         assert!(!doc.body.contains("original text"));
         assert_eq!(doc.url.as_deref(), Some("https://example.org/post"));
@@ -604,7 +622,9 @@ mod tests {
         // And `document.seq` itself moved to the new rowid: the FTS row, the chunk
         // rows and the document row all have to carry the same integer, because
         // search resolves candidates back to documents through `document.seq`.
-        let stored = store::get_document(&conn, &refreshed.id).unwrap().unwrap();
+        let stored = store::get_document(&conn, DEFAULT_USER_ID, &refreshed.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.seq, refreshed.seq);
         let fts_document: Option<String> = conn
             .query_row(
@@ -632,7 +652,9 @@ mod tests {
         assert!(result.chunk_count > 5, "{}", result.chunk_count);
         assert!(result.chunk_count <= chunk::MAX_CHUNKS);
 
-        let stored = store::get_document(&conn, &result.id).unwrap().unwrap();
+        let stored = store::get_document(&conn, DEFAULT_USER_ID, &result.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.chunk_count as usize, result.chunk_count);
 
         // Consecutive chunks overlap, so a phrase that straddles a boundary is
@@ -791,7 +813,7 @@ mod tests {
                 ..req_default()
             },
         );
-        store::delete_document(&conn, &first.id).unwrap();
+        store::delete_document(&conn, DEFAULT_USER_ID, &first.id).unwrap();
         let again = capture_one(
             &mut conn,
             &Request {
@@ -803,5 +825,84 @@ mod tests {
         assert_ne!(again.id, first.id);
         assert_eq!(again.status, "created");
         assert!(again.seq > first.seq, "seq is never reused");
+    }
+
+    #[test]
+    fn two_users_with_the_same_url_hash_and_tags_stay_isolated() {
+        let mut conn = db();
+        let alice = store::ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        let bob = store::ensure_user(&conn, "forward-auth", "bob", "Bob").unwrap();
+        assert_ne!(alice.id, bob.id);
+
+        let cfg = cfg();
+        let shared = Request {
+            body: "The same page captured by two people is two separate memories.".into(),
+            title: Some("Shared".into()),
+            url: Some("https://example.org/shared".into()),
+            source_type: Some("web".into()),
+            idempotency_key: None,
+        };
+        let prepared = prepare(&cfg, &shared).unwrap();
+
+        let a = capture(&mut conn, &cfg, alice.id, &prepared)
+            .unwrap()
+            .result;
+        let b = capture(&mut conn, &cfg, bob.id, &prepared).unwrap().result;
+        assert_eq!(a.status, "created");
+        assert_eq!(b.status, "created");
+        assert_ne!(a.id, b.id, "content dedupe is per user");
+        assert_ne!(a.seq, b.seq);
+
+        // The same body from the same user is still a duplicate, and resolves to
+        // that user's copy — never the other user's.
+        let again = capture(&mut conn, &cfg, alice.id, &prepared)
+            .unwrap()
+            .result;
+        assert_eq!(again.id, a.id);
+        assert_eq!(again.status, "duplicate");
+        assert_eq!(again.matched_by, MatchedBy::ContentHash);
+        let bob_again = capture(&mut conn, &cfg, bob.id, &prepared).unwrap().result;
+        assert_eq!(bob_again.id, b.id);
+        assert_eq!(bob_again.status, "duplicate");
+
+        // Ids are only readable by their owner.
+        assert!(
+            store::get_document(&conn, alice.id, &a.id)
+                .unwrap()
+                .is_some()
+        );
+        assert!(store::get_document(&conn, bob.id, &b.id).unwrap().is_some());
+        assert!(
+            store::get_document(&conn, alice.id, &b.id)
+                .unwrap()
+                .is_none(),
+            "another user's id must look missing"
+        );
+        assert!(
+            store::delete_document(&conn, alice.id, &b.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store::get_document(&conn, bob.id, &b.id).unwrap().is_some(),
+            "a cross-user delete must not remove the owner's document"
+        );
+
+        // Tags are attached to a document, so a label shared by both users is
+        // still listed separately for each of them.
+        for (id, label) in [(&a.id, "alice-only"), (&b.id, "bob-only")] {
+            conn.execute(
+                "INSERT INTO document_tag (document_id, kind, label, created_at)
+                 VALUES (?1, 'topic', ?2, '2026-01-01T00:00:00.000Z')",
+                rusqlite::params![id, label],
+            )
+            .unwrap();
+        }
+        let alice_tags = store::list_tags(&conn, alice.id).unwrap();
+        assert_eq!(alice_tags.len(), 1);
+        assert_eq!(alice_tags[0].label, "alice-only");
+        let bob_tags = store::list_tags(&conn, bob.id).unwrap();
+        assert_eq!(bob_tags.len(), 1);
+        assert_eq!(bob_tags[0].label, "bob-only");
     }
 }
