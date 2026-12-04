@@ -4,6 +4,7 @@
 //! name variables, never values.
 
 use anyhow::{Context as _, Result, bail};
+use std::net::IpAddr;
 use std::time::Duration;
 
 /// Defaults are chosen for the target host: 1 vCPU, 1 GB RAM, one process.
@@ -96,12 +97,52 @@ impl CaptureDecisions {
     }
 }
 
+/// How requests prove who they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    /// The original `MEM2_TOKEN`, compared in constant time.
+    Static,
+    /// A JWT verified against the issuer's JWKS.
+    Oidc,
+    /// Authelia's `Remote-User` header, accepted only from trusted proxies.
+    ForwardAuth,
+}
+
+impl AuthMode {
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.map(|value| value.trim().to_ascii_lowercase()) {
+            None => Ok(Self::Static),
+            Some(value) if value == "static" => Ok(Self::Static),
+            Some(value) if value == "oidc" => Ok(Self::Oidc),
+            Some(value) if value == "forward-auth" || value == "forward_auth" => {
+                Ok(Self::ForwardAuth)
+            }
+            Some(value) => {
+                bail!("MEM2_AUTH_MODE must be static, oidc or forward-auth (got {value:?})")
+            }
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Oidc => "oidc",
+            Self::ForwardAuth => "forward-auth",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: String,
     pub db_path: String,
 
+    pub auth_mode: AuthMode,
     token: String,
+    pub oidc_issuer: Option<String>,
+    pub oidc_audience: Option<String>,
+    pub oidc_client_id: Option<String>,
+    pub trusted_proxies: Vec<IpAddr>,
     api_key: Option<String>,
 
     pub base_url: String,
@@ -191,7 +232,12 @@ impl Config {
         let mut cfg = Config {
             addr: var("MEM2_ADDR").unwrap_or_else(|| DEFAULT_ADDR.to_string()),
             db_path: var("MEM2_DB").unwrap_or_else(|| DEFAULT_DB.to_string()),
+            auth_mode: AuthMode::parse(var("MEM2_AUTH_MODE").as_deref())?,
             token: var("MEM2_TOKEN").unwrap_or_default(),
+            oidc_issuer: var("MEM2_OIDC_ISSUER"),
+            oidc_audience: var("MEM2_OIDC_AUDIENCE"),
+            oidc_client_id: var("MEM2_OIDC_CLIENT_ID"),
+            trusted_proxies: parse_trusted_proxies(var("MEM2_TRUSTED_PROXIES"))?,
             api_key: var("OPENAI_API_KEY"),
             base_url: var("OPENAI_BASE_URL")
                 .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
@@ -238,11 +284,49 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.token.is_empty() {
-            bail!(
-                "MEM2_TOKEN is required. Generate one with `openssl rand -hex 16` and keep it \
-                 in .env (mode 600) or an EnvironmentFile."
-            );
+        match self.auth_mode {
+            AuthMode::Static if self.token.is_empty() => {
+                bail!(
+                    "MEM2_TOKEN is required when MEM2_AUTH_MODE=static. Generate one with \
+                     `openssl rand -hex 16` and keep it in .env (mode 600) or an EnvironmentFile."
+                );
+            }
+            AuthMode::Oidc => {
+                let issuer = self
+                    .oidc_issuer
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .context("MEM2_OIDC_ISSUER is required when MEM2_AUTH_MODE=oidc")?;
+                let parsed = url::Url::parse(issuer).with_context(|| {
+                    format!("MEM2_OIDC_ISSUER must be an absolute http(s) URL (got {issuer:?})")
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+                    bail!("MEM2_OIDC_ISSUER must be an absolute http(s) URL (got {issuer:?})");
+                }
+                if self
+                    .oidc_audience
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .is_none()
+                {
+                    bail!("MEM2_OIDC_AUDIENCE is required when MEM2_AUTH_MODE=oidc");
+                }
+                if self
+                    .oidc_client_id
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .is_none()
+                {
+                    bail!("MEM2_OIDC_CLIENT_ID is required when MEM2_AUTH_MODE=oidc");
+                }
+            }
+            AuthMode::ForwardAuth if self.trusted_proxies.is_empty() => {
+                bail!(
+                    "MEM2_TRUSTED_PROXIES is required when MEM2_AUTH_MODE=forward-auth; list \
+                     the proxy addresses, for example 127.0.0.1,::1"
+                );
+            }
+            _ => {}
         }
         if !(1..=2048).contains(&self.dim) {
             bail!("EMBED_DIM must be between 1 and 2048 (got {})", self.dim);
@@ -295,33 +379,25 @@ impl Config {
         Ok(())
     }
 
-    pub fn has_auth(&self) -> bool {
-        !self.token.is_empty()
+    /// The old token field is still what "Log in with a token" asks for, but only
+    /// in `static` mode. OIDC and forward-auth installations have no token prompt.
+    pub fn token_required(&self) -> bool {
+        self.auth_mode == AuthMode::Static
     }
 
-    /// The bearer token as `Option`, which is how the HTTP layer wants it: `None`
-    /// means the service is open and every request is allowed.
-    ///
-    /// In practice always `Some`, because [`validate`](Self::validate) refuses an
-    /// empty token. The `None` branch of [`crate::http::authorize`] exists so the
-    /// gate is the only thing that decides this, not a half-remembered assumption.
-    pub fn token(&self) -> Option<&str> {
-        Some(self.token.as_str())
+    /// The static token, when static mode is configured. `None` in the other
+    /// modes: a bearer token there is a JWT or an API key, not `MEM2_TOKEN`.
+    pub fn static_token(&self) -> Option<&str> {
+        if self.auth_mode == AuthMode::Static && !self.token.is_empty() {
+            Some(self.token.as_str())
+        } else {
+            None
+        }
     }
 
     /// What stored vectors must look like, for [`crate::migrate::open`].
     pub fn expect(&self) -> crate::migrate::Expect {
         crate::migrate::Expect::new(self.model.clone(), self.dim as i64)
-    }
-
-    /// Constant-time bearer comparison, so a wrong token cannot be found out one
-    /// byte at a time through response timing.
-    pub fn check_token(&self, presented: Option<&str>) -> bool {
-        let Some(presented) = presented else {
-            return false;
-        };
-        use subtle::ConstantTimeEq as _;
-        presented.as_bytes().ct_eq(self.token.as_bytes()).into()
     }
 
     /// Whether embeddings can be produced at all. When false, the service still
@@ -363,7 +439,12 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("addr", &self.addr)
             .field("db_path", &self.db_path)
+            .field("auth_mode", &self.auth_mode)
             .field("token", &redacted(Some(&self.token)))
+            .field("oidc_issuer", &self.oidc_issuer)
+            .field("oidc_audience", &self.oidc_audience)
+            .field("oidc_client_id", &self.oidc_client_id)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("api_key", &redacted(self.api_key.as_deref()))
             .field("base_url", &self.base_url)
             .field("model", &self.model)
@@ -398,6 +479,31 @@ fn parse_bool(raw: Option<&str>, default: bool) -> Result<bool> {
         Some(v) if ["0", "false", "no", "off"].contains(&v.as_str()) => Ok(false),
         Some(v) => bail!("MEM2_TAGGING must be one of 1/0, true/false, yes/no, on/off (got {v:?})"),
     }
+}
+
+/// `MEM2_TRUSTED_PROXIES`: comma-separated exact socket addresses.
+///
+/// CIDR ranges are deliberately not accepted: "the proxy is this address" is a
+/// much smaller rule to reason about than "the proxy is in this network", and a
+/// reverse proxy on the same host needs only a loopback address.
+fn parse_trusted_proxies(raw: Option<String>) -> Result<Vec<IpAddr>> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut proxies = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let ip: IpAddr = part
+            .parse()
+            .with_context(|| format!("MEM2_TRUSTED_PROXIES entry {part:?} is not an IP address"))?;
+        if !proxies.contains(&ip) {
+            proxies.push(ip);
+        }
+    }
+    Ok(proxies)
 }
 
 /// `MEM2_TOPICS`: comma-separated `label` or `label=description` entries.
@@ -505,6 +611,10 @@ mod tests {
         let c = env(&TOKEN);
         assert_eq!(c.addr, DEFAULT_ADDR);
         assert_eq!(c.db_path, DEFAULT_DB);
+        assert_eq!(c.auth_mode, AuthMode::Static);
+        assert!(c.token_required());
+        assert_eq!(c.oidc_issuer, None);
+        assert!(c.trusted_proxies.is_empty());
         assert_eq!(c.model, "bge-m3");
         assert_eq!(c.dim, 1024);
         assert_eq!(c.batch, 32);
@@ -575,23 +685,81 @@ mod tests {
     }
 
     #[test]
-    fn bearer_comparison_is_exact() {
+    fn a_valid_static_config_exposes_the_token_only_to_static_auth() {
         let c = env(&[("MEM2_TOKEN", "abc123def456abc123")]);
-        assert!(c.check_token(Some("abc123def456abc123")));
-        assert!(!c.check_token(Some("abc123def456abc12")));
-        assert!(!c.check_token(Some("abc123def456abc1234")));
-        assert!(!c.check_token(Some("")));
-        assert!(!c.check_token(None));
+        assert!(c.token_required());
+        assert_eq!(c.static_token(), Some("abc123def456abc123"));
     }
 
     #[test]
-    fn a_valid_config_always_has_a_token() {
-        // `Config::token()` is an `Option` and `http::authorize` allows everything
-        // when it is `None`. Pin the invariant that anything which passed validation
-        // has a token, so the open branch is unreachable rather than a default.
-        let c = env(&[("MEM2_TOKEN", "abc123def456abc123")]);
-        assert!(c.has_auth());
-        assert_eq!(c.token(), Some("abc123def456abc123"));
+    fn auth_mode_is_parsed_and_unknown_values_are_rejected() {
+        assert_eq!(
+            env(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_AUTH_MODE", " STATIC "),
+            ])
+            .auth_mode,
+            AuthMode::Static
+        );
+
+        let oidc = env(&[
+            ("MEM2_AUTH_MODE", "oidc"),
+            ("MEM2_OIDC_ISSUER", "https://id.example.test"),
+            ("MEM2_OIDC_AUDIENCE", "mem2"),
+            ("MEM2_OIDC_CLIENT_ID", "mem2-spa"),
+        ]);
+        assert_eq!(oidc.auth_mode, AuthMode::Oidc);
+        assert!(!oidc.token_required());
+        assert_eq!(oidc.static_token(), None);
+        assert_eq!(oidc.oidc_client_id.as_deref(), Some("mem2-spa"));
+
+        let fwd = env(&[
+            ("MEM2_AUTH_MODE", "forward-auth"),
+            ("MEM2_TRUSTED_PROXIES", "127.0.0.1, ::1,127.0.0.1"),
+        ]);
+        assert_eq!(fwd.auth_mode, AuthMode::ForwardAuth);
+        assert_eq!(fwd.trusted_proxies.len(), 2);
+
+        let message = err(&[
+            ("MEM2_TOKEN", "t-token-long-enough"),
+            ("MEM2_AUTH_MODE", "password"),
+        ]);
+        assert!(message.contains("MEM2_AUTH_MODE"), "{message}");
+    }
+
+    #[test]
+    fn oidc_and_forward_auth_require_their_own_settings() {
+        let oidc = err(&[("MEM2_AUTH_MODE", "oidc")]);
+        assert!(oidc.contains("MEM2_OIDC_ISSUER"), "{oidc}");
+
+        let audience = err(&[
+            ("MEM2_AUTH_MODE", "oidc"),
+            ("MEM2_OIDC_ISSUER", "https://id.example.test"),
+        ]);
+        assert!(audience.contains("MEM2_OIDC_AUDIENCE"), "{audience}");
+
+        let client_id = err(&[
+            ("MEM2_AUTH_MODE", "oidc"),
+            ("MEM2_OIDC_ISSUER", "https://id.example.test"),
+            ("MEM2_OIDC_AUDIENCE", "mem2"),
+        ]);
+        assert!(client_id.contains("MEM2_OIDC_CLIENT_ID"), "{client_id}");
+
+        let issuer = err(&[
+            ("MEM2_AUTH_MODE", "oidc"),
+            ("MEM2_OIDC_ISSUER", "not a url"),
+            ("MEM2_OIDC_AUDIENCE", "mem2"),
+        ]);
+        assert!(issuer.contains("MEM2_OIDC_ISSUER"), "{issuer}");
+
+        let proxies = err(&[("MEM2_AUTH_MODE", "forward-auth")]);
+        assert!(proxies.contains("MEM2_TRUSTED_PROXIES"), "{proxies}");
+
+        let bad_proxy = err(&[
+            ("MEM2_AUTH_MODE", "forward-auth"),
+            ("MEM2_TRUSTED_PROXIES", "127.0.0.1,10.0.0.0/8"),
+        ]);
+        assert!(bad_proxy.contains("MEM2_TRUSTED_PROXIES"), "{bad_proxy}");
     }
 
     #[test]

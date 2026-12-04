@@ -7,11 +7,11 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 1. Authentication: OIDC / Authelia
 
-- [ ] Replace the `MEM2_TOKEN` check in `src/auth.rs` with an `Authenticator` that returns `Principal { id, issuer, display_name }`.
-- [ ] Modes: `static` (current token, default), `oidc` (JWT via JWKS, `iss`/`aud`/`exp` checked), `forward-auth` (Authelia `Remote-User` header from trusted proxy IPs only).
-- [ ] Config: `MEM2_AUTH_MODE`, `MEM2_OIDC_ISSUER`, `MEM2_OIDC_AUDIENCE`, `MEM2_OIDC_CLIENT_ID`, `MEM2_TRUSTED_PROXIES`. Keep `MEM2_TOKEN` for static.
-- [ ] `/health` reports the auth mode; SPA and extension use it to pick a login UI.
-- [ ] Tests: expired/wrong-issuer/wrong-audience JWT rejected, spoofed forward-auth header rejected, static token still works.
+- [x] Replace the `MEM2_TOKEN` check in `src/auth.rs` with an `Authenticator` that returns `Principal { id, issuer, display_name }`.
+- [x] Modes: `static` (current token, default), `oidc` (JWT via JWKS, `iss`/`aud`/`exp` checked), `forward-auth` (Authelia `Remote-User` header from trusted proxy IPs only).
+- [x] Config: `MEM2_AUTH_MODE`, `MEM2_OIDC_ISSUER`, `MEM2_OIDC_AUDIENCE`, `MEM2_OIDC_CLIENT_ID`, `MEM2_TRUSTED_PROXIES`. Keep `MEM2_TOKEN` for static.
+- [x] `/health` reports the auth mode; SPA and extension use it to pick a login UI.
+- [x] Tests: expired/wrong-issuer/wrong-audience JWT rejected, spoofed forward-auth header rejected, static token still works.
 
 ## 2. Memory per user
 

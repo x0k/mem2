@@ -39,8 +39,9 @@ override them. Drop those lines from your env file instead if you prefer. The
 database lives in the `/data` volume; with a bind mount, make the directory
 writable by uid `10001` (`chown 10001:10001 ./data`).
 
-`MEM2_TOKEN` is required and is read from the environment at run time, never
-baked into the image. Publish the port on loopback and put TLS in front, exactly
+In the default `static` auth mode `MEM2_TOKEN` is required; with
+`MEM2_AUTH_MODE=oidc` or `forward-auth`, its own settings replace it. All
+settings are read from the environment at run time, never baked into the image. Publish the port on loopback and put TLS in front, exactly
 as for a native install. `docker inspect --format '{{.State.Health.Status}}' mem2`
 reports the `/health` check, which runs `mem2 --healthcheck` inside the container.
 The distroless runtime has no shell, so `docker exec mem2 sh` does not work; use

@@ -15,7 +15,7 @@ client (browser extension / CLI / curl)
    │  GET  /search       text | semantic | hybrid
    │  POST /discover     proxy one web search, store nothing
    ▼
-axum router  ──►  bearer-token gate  ──►  handler
+axum router  ──►  auth gate  ──►  handler
    │                                       │
    │  embeds the query (semantic/hybrid)   │  validate + normalise
    │  before touching the database         ▼
@@ -316,20 +316,23 @@ a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SEC
 | --- | --- | --- |
 | `GET /health` | open | version, schema version, model/dim, counts |
 | `GET /`, `GET /app.js` | open | the bundled one-page UI |
-| `POST /capture` | token | store captured text |
-| `GET /search`, `POST /search` | token | text / semantic / hybrid, including `tag` |
-| `POST /discover` | token | proxy one web search, persist nothing |
-| `POST /decide` | token | classify one candidate from URL, title and readability numbers; closed label |
-| `GET /tags` | token | tag labels and document counts |
-| `GET /documents` | token | list, newest first, `limit` ≤ 200 |
-| `GET /documents/{id}`, `DELETE /documents/{id}` | token | read (with body and tags) / remove |
-| `POST /admin/requeue` | token | requeue failed chunks |
+| `POST /capture` | auth | store captured text |
+| `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
+| `POST /discover` | auth | proxy one web search, persist nothing |
+| `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
+| `GET /tags` | auth | tag labels and document counts |
+| `GET /documents` | auth | list, newest first, `limit` ≤ 200 |
+| `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
+| `POST /admin/requeue` | auth | requeue failed chunks |
 
-Auth is `Authorization: Bearer <token>` (a bare token is also accepted: clients
-disagree about this in practice) compared in constant time via
-`subtle::ConstantTimeEq`. `MEM2_TOKEN` is required — the service refuses to start
-without it. `/health` and the UI are open so a reverse proxy can probe and a person
-can reach the page before typing a token.
+Auth has three modes behind one `Authenticator` producing a `Principal`:
+`static` compares `MEM2_TOKEN` in constant time via `subtle::ConstantTimeEq`
+(a bare token is also accepted, because clients disagree about `Bearer`); `oidc`
+verifies a JWT against the issuer's discovered JWKS with `iss`, `aud` and `exp`
+checked; `forward-auth` accepts Authelia's `Remote-User` header only from the
+socket peers in `MEM2_TRUSTED_PROXIES`. `/health` and the UI are open so a reverse
+proxy can probe and a person can reach the page before logging in, and `/health`
+reports the active `auth_mode`.
 
 Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
 `TimeoutLayer::with_status_code(cfg.request_timeout)`, `TraceLayer`. No

@@ -5,11 +5,12 @@
 //! the only place the process takes the connection mutex. Nothing here talks to the
 //! embedding endpoint except query embedding for semantic and hybrid search.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
@@ -20,6 +21,7 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::Shared;
+use crate::auth::{AuthError, Authenticator};
 use crate::capture::{self, CaptureError};
 use crate::config::Config;
 use crate::decide;
@@ -41,6 +43,7 @@ pub const MAX_LIMIT: u32 = 200;
 pub struct AppState<E: EmbedSource> {
     pub db: Shared,
     pub cfg: Arc<Config>,
+    pub auth: Authenticator,
     pub embedder: E,
     /// Nudges the embedding worker after a capture, so a new memory is searchable
     /// semantically seconds later instead of after the worker's idle poll.
@@ -55,14 +58,23 @@ pub struct AppState<E: EmbedSource> {
 
 impl<E: EmbedSource> AppState<E> {
     pub fn new(db: Shared, cfg: Arc<Config>, embedder: E, wake: Arc<tokio::sync::Notify>) -> Self {
+        let auth = Authenticator::from_config(&cfg);
         Self {
             db,
             cfg,
+            auth,
             embedder,
             wake,
             discover: Arc::new(discover::Unavailable),
             decide: None,
         }
+    }
+
+    /// Installs a specific authenticator. Tests use this to exercise OIDC and
+    /// forward-auth through the real middleware without a network.
+    pub fn with_auth(mut self, auth: Authenticator) -> Self {
+        self.auth = auth;
+        self
     }
 
     /// Installs the real search client (or a test double). Kept separate from
@@ -106,7 +118,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .merge(open)
         .merge(api.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            require_token::<E>,
+            require_auth::<E>,
         )))
         .fallback(not_found)
         .with_state(state.clone())
@@ -120,39 +132,29 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-async fn require_token<E: EmbedSource>(
+async fn require_auth<E: EmbedSource>(
     State(state): State<AppState<E>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
-    match authorize(state.cfg.token(), req.headers()) {
-        Ok(()) => next.run(req).await,
-        Err(err) => err.into_response(),
-    }
-}
+    // `ConnectInfo` is populated by `serve`'s `into_make_service_with_connect_info`.
+    // Tests that call the router directly have no peer and therefore fail forward-auth
+    // closed, which is the behaviour a proxy-less request deserves.
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
 
-/// Bearer token check, split out so it can be tested without a server.
-///
-/// Accepts `Authorization: Bearer <token>` and a bare token: clients disagree about
-/// this in practice. Comparison is constant time (`crate::auth`).
-pub fn authorize(expected: Option<&str>, headers: &HeaderMap) -> Result<(), ApiError> {
-    let Some(expected) = expected else {
-        return Ok(());
-    };
-    let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
-        return Err(ApiError::unauthorized("missing Authorization header"));
-    };
-    let value = value
-        .to_str()
-        .map_err(|_| ApiError::unauthorized("unreadable Authorization header"))?;
-    let presented = value
-        .strip_prefix("Bearer ")
-        .or_else(|| value.strip_prefix("bearer "))
-        .unwrap_or(value);
-    if crate::auth::matches(expected, presented) {
-        Ok(())
-    } else {
-        Err(ApiError::unauthorized("invalid token"))
+    match state.auth.authenticate(req.headers(), peer).await {
+        Ok(principal) => {
+            // Handlers can use this once memories are scoped per user.
+            req.extensions_mut().insert(principal);
+            next.run(req).await
+        }
+        Err(AuthError::Unauthorized(message)) => ApiError::unauthorized(message).into_response(),
+        Err(AuthError::Unavailable(message)) => {
+            ApiError::service_unavailable(message).into_response()
+        }
     }
 }
 
@@ -167,15 +169,15 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
         "schema_version": crate::migrate::SCHEMA_VERSION,
         "embedding_model": cfg.model,
         "embedding_dim": cfg.dim,
-        "token_required": cfg.has_auth(),
+        "auth_mode": cfg.auth_mode.as_str(),
+        "token_required": cfg.token_required(),
         "counts": counts,
     }))
     .into_response()
 }
 
 async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
-    let token_required = state.cfg.has_auth();
-    let html = ui::render_index(token_required);
+    let html = ui::render_index(state.cfg.token_required());
     Html(html).into_response()
 }
 
@@ -557,11 +559,14 @@ pub async fn serve<E: EmbedSource>(
 ) -> anyhow::Result<()> {
     let app = router(state);
     let mut shutdown = shutdown;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = shutdown.wait_for(|value| *value).await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.wait_for(|value| *value).await;
+    })
+    .await?;
     Ok(())
 }
 
@@ -688,27 +693,6 @@ mod tests {
         .to_string()
     }
 
-    #[test]
-    fn bearer_and_bare_tokens_pass_and_others_do_not() {
-        let headers = |value: &str| {
-            let mut h = HeaderMap::new();
-            h.insert("authorization", HeaderValue::from_str(value).unwrap());
-            h
-        };
-        assert!(authorize(Some(TOKEN), &headers("Bearer test-token-0123456789")).is_ok());
-        assert!(authorize(Some(TOKEN), &headers("bearer test-token-0123456789")).is_ok());
-        assert!(authorize(Some(TOKEN), &headers("test-token-0123456789")).is_ok());
-        assert!(authorize(Some(TOKEN), &headers("Bearer wrong-token")).is_err());
-        // Same length, different content: a length shortcut would pass this.
-        assert!(authorize(Some(TOKEN), &headers("Bearer test-token-0123456780")).is_err());
-        // Comparison is exact, so padding is not a match either.
-        assert!(authorize(Some(TOKEN), &headers("Bearer  test-token-0123456789")).is_err());
-        assert!(authorize(Some(TOKEN), &headers("Basic dXNlcjpwYXNz")).is_err());
-        assert!(authorize(Some(TOKEN), &HeaderMap::new()).is_err());
-        // `None` is the deliberately open configuration: everything passes.
-        assert!(authorize(None, &HeaderMap::new()).is_ok());
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn protected_routes_reject_a_missing_token() {
         let app = router(state(config(&[]), Deterministic::ok()));
@@ -734,6 +718,32 @@ mod tests {
             let body = json_of(resp).await;
             assert_eq!(body["error"], "unauthorized");
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn forward_auth_reads_the_socket_peer_not_just_the_header() {
+        let cfg = config(&[
+            ("MEM2_AUTH_MODE", "forward-auth"),
+            ("MEM2_TRUSTED_PROXIES", "127.0.0.1"),
+        ]);
+        let app = router(state(cfg, Deterministic::ok()));
+
+        let request = |peer: SocketAddr| {
+            let mut req = Request::builder()
+                .uri("/tags")
+                .header("remote-user", "alice")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            req
+        };
+
+        let trusted = call(&app, request(SocketAddr::from(([127, 0, 0, 1], 4000)))).await;
+        assert_eq!(trusted.status(), StatusCode::OK);
+
+        // The same `Remote-User` header from an untrusted socket is rejected.
+        let spoofed = call(&app, request(SocketAddr::from(([10, 0, 0, 5], 4000)))).await;
+        assert_eq!(spoofed.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1061,6 +1071,7 @@ mod tests {
         assert_eq!(health.status(), StatusCode::OK);
         let body = json_of(health).await;
         assert_eq!(body["ok"], true);
+        assert_eq!(body["auth_mode"], "static");
         assert_eq!(body["token_required"], true);
         assert_eq!(body["embedding_model"], "test-model");
         assert_eq!(body["embedding_dim"], 4);

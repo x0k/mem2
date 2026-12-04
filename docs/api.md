@@ -1,8 +1,10 @@
 # API
 
-Every route except `/health`, `/` and `/app.js` requires
-`Authorization: Bearer <MEM2_TOKEN>`. A bare token is also accepted, because
-clients disagree about this in practice.
+Every route except `/health`, `/` and `/app.js` requires authentication. In the
+default `static` mode that is `Authorization: Bearer <MEM2_TOKEN>`; a bare token
+is also accepted, because clients disagree about `Bearer` in practice. `oidc`
+takes a JWT and `forward-auth` takes Authelia's `Remote-User` header from a
+trusted proxy. `/health` reports the active mode as `auth_mode`.
 
 | Route | Purpose |
 | --- | --- |

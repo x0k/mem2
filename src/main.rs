@@ -43,7 +43,7 @@ async fn main() -> Result<()> {
         model = %cfg.model,
         dim = cfg.dim,
         batch = cfg.batch,
-        auth = cfg.has_auth(),
+        auth_mode = cfg.auth_mode.as_str(),
         embeddings = cfg.embeddings_available(),
         "starting mem2"
     );

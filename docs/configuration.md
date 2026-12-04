@@ -1,17 +1,35 @@
 # Configuration
 
 mem2 reads `.env` from the working directory (keep it mode `600`) and
-the process environment. `MEM2_TOKEN` is required; every other variable has a
-default. The commented template is [`.env.example`](../.env.example).
+the process environment. `MEM2_AUTH_MODE` selects which authentication settings
+are required; every other variable has a default. The commented template is
+[`.env.example`](../.env.example).
 
 Under NixOS the same variables come from `Environment=` plus an
 `EnvironmentFile=`; there is no need for a `.env` file.
+
+## Authentication
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `MEM2_AUTH_MODE` | `static` | `static`, `oidc` or `forward-auth`. |
+| `MEM2_TOKEN` | — | Static mode only. Required there; generate one with `openssl rand -hex 16`. |
+| `MEM2_OIDC_ISSUER` | — | OIDC only. Absolute issuer URL, compared exactly with the token's `iss`. |
+| `MEM2_OIDC_AUDIENCE` | — | OIDC only. Expected `aud` claim. |
+| `MEM2_OIDC_CLIENT_ID` | — | OIDC only. Browser client id used by the SPA login. |
+| `MEM2_TRUSTED_PROXIES` | — | Forward-auth only. Comma-separated exact proxy IPs, e.g. `127.0.0.1,::1`. |
+
+`static` keeps the original bearer-token behaviour. `oidc` fetches the issuer's
+`/.well-known/openid-configuration` and JWKS, then verifies `iss`, `aud` and
+`exp`; keys are cached for an hour and refreshed once when an unknown `kid`
+appears. `forward-auth` reads Authelia's `Remote-User` header, but only from the
+socket peer addresses in `MEM2_TRUSTED_PROXIES` — `X-Forwarded-For` is not
+trusted. `/health` reports the active mode in `auth_mode`.
 
 ## Core
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `MEM2_TOKEN` | — | Required bearer token. Generate one with `openssl rand -hex 16`. |
 | `MEM2_ADDR` | `127.0.0.1:8799` | `HOST:PORT`. Keep it on loopback and reverse-proxy with TLS for remote access. |
 | `MEM2_DB` | `data/mem2.db` | One SQLite file; its parent directory must exist. |
 | `OPENAI_API_KEY` | — | Enables embeddings, discovery, tagging and capture decisions. |
