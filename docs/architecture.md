@@ -69,7 +69,7 @@ server and without a network.
 | `decide` | URL-only `/decide` request/response, confidence short-circuit, fail-open |
 | `tag` | decisions client, closed-label questions, the background tag worker |
 | `http` | routes, auth, JSON shapes, limits — a translation layer and nothing else |
-| `ui` | `web/index.html` + `web/app.js`, `include_str!`'d into the binary |
+| `ui` | the built SvelteKit SPA in `web/dist`, embedded by `build.rs` |
 | `time` | one fixed-width UTC timestamp format, used as a sortable key |
 
 ## The database
@@ -288,8 +288,9 @@ answer is validated against the closed set before it is stored; an unknown topic
 a failed attempt, not a new label. Failures back off `30 s / 2 min / 10 min /
 30 min` and the document is `dead` after 5 attempts. On success the write carries
 the `body_hash` that was claimed: a capture that refreshed the body in the meantime
-has already reset the document and cleared its tags, and the stale result must not
-resurrect them. At startup `store::reset_running_tags` requeues claims interrupted
+has already reset the document and cleared its generated tags, and the stale result
+must not resurrect them. Tags with `kind = 'user'` are the user's own and survive
+both a recapture and a new tagging pass. At startup `store::reset_running_tags` requeues claims interrupted
 by a crash, just as `reset_running` does for chunks.
 
 Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
@@ -328,25 +329,34 @@ a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SEC
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
-| `GET /health` | open | version, schema version, model/dim, counts |
-| `GET /`, `GET /app.js` | open | the bundled one-page UI |
+| `GET /health` | open | version, schema version, model/dim, counts, public OIDC settings |
+| `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
+| `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
 | `POST /capture` | auth | store captured text |
 | `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
 | `GET /tags` | auth | tag labels and document counts |
+| `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200 |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
+| `POST /documents/{id}/tags`, `DELETE /documents/{id}/tags` | auth | add or remove a manual (`kind=user`) tag |
+| `GET /api/keys`, `POST /api/keys`, `DELETE /api/keys/{id}` | auth | list, mint and revoke API keys |
+| `GET /api/me` | auth | current principal and auth mode |
 | `POST /admin/requeue` | auth | requeue failed chunks |
 
 Auth has three modes behind one `Authenticator` producing a `Principal`:
 `static` compares `MEM2_TOKEN` in constant time via `subtle::ConstantTimeEq`
-(a bare token is also accepted, because clients disagree about `Bearer`); `oidc`
-verifies a JWT against the issuer's discovered JWKS with `iss`, `aud` and `exp`
-checked; `forward-auth` accepts Authelia's `Remote-User` header only from the
-socket peers in `MEM2_TRUSTED_PROXIES`. `/health` and the UI are open so a reverse
-proxy can probe and a person can reach the page before logging in, and `/health`
-reports the active `auth_mode`.
+(the `Bearer` scheme is required); `oidc` verifies a JWT against the issuer's
+discovered JWKS with `iss`, `aud` and `exp` checked; `forward-auth` accepts
+Authelia's `Remote-User` header only from the
+socket peers in `MEM2_TRUSTED_PROXIES`. When the configured mode rejects a
+bearer token that starts with `mem2_`, the middleware falls back to the API-key
+lookup (which filters revoked keys), so one mechanism serves scripts and the
+browser extension in every mode. `/health` and the UI are open so a reverse
+proxy can probe and a person can reach the page before logging in, and
+`/health` reports the active `auth_mode` plus the public OIDC issuer and client
+id the SPA needs for PKCE.
 
 Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
 `TimeoutLayer::with_status_code(cfg.request_timeout)`, `TraceLayer`. No

@@ -228,6 +228,48 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
     assert_eq!(store.list_tags(alice.id).await?.len(), 1);
 
+    // Manual tags belong to the user, not the body, so both a new tagging pass
+    // and a recapture replace only the generated labels.
+    assert!(
+        store
+            .add_document_tag(
+                alice.id,
+                first.result.id.clone(),
+                "user".into(),
+                "manual".into()
+            )
+            .await?
+    );
+    assert!(
+        !store
+            .add_document_tag(
+                bob.id,
+                first.result.id.clone(),
+                "user".into(),
+                "stolen".into()
+            )
+            .await?,
+        "another user cannot tag someone else's document"
+    );
+    assert_eq!(
+        store
+            .tags_for(alice.id, vec![first.result.id.clone()])
+            .await?
+            .get(&first.result.id)
+            .map(Vec::len),
+        Some(2)
+    );
+    let tags = store
+        .tags_for(alice.id, vec![first.result.id.clone()])
+        .await?
+        .remove(&first.result.id)
+        .expect("the document still has tags");
+    assert_eq!(tags.len(), 2, "{tags:?}");
+    assert!(
+        tags.iter()
+            .any(|tag| tag.kind == "user" && tag.label == "manual")
+    );
+
     // A canonical-URL refresh replaces the body and allocates a new `seq`.
     let refreshed = store
         .capture(
@@ -244,6 +286,86 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(refreshed.result.status, "updated");
     assert_eq!(refreshed.result.matched_by, MatchedBy::CanonicalUrl);
     assert!(refreshed.result.seq > first.result.seq);
+    let tags = store
+        .tags_for(alice.id, vec![first.result.id.clone()])
+        .await?
+        .remove(&first.result.id)
+        .expect("the manual tag survived the refresh");
+    assert_eq!(
+        tags,
+        vec![Tag {
+            kind: "user".into(),
+            label: "manual".into()
+        }],
+        "a recapture must keep user tags and drop generated ones"
+    );
+
+    // The next tagging pass replaces generated labels but not the manual one.
+    let tag_claim = store.claim_tags(1).await?;
+    let pending = tag_claim
+        .first()
+        .expect("the refreshed document needs tags");
+    assert!(
+        store
+            .finish_tags(
+                pending.document_id.clone(),
+                pending.body_hash.clone(),
+                vec![Tag {
+                    kind: "topic".into(),
+                    label: "engineering".into(),
+                }],
+            )
+            .await?
+    );
+    let tags = store
+        .tags_for(alice.id, vec![first.result.id.clone()])
+        .await?
+        .remove(&first.result.id)
+        .expect("the document still has tags");
+    assert_eq!(tags.len(), 2, "{tags:?}");
+    assert!(
+        tags.iter()
+            .any(|tag| tag.kind == "user" && tag.label == "manual")
+    );
+    assert!(
+        tags.iter()
+            .any(|tag| tag.kind == "topic" && tag.label == "engineering")
+    );
+
+    let renamed = store
+        .rename_tag(alice.id, "user".into(), "manual".into(), "notes".into())
+        .await?;
+    assert_eq!(renamed, 1);
+    let tags = store
+        .tags_for(alice.id, vec![first.result.id.clone()])
+        .await?
+        .remove(&first.result.id)
+        .expect("the renamed tag is still there");
+    assert!(
+        tags.iter()
+            .any(|tag| tag.kind == "user" && tag.label == "notes"),
+        "{tags:?}"
+    );
+    assert_eq!(
+        store
+            .delete_tag(alice.id, "user".into(), "notes".into())
+            .await?,
+        1
+    );
+    let tags = store
+        .tags_for(alice.id, vec![first.result.id.clone()])
+        .await?
+        .remove(&first.result.id)
+        .expect("the generated tag is untouched");
+    assert!(
+        !tags.iter().any(|tag| tag.kind == "user"),
+        "the user tag was deleted: {tags:?}"
+    );
+    assert!(
+        tags.iter()
+            .any(|tag| tag.kind == "topic" && tag.label == "engineering")
+    );
+
     let old = store.text_search(alice.id, request("brushless")).await?;
     assert!(old.unwrap_or_default().is_empty(), "old text is gone");
     let new = store

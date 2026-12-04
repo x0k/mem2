@@ -98,6 +98,23 @@ pub trait Store: TextIndex + VectorIndex {
 
     async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>>;
     async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>>;
+    async fn rename_tag(&self, user_id: i64, kind: String, from: String, to: String)
+    -> Result<u64>;
+    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64>;
+    async fn add_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool>;
+    async fn remove_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool>;
 
     async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>>;
     async fn finish_tags(
@@ -310,6 +327,56 @@ impl Store for SqliteStore {
     async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::tags_for(conn, user_id, &ids)).await
+    }
+
+    async fn rename_tag(
+        &self,
+        user_id: i64,
+        kind: String,
+        from: String,
+        to: String,
+    ) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::rename_tag(conn, user_id, &kind, &from, &to)
+        })
+        .await
+    }
+
+    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::delete_tag(conn, user_id, &kind, &label)
+        })
+        .await
+    }
+
+    async fn add_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::add_document_tag(conn, user_id, &document_id, &kind, &label)
+        })
+        .await
+    }
+
+    async fn remove_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::remove_document_tag(conn, user_id, &document_id, &kind, &label)
+        })
+        .await
     }
 
     async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {

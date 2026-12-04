@@ -1,10 +1,15 @@
 # API
 
-Every route except `/health`, `/` and `/app.js` requires authentication. In the
-default `static` mode that is `Authorization: Bearer <MEM2_TOKEN>`; a bare token
-is also accepted, because clients disagree about `Bearer` in practice. `oidc`
-takes a JWT and `forward-auth` takes Authelia's `Remote-User` header from a
-trusted proxy. `/health` reports the active mode as `auth_mode`.
+Every route except `/health`, the SPA shell and its bundled assets requires
+authentication. In the default `static` mode that is
+`Authorization: Bearer <MEM2_TOKEN>`. Within any mode, an API key minted at
+`/api/keys` also works as a bearer token. `oidc` takes a JWT and `forward-auth`
+takes Authelia's `Remote-User` header from a trusted proxy. `/health` reports
+the active mode as `auth_mode`.
+
+The SPA is served at `/`; client-side routes (`/document/{id}`, `/labels`,
+`/keys`, `/account`, `/auth/callback`) fall back to the same shell, so a deep
+link or a reload works. Unknown API and asset paths still answer `404`.
 
 | Route | Purpose |
 | --- | --- |
@@ -13,9 +18,17 @@ trusted proxy. `/health` reports the active mode as `auth_mode`.
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
 | `GET /tags` | Tag labels and document counts. |
+| `POST /tags/rename` | `{"kind", "from", "to"}`: rename a label on every document. |
+| `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
 | `GET /documents` | List newest first. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
+| `POST /documents/{id}/tags` | `{"label"}`: add a manual tag (`kind=user`). |
+| `DELETE /documents/{id}/tags?kind=user&label=…` | Remove one tag from a document. |
+| `GET /api/keys` | List the caller's keys (never the secret). |
+| `POST /api/keys` | `{"name"}`: mint a key; the response carries `secret` once. |
+| `DELETE /api/keys/{id}` | Revoke a key; the next request using it is rejected. |
+| `GET /api/me` | The identity behind the current credentials and the auth mode. |
 | `POST /admin/requeue` | Requeue chunks that are not pending. |
 
 ## Capture
@@ -59,6 +72,19 @@ the collector, before the request.
 
 If the embedding endpoint is unavailable, semantic search answers `503`, while
 hybrid falls back to full text with `degraded: true` and an explanatory note.
+
+## Keys and manual tags
+
+`POST /api/keys` returns `{"secret": "mem2_…", "key": {…}}`. The secret is the
+only copy: the database stores a SHA-256 hash and a short prefix for display.
+A key authenticates in every auth mode and is checked on each request, so
+`DELETE /api/keys/{id}` takes effect immediately rather than at the next login.
+
+Tags written by the tagging worker are derived from the document body and are
+replaced whenever it is captured again. A tag added through
+`POST /documents/{id}/tags` has `kind: "user"` and is kept across recaptures;
+rename and delete apply to it like any other label, and the tag list shows the
+count per kind.
 
 ## Discover and decisions
 

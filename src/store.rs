@@ -118,7 +118,7 @@ pub const API_KEY_PREFIX_CHARS: usize = 12;
 
 /// A stored API key. Only the hash and the prefix exist in the database; the
 /// secret itself is returned once by [`create_api_key`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiKey {
     pub id: String,
     pub user_id: i64,
@@ -130,7 +130,7 @@ pub struct ApiKey {
 }
 
 /// A freshly minted key: the only time the secret is available.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NewApiKey {
     pub secret: String,
     pub key: ApiKey,
@@ -249,6 +249,105 @@ pub fn revoke_api_key(conn: &Connection, user_id: i64, id: &str) -> Result<bool>
             params![time::now_iso(), id, user_id],
         )
         .context("revoke api key")?;
+    Ok(changed > 0)
+}
+
+/// Renames one label on every document the user owns.
+///
+/// The target label is removed first so that a rename merges into an existing
+/// label instead of being silently ignored by the primary key. Returns the number
+/// of documents whose label changed.
+pub fn rename_tag(
+    conn: &Connection,
+    user_id: i64,
+    kind: &str,
+    from: &str,
+    to: &str,
+) -> Result<u64> {
+    if from == to {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction().context("begin tag rename")?;
+    tx.execute(
+        "DELETE FROM document_tag
+         WHERE kind = ?1 AND label = ?2
+           AND document_id IN (SELECT id FROM document WHERE user_id = ?3)",
+        params![kind, to, user_id],
+    )
+    .context("clear renamed tag target")?;
+    let changed = tx
+        .execute(
+            "UPDATE document_tag SET label = ?1
+             WHERE kind = ?2 AND label = ?3
+               AND document_id IN (SELECT id FROM document WHERE user_id = ?4)",
+            params![to, kind, from, user_id],
+        )
+        .context("rename tag")?;
+    tx.commit().context("commit tag rename")?;
+    Ok(changed as u64)
+}
+
+/// Removes one label from every document the user owns.
+pub fn delete_tag(conn: &Connection, user_id: i64, kind: &str, label: &str) -> Result<u64> {
+    let changed = conn
+        .execute(
+            "DELETE FROM document_tag
+             WHERE kind = ?1 AND label = ?2
+               AND document_id IN (SELECT id FROM document WHERE user_id = ?3)",
+            params![kind, label, user_id],
+        )
+        .context("delete tag")?;
+    Ok(changed as u64)
+}
+
+/// Adds one manual tag to a document the user owns.
+///
+/// Returns false when the document is missing or belongs to someone else, so the
+/// route can answer 404 without revealing that the id exists. A duplicate tag is
+/// not an error: the document keeps the one it already has.
+pub fn add_document_tag(
+    conn: &Connection,
+    user_id: i64,
+    document_id: &str,
+    kind: &str,
+    label: &str,
+) -> Result<bool> {
+    let owned: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM document WHERE id = ?1 AND user_id = ?2)",
+            params![document_id, user_id],
+            |r| r.get(0),
+        )
+        .context("check document owner")?;
+    if !owned {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO document_tag (document_id, kind, label, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![document_id, kind, label, time::now_iso()],
+    )
+    .context("insert manual tag")?;
+    Ok(true)
+}
+
+/// Removes one tag from a document the user owns. Returns whether a row was
+/// removed; the route treats a missing tag as already done.
+pub fn remove_document_tag(
+    conn: &Connection,
+    user_id: i64,
+    document_id: &str,
+    kind: &str,
+    label: &str,
+) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "DELETE FROM document_tag
+             WHERE document_id = ?1 AND kind = ?2 AND label = ?3
+               AND document_id IN (SELECT id FROM document WHERE user_id = ?4)",
+            params![document_id, kind, label, user_id],
+        )
+        .context("delete manual tag")?;
     Ok(changed > 0)
 }
 
@@ -404,11 +503,16 @@ pub fn insert_rows(
     let now = time::now_iso();
     let words = crate::chunk::word_count(doc.body) as i64;
 
-    // A refresh replaces the body, so the labels derived from the old text are no
-    // longer true. Clearing them here (in the capture transaction) means the
-    // worker's body-hash guard is a second line of defence, not the only one.
-    tx.execute("DELETE FROM document_tag WHERE document_id = ?1", [id])
-        .context("clear stale tags")?;
+    // A refresh replaces the body, so labels derived from the old text are no
+    // longer true. Manual tags are the user's own and survive a recapture, so only
+    // the worker's kinds are cleared. Clearing them here (in the capture
+    // transaction) means the worker's body-hash guard is a second line of defence,
+    // not the only one.
+    tx.execute(
+        "DELETE FROM document_tag WHERE document_id = ?1 AND kind <> 'user'",
+        [id],
+    )
+    .context("clear stale tags")?;
 
     tx.execute(
         "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain, source_type,
@@ -1141,8 +1245,10 @@ pub fn finish_tags(
         return Ok(false);
     }
 
+    // Manual tags belong to the user and are not derived from the body, so a new
+    // tagging pass replaces only the worker's own kinds.
     tx.execute(
-        "DELETE FROM document_tag WHERE document_id = ?1",
+        "DELETE FROM document_tag WHERE document_id = ?1 AND kind <> 'user'",
         [document_id],
     )
     .context("clear old tags")?;
@@ -1153,7 +1259,7 @@ pub fn finish_tags(
              VALUES (?1, ?2, ?3, ?4)",
         )
         .context("prepare tag insert")?;
-    for tag in tags {
+    for tag in tags.iter().filter(|tag| tag.kind != "user") {
         insert
             .execute(params![document_id, tag.kind, tag.label, now])
             .with_context(|| format!("insert tag {}:{}", tag.kind, tag.label))?;

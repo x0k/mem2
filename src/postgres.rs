@@ -894,6 +894,116 @@ impl Store for PostgresStore {
         tags_for(&self.pool, user_id, &ids).await
     }
 
+    async fn rename_tag(
+        &self,
+        user_id: i64,
+        kind: String,
+        from: String,
+        to: String,
+    ) -> Result<u64> {
+        if from == to {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.context("begin tag rename")?;
+        sqlx::query(
+            "DELETE FROM document_tag t USING document d
+             WHERE t.document_id = d.id AND d.user_id = $1
+               AND t.kind = $2 AND t.label = $3",
+        )
+        .bind(user_id)
+        .bind(&kind)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await
+        .context("clear renamed tag target")?;
+        let changed = sqlx::query(
+            "UPDATE document_tag t SET label = $3 FROM document d
+             WHERE t.document_id = d.id AND d.user_id = $1
+               AND t.kind = $2 AND t.label = $4",
+        )
+        .bind(user_id)
+        .bind(&kind)
+        .bind(&to)
+        .bind(&from)
+        .execute(&mut *tx)
+        .await
+        .context("rename tag")?
+        .rows_affected();
+        tx.commit().await.context("commit tag rename")?;
+        Ok(changed)
+    }
+
+    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64> {
+        let changed = sqlx::query(
+            "DELETE FROM document_tag t USING document d
+             WHERE t.document_id = d.id AND d.user_id = $1
+               AND t.kind = $2 AND t.label = $3",
+        )
+        .bind(user_id)
+        .bind(&kind)
+        .bind(&label)
+        .execute(&self.pool)
+        .await
+        .context("delete tag")?
+        .rows_affected();
+        Ok(changed)
+    }
+
+    async fn add_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM document WHERE id = $1 AND user_id = $2)",
+        )
+        .bind(&document_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .context("check document owner")?;
+        if !owned {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO document_tag (document_id, kind, label, created_at)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(&document_id)
+        .bind(&kind)
+        .bind(&label)
+        .bind(crate::time::now_iso())
+        .execute(&self.pool)
+        .await
+        .context("insert manual tag")?;
+        Ok(true)
+    }
+
+    async fn remove_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let changed = sqlx::query(
+            "DELETE FROM document_tag t USING document d
+             WHERE t.document_id = d.id AND d.user_id = $1
+               AND t.document_id = $2 AND t.kind = $3 AND t.label = $4",
+        )
+        .bind(user_id)
+        .bind(&document_id)
+        .bind(&kind)
+        .bind(&label)
+        .execute(&self.pool)
+        .await
+        .context("delete manual tag")?
+        .rows_affected();
+        Ok(changed > 0)
+    }
+
     async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
         let mut tx = self.pool.begin().await.context("begin tag claim")?;
         let rows = sqlx::query(
@@ -955,12 +1065,14 @@ impl Store for PostgresStore {
             tx.commit().await.context("commit skipped tag finish")?;
             return Ok(false);
         }
-        sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
+        // Manual tags are the user's own; a new tagging pass only replaces the
+        // labels the worker derives from the body.
+        sqlx::query("DELETE FROM document_tag WHERE document_id = $1 AND kind <> 'user'")
             .bind(&document_id)
             .execute(&mut *tx)
             .await?;
         let now = crate::time::now_iso();
-        for tag in &tags {
+        for tag in tags.iter().filter(|tag| tag.kind != "user") {
             sqlx::query(
                 "INSERT INTO document_tag (document_id, kind, label, created_at)
                  VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -1290,7 +1402,7 @@ async fn insert_rows(
 ) -> Result<()> {
     let now = crate::time::now_iso();
     let words = crate::chunk::word_count(&prepared.body) as i64;
-    sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
+    sqlx::query("DELETE FROM document_tag WHERE document_id = $1 AND kind <> 'user'")
         .bind(id)
         .execute(&mut **tx)
         .await?;

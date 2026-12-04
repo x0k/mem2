@@ -21,7 +21,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use reqwest::header::HeaderMap;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -66,7 +65,6 @@ struct Reply {
 
 struct TextReply {
     status: StatusCode,
-    headers: HeaderMap,
     body: String,
 }
 
@@ -284,13 +282,8 @@ impl Service {
             .await
             .with_context(|| format!("request {path}"))?;
         let status = response.status();
-        let headers = response.headers().clone();
         let body = response.text().await.context("read the response body")?;
-        Ok(TextReply {
-            status,
-            headers,
-            body,
-        })
+        Ok(TextReply { status, body })
     }
 
     async fn health(&self) -> Result<Value> {
@@ -994,45 +987,37 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         index.status
     );
     ensure!(
-        index.body.contains("window.MEM2_TOKEN_REQUIRED = true;"),
+        index.body.contains("content=\"true\""),
         "index.html did not get the token-required flag injected"
     );
     ensure!(
         !index.body.contains("__TOKEN_REQUIRED__"),
         "the placeholder survived into the response"
     );
-    let app = service.get_text("/app.js").await?;
+    // A client-side route is served the SPA shell, so a reload or deep link works.
+    let deep = service.get_text("/document/some-id").await?;
     ensure!(
-        app.status == StatusCode::OK,
-        "/app.js returned {}",
-        app.status
-    );
-    let content_type = app
-        .headers
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    ensure!(
-        content_type
-            .to_ascii_lowercase()
-            .contains("text/javascript"),
-        "/app.js is not served as JavaScript ({content_type})"
+        deep.status == StatusCode::OK,
+        "/document/some-id returned {}",
+        deep.status
     );
     ensure!(
-        app.body.contains("MEM2_TOKEN_REQUIRED"),
-        "/app.js does not read the token flag"
+        deep.body.contains("MEM2_TOKEN_REQUIRED"),
+        "the SPA shell on a deep link did not get the token flag"
     );
-    ensure!(
-        app.body.contains("\"/search"),
-        "/app.js does not call the search route"
-    );
-    eprintln!("ui: index.html and /app.js served by the same binary");
+    eprintln!("ui: SPA shell served for the index and client-side routes");
 
     // ---- unknown route ----------------------------------------------------
-    let reply = service.get("/nope").await?;
+    let reply = service.get("/api/nope").await?;
     ensure!(
         reply.status == StatusCode::NOT_FOUND,
-        "unknown route returned {}, expected 404",
+        "unknown API route returned {}, expected 404",
+        reply.status
+    );
+    let reply = service.get("/_app/nope.js").await?;
+    ensure!(
+        reply.status == StatusCode::NOT_FOUND,
+        "missing asset returned {}, expected 404",
         reply.status
     );
 

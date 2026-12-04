@@ -1,7 +1,7 @@
 # Plan
 
 Goal: multi-user mem2 with Authelia/OIDC login, per-user memory and API keys,
-a Svelte SPA, a typed browser extension, and optional Postgres storage.
+a SvelteKit SPA, a typed browser extension, and optional Postgres storage.
 
 Work items are independent unless noted. Tick a box when done; no other edits needed.
 
@@ -29,14 +29,14 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [x] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both; `mem2 migrate-db` one-time copy with count/hash verification.
 - [x] Run the same conformance tests and `tests/e2e.rs` against both backends.
 
-## 4. Svelte SPA: keys and tags
+## 4. SvelteKit SPA: keys and tags
 
-- [ ] Replace `web/index.html` + `web/app.js` with a Svelte + Vite + TS app in `web/dist/`, served by axum with an SPA fallback.
-- [ ] Routes: search, document detail, tags, keys, account; OIDC PKCE login callback.
-- [ ] Key endpoints: `GET/POST/DELETE /api/keys`; create returns the secret once; revoke takes effect immediately.
-- [ ] Tag endpoints: `GET /tags` with counts, rename, delete-label-from-all, optional per-document manual tags.
-- [ ] Change `finish_tags` to preserve `kind = 'user'` rows so manual tags survive a recapture.
-- [ ] `npm run check` and `npm run build` in CI; Docker build stage emits `dist/`.
+- [x] Replace `web/index.html` + `web/app.js` with a SvelteKit (static adapter) + TypeScript app in `web/dist/`, served by axum with an SPA fallback.
+- [x] Routes: search, document detail, tags, keys, account; OIDC PKCE login callback.
+- [x] Key endpoints: `GET/POST/DELETE /api/keys`; create returns the secret once; revoke takes effect immediately.
+- [x] Tag endpoints: `GET /tags` with counts, rename, delete-label-from-all, optional per-document manual tags.
+- [x] Change `finish_tags` to preserve `kind = 'user'` rows so manual tags survive a recapture.
+- [x] `npm run format:check`, `npm run check`, `npm run lint`, and `npm run build` in CI; Docker build stage emits `dist/`.
 
 ## 5. API key in the browser extension
 

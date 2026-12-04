@@ -18,6 +18,12 @@ l:
 c: fmt lint test
     echo "check: fmt, clippy and tests passed"
 
+w:
+    cd web && npm run verify
+
+wd:
+    cd web && npm run dev
+
 e:
     cargo test --release --test e2e -- --nocapture
 

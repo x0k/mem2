@@ -179,19 +179,24 @@ pub fn matches(expected: &str, presented: &str) -> bool {
     expected.as_bytes().ct_eq(presented.as_bytes()).into()
 }
 
-/// Accepts `Authorization: Bearer <token>` and a bare token: clients disagree
-/// about `Bearer` in practice. The value is not trimmed, so a padded token is a
+/// Requires `Authorization: Bearer <token>`, with the scheme matched
+/// case-insensitively as HTTP defines it. A bare token is rejected: it is not a
+/// valid credentials form, and accepting it made every proxy and client agree on
+/// an accidental format. The value is not trimmed, so a padded token is a
 /// different token rather than an accidental match.
-fn bearer_token(headers: &HeaderMap) -> Result<&str, AuthError> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Result<&str, AuthError> {
     let value = headers
         .get(header::AUTHORIZATION)
         .ok_or(AuthError::Unauthorized("missing Authorization header"))?
         .to_str()
         .map_err(|_| AuthError::Unauthorized("unreadable Authorization header"))?;
-    Ok(value
-        .strip_prefix("Bearer ")
-        .or_else(|| value.strip_prefix("bearer "))
-        .unwrap_or(value))
+    let (scheme, token) = value
+        .split_once(' ')
+        .ok_or(AuthError::Unauthorized("invalid Authorization header"))?;
+    if !scheme.eq_ignore_ascii_case("Bearer") || token.is_empty() {
+        return Err(AuthError::Unauthorized("invalid Authorization header"));
+    }
+    Ok(token)
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -554,11 +559,20 @@ mod tests {
         assert_eq!(principal.id, DEFAULT_USER_ID);
         assert_eq!(principal.issuer, "static");
 
-        // A bare token stays accepted, because clients disagree about `Bearer`.
+        // A bare token is not a credentials form, so it is rejected.
         assert!(
             auth.authenticate(&headers(&[("authorization", "a-test-token-value")]), None)
                 .await
-                .is_ok()
+                .is_err()
+        );
+        // The scheme itself is case-insensitive.
+        assert!(
+            auth.authenticate(
+                &headers(&[("authorization", "bearer a-test-token-value")]),
+                None
+            )
+            .await
+            .is_ok()
         );
         assert!(
             auth.authenticate(

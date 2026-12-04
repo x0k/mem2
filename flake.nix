@@ -20,15 +20,40 @@
       pkgs = import nixpkgs { inherit system; };
       lib = pkgs.lib;
 
+      # The SPA is a separate npm project. Build it in the sandbox, then copy the
+      # result into the Rust tree where `build.rs` embeds it.
+      webSrc = lib.fileset.toSource {
+        root = ./web;
+        fileset = lib.fileset.unions [
+          ./web/package.json
+          ./web/package-lock.json
+          ./web/tsconfig.json
+          ./web/vite.config.ts
+          ./web/src
+        ];
+      };
+
+      web = pkgs.buildNpmPackage {
+        pname = "mem2-web";
+        version = "0.1.0";
+        src = webSrc;
+        npmDepsHash = "sha256-trqETnF0j8PcP7dY45sYikY80H3JWtLbKjuc8CKZAx4=";
+        installPhase = ''
+          runHook preInstall
+          cp -r dist $out
+          runHook postInstall
+        '';
+      };
+
       # Only the Rust crate belongs in the build source: data/ holds local
-      # databases and target/ is build output.
+      # databases and target/ is build output. The SPA arrives through `web`.
       source = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
           ./Cargo.toml
           ./Cargo.lock
+          ./build.rs
           ./src
-          ./web
         ];
       };
 
@@ -38,6 +63,10 @@
         # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.95), the same one
         # the dev shell uses: no fenix, no rust-overlay, so the two cannot drift.
         src = source;
+        postPatch = ''
+          mkdir -p web
+          cp -r ${web} web/dist
+        '';
         cargoLock.lockFile = ./Cargo.lock;
         # Tests are offline by construction (temporary SQLite files, a fake
         # embedder); tests/e2e.rs only reaches a real endpoint when
@@ -87,6 +116,7 @@
           pkgs.curl # the capture/search smoke test
           pkgs.jq
           pkgs.git
+          pkgs.nodejs # `npm run dev/check/build` in web/
           mk.packages.${system}.default
         ];
 

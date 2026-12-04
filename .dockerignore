@@ -4,6 +4,10 @@ data/
 *.db
 *.db-wal
 *.db-shm
+web/node_modules/
+web/dist/
+web/.svelte-kit/
+web/.vite/
 
 # Secrets and local configuration.
 .env
@@ -17,7 +21,8 @@ result
 *.swp
 
 # Not part of the server image: browser collector, starter registries, docs,
-# tests and benchmarks. The server embeds web/ and needs src/ + Cargo files only.
+# tests and benchmarks. The server needs src/, build.rs, Cargo files and the
+# `web` stage's built dist.
 extension/
 registries/
 docs/

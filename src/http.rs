@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, routing::get};
@@ -20,7 +20,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::auth::{AuthError, Authenticator};
+use crate::auth::{AuthError, Authenticator, Principal};
 use crate::capture::{self, CaptureError};
 use crate::config::Config;
 use crate::decide;
@@ -29,7 +29,7 @@ use crate::embed::EmbedSource;
 use crate::error::ApiError;
 use crate::persistence::Store;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
-use crate::store::{CaptureInput, DocBody, TagCount};
+use crate::store::{CaptureInput, DocBody, Tag, TagCount};
 use crate::tag::DecisionSource;
 use crate::ui;
 use crate::vec;
@@ -112,18 +112,25 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
-        .route("/tags", get(list_tags::<E>))
+        .route("/tags", get(list_tags::<E>).delete(delete_tag_route::<E>))
+        .route("/tags/rename", axum::routing::post(rename_tag_route::<E>))
         .route("/documents", get(list_documents::<E>))
         .route(
             "/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
         )
+        .route(
+            "/documents/{id}/tags",
+            axum::routing::post(add_document_tag_route::<E>).delete(remove_document_tag_route::<E>),
+        )
+        .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
+        .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
+        .route("/api/me", get(me::<E>))
         .route("/admin/requeue", axum::routing::post(requeue::<E>));
 
     let open = Router::new()
         .route("/health", get(health::<E>))
-        .route("/", get(index::<E>))
-        .route("/app.js", get(app_js));
+        .route("/", get(index::<E>));
 
     Router::new()
         .merge(open)
@@ -131,7 +138,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             state.clone(),
             require_auth::<E>,
         )))
-        .fallback(not_found)
+        .fallback(spa_or_not_found::<E>)
         .with_state(state.clone())
         // Body size and wall clock limits come from the configuration, so the same
         // variables govern this layer and `capture`'s own check.
@@ -156,7 +163,22 @@ async fn require_auth<E: EmbedSource>(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
 
-    match state.auth.authenticate(req.headers(), peer).await {
+    let authenticated = match state.auth.authenticate(req.headers(), peer).await {
+        Ok(principal) => Ok(principal),
+        // A bearer token can also be one of the user's API keys. It is checked
+        // only after the configured mode rejected it, so `MEM2_TOKEN`, an OIDC
+        // JWT and forward-auth keep their exact meaning; the store lookup also
+        // filters `revoked_at`, which is what makes revocation immediate.
+        Err(AuthError::Unauthorized(message)) => {
+            match api_key_principal(&state, req.headers()).await {
+                Some(principal) => Ok(principal),
+                None => Err(AuthError::Unauthorized(message)),
+            }
+        }
+        Err(error) => Err(error),
+    };
+
+    match authenticated {
         Ok(principal) => {
             // Materialise the user before any handler writes a document: the
             // foreign key needs a row, and the first request from a new identity
@@ -188,6 +210,32 @@ async fn require_auth<E: EmbedSource>(
     }
 }
 
+/// Resolves `Authorization: Bearer mem2_…` as an API key.
+///
+/// The prefix check avoids a database write on every failed static/OIDC request:
+/// only keys minted by this service can reach the lookup.
+async fn api_key_principal<E: EmbedSource>(
+    state: &AppState<E>,
+    headers: &HeaderMap,
+) -> Option<Principal> {
+    let secret = crate::auth::bearer_token(headers).ok()?;
+    if !secret.starts_with("mem2_") {
+        return None;
+    }
+    match state.store.api_key_user(secret.to_string()).await {
+        Ok(Some(user)) => Some(Principal {
+            id: user.subject,
+            issuer: user.issuer,
+            display_name: user.display_name,
+        }),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!("could not look up an API key: {error:#}");
+            None
+        }
+    }
+}
+
 async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
     let counts = state.store.counts().await.ok();
     let cfg = &state.cfg;
@@ -199,6 +247,10 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
         "embedding_dim": cfg.dim,
         "auth_mode": cfg.auth_mode.as_str(),
         "token_required": cfg.token_required(),
+        // Public OIDC settings for the SPA's authorization-code + PKCE flow. No
+        // client secret exists here: the SPA is a public client.
+        "oidc_issuer": cfg.oidc_issuer,
+        "oidc_client_id": cfg.oidc_client_id,
         "counts": counts,
     }))
     .into_response()
@@ -209,15 +261,47 @@ async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
     Html(html).into_response()
 }
 
-async fn app_js() -> Response {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            HeaderValue::from_static("text/javascript; charset=utf-8"),
-        )],
-        ui::APP_JS,
-    )
-        .into_response()
+/// Anything that is not an API route or a bundled asset is a client-side route:
+/// `/document/…`, `/labels`, `/keys`, `/account`, `/auth/callback`. Serving the
+/// SPA shell here makes a reload or a deep link work without a second web server.
+async fn spa_or_not_found<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    let path = uri.path();
+    let read = method == Method::GET || method == Method::HEAD;
+    // Static files live at their real paths (`/_app/immutable/…`, `/favicon.png`)
+    // because SvelteKit's adapter-static writes them there. Serving them here as
+    // well as through the explicit route keeps any future top-level asset working
+    // without a new route.
+    if read {
+        if let Some((bytes, content_type)) = ui::asset(path) {
+            return ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
+        }
+    }
+    let api = [
+        "/api/",
+        "/admin/",
+        "/capture",
+        "/search",
+        "/discover",
+        "/decide",
+        "/tags",
+        "/documents",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix));
+    let has_extension = path
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'));
+    if read && !api && !has_extension {
+        let html = ui::render_index(state.cfg.token_required());
+        Html(html).into_response()
+    } else {
+        not_found().await
+    }
 }
 
 async fn capture_route<E: EmbedSource>(
@@ -492,6 +576,227 @@ async fn list_tags<E: EmbedSource>(
 }
 
 #[derive(Debug, Default, Deserialize)]
+struct CreateKeyRequest {
+    #[serde(default)]
+    name: String,
+}
+
+fn clean_label(raw: &str, field: &str) -> Result<String, ApiError> {
+    let label = raw.trim();
+    if label.is_empty() {
+        return Err(ApiError::bad_request(format!("{field} is required")));
+    }
+    if label.chars().count() > 200 {
+        return Err(ApiError::bad_request(format!(
+            "{field} must be at most 200 characters"
+        )));
+    }
+    if label.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(label.to_string())
+}
+
+fn clean_kind(raw: &str) -> Result<String, ApiError> {
+    let kind = raw.trim().to_ascii_lowercase();
+    if kind.is_empty() || kind.chars().count() > 40 {
+        return Err(ApiError::bad_request(
+            "kind must be a non-empty label of at most 40 characters",
+        ));
+    }
+    if !kind
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::bad_request(
+            "kind may only contain letters, digits, '-' and '_'",
+        ));
+    }
+    Ok(kind)
+}
+
+/// `GET /api/keys` — list the caller's keys, never their secrets.
+async fn list_keys<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let keys = state.store.list_api_keys(user.0).await?;
+    Ok(Json(serde_json::json!({ "keys": keys })).into_response())
+}
+
+/// `POST /api/keys` — mint one key. The `secret` field is the only copy.
+async fn create_key<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: CreateKeyRequest = if body.is_empty() {
+        CreateKeyRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?
+    };
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    if name.chars().count() > 100 {
+        return Err(ApiError::bad_request("name must be at most 100 characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "name must not contain control characters",
+        ));
+    }
+    let created = state.store.create_api_key(user.0, name.to_string()).await?;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+/// `DELETE /api/keys/{id}` — revoke one of the caller's keys.
+async fn revoke_key<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if state.store.revoke_api_key(user.0, id).await? {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        Err(ApiError::not_found("no such key"))
+    }
+}
+
+/// `GET /api/me` — the identity behind the current bearer token or proxy header.
+async fn me<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    Json(serde_json::json!({
+        "user": {
+            "id": user.0,
+            "subject": principal.id,
+            "issuer": principal.issuer,
+            "display_name": principal.display_name,
+        },
+        "auth_mode": state.cfg.auth_mode.as_str(),
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameTagRequest {
+    kind: String,
+    from: String,
+    to: String,
+}
+
+/// `POST /tags/rename` — rename one label across the caller's documents.
+async fn rename_tag_route<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: RenameTagRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
+    let kind = clean_kind(&input.kind)?;
+    let from = clean_label(&input.from, "from")?;
+    let to = clean_label(&input.to, "to")?;
+    let updated = state.store.rename_tag(user.0, kind, from, to).await?;
+    Ok(Json(serde_json::json!({ "updated": updated })).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct TagQuery {
+    kind: String,
+    label: String,
+}
+
+/// `DELETE /tags?kind=…&label=…` — remove one label from every document.
+async fn delete_tag_route<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Query(params): Query<TagQuery>,
+) -> Result<Response, ApiError> {
+    let kind = clean_kind(&params.kind)?;
+    let label = clean_label(&params.label, "label")?;
+    let deleted = state.store.delete_tag(user.0, kind, label).await?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AddDocumentTagRequest {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// `POST /documents/{id}/tags` — attach a manual label to one document.
+async fn add_document_tag_route<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: AddDocumentTagRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
+    let label = clean_label(&input.label, "label")?;
+    let kind = match input.kind {
+        Some(kind) => {
+            let kind = clean_kind(&kind)?;
+            if kind != "user" {
+                return Err(ApiError::bad_request(
+                    "manual tags use kind 'user' so retagging cannot overwrite them",
+                ));
+            }
+            kind
+        }
+        None => "user".to_string(),
+    };
+    if state
+        .store
+        .add_document_tag(user.0, id, kind.clone(), label.clone())
+        .await?
+    {
+        Ok((
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "tag": Tag { kind, label } })),
+        )
+            .into_response())
+    } else {
+        Err(ApiError::not_found("no such document"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveDocumentTagQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    label: String,
+}
+
+/// `DELETE /documents/{id}/tags?label=…` — remove one manual label.
+async fn remove_document_tag_route<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    Query(params): Query<RemoveDocumentTagQuery>,
+) -> Result<Response, ApiError> {
+    let kind = match params.kind {
+        Some(kind) => clean_kind(&kind)?,
+        None => "user".to_string(),
+    };
+    let label = clean_label(&params.label, "label")?;
+    state
+        .store
+        .remove_document_tag(user.0, id, kind, label)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct ListParams {
     #[serde(default)]
     limit: Option<u32>,
@@ -605,9 +910,10 @@ mod tests {
     use crate::embed::Embedding;
     use crate::migrate::{open_in_memory, shared};
     use crate::persistence::SqliteStore;
+    use crate::store;
     use anyhow::{Result as AnyResult, bail};
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{HeaderValue, Request};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -703,6 +1009,15 @@ mod tests {
         Request::builder()
             .uri(path)
             .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn with_token(method: &str, path: &str, token: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap()
     }
@@ -1207,8 +1522,24 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
-        assert!(html.contains("window.MEM2_TOKEN_REQUIRED = true;"));
+        assert!(html.contains("content=\"true\""));
+        assert!(html.contains("window.MEM2_TOKEN_REQUIRED"));
         assert!(!html.contains("__TOKEN_REQUIRED__"));
+
+        // SvelteKit writes hashed files under `/_app/`; the fallback must serve
+        // them instead of answering with the shell or a 404.
+        if crate::ui::BUILT {
+            let asset = crate::ui::ASSETS
+                .iter()
+                .find(|asset| asset.path.ends_with(".js"))
+                .expect("a built SPA has JavaScript assets");
+            let served = call(&app, get_uri(&format!("/{}", asset.path))).await;
+            assert_eq!(served.status(), StatusCode::OK);
+            assert_eq!(
+                served.headers()[axum::http::header::CONTENT_TYPE],
+                asset.content_type
+            );
+        }
     }
 
     /// Search source that answers with one fixed result, or fails, so the
@@ -1442,11 +1773,175 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn api_keys_are_minted_used_and_revoked_immediately() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+
+        let created = call(&app, post_json("/api/keys", r#"{"name":"laptop"}"#)).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = json_of(created).await;
+        let secret = created["secret"].as_str().unwrap().to_string();
+        let id = created["key"]["id"].as_str().unwrap().to_string();
+        assert!(secret.starts_with("mem2_"));
+        assert_eq!(created["key"]["name"], "laptop");
+
+        // The list never carries the secret, only the readable prefix.
+        let listed = json_of(call(&app, get_uri("/api/keys")).await).await;
+        let keys = listed["keys"].as_array().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0]["id"], id);
+        assert_eq!(keys[0]["prefix"], &secret[..store::API_KEY_PREFIX_CHARS]);
+        assert!(keys[0].get("secret").is_none());
+        assert!(keys[0].get("key_hash").is_none());
+
+        // The key authenticates by itself, even though static mode has a different
+        // bearer token.
+        let documents = call(&app, with_token("GET", "/documents", &secret)).await;
+        assert_eq!(documents.status(), StatusCode::OK);
+        let me = json_of(call(&app, with_token("GET", "/api/me", &secret)).await).await;
+        assert_eq!(me["auth_mode"], "static");
+        assert_eq!(me["user"]["subject"], crate::auth::DEFAULT_USER_ID);
+
+        // Revocation is immediate: the same key is rejected on the next request.
+        let revoked = call(
+            &app,
+            with_token("DELETE", &format!("/api/keys/{id}"), TOKEN),
+        )
+        .await;
+        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        let denied = call(&app, with_token("GET", "/documents", &secret)).await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        // Revoking an unknown id (or somebody else's) is a 404, not a 500.
+        let missing = call(&app, with_token("DELETE", "/api/keys/not-a-key", TOKEN)).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let listed = json_of(call(&app, get_uri("/api/keys")).await).await;
+        assert!(listed["keys"][0]["revoked_at"].is_string());
+        assert!(listed["keys"][0]["last_used_at"].is_string());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn manual_tags_survive_a_recapture_and_can_be_renamed_and_removed() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let first = "A first version of a page about brushless commutation and hall sensors.";
+        let captured = json_of(call(&app, post_json("/capture", &capture_body(first))).await).await;
+        let id = captured["id"].as_str().unwrap().to_string();
+
+        let added = call(
+            &app,
+            post_json(
+                &format!("/documents/{id}/tags"),
+                r#"{"label":"machine learning"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(added.status(), StatusCode::CREATED);
+        assert_eq!(json_of(added).await["tag"]["kind"], "user");
+
+        let doc = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        assert!(
+            doc["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag["kind"] == "user" && tag["label"] == "machine learning")
+        );
+
+        // Same URL, new body: an in-place refresh. Automated labels would be
+        // cleared, but a manual tag is the user's and has to survive.
+        let second = "A rewritten version of the brushless motor page with esc timing notes.";
+        let refreshed = call(
+            &app,
+            post_json(
+                "/capture",
+                &serde_json::json!({
+                    "body": second,
+                    "title": "Brushless motors",
+                    "url": "https://example.org/brushless",
+                    "source_type": "web",
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(refreshed.status(), StatusCode::OK);
+        let refreshed = json_of(refreshed).await;
+        assert_eq!(refreshed["status"], "updated");
+        assert_eq!(refreshed["id"], id);
+
+        let doc = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        assert!(
+            doc["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag["kind"] == "user" && tag["label"] == "machine learning"),
+            "manual tag was lost on recapture: {doc}"
+        );
+
+        let renamed = call(
+            &app,
+            post_json(
+                "/tags/rename",
+                r#"{"kind":"user","from":"machine learning","to":"ml"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(renamed.status(), StatusCode::OK);
+        assert_eq!(json_of(renamed).await["updated"], 1);
+
+        let doc = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        assert!(
+            doc["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag["kind"] == "user" && tag["label"] == "ml")
+        );
+
+        let deleted = call(
+            &app,
+            with_token("DELETE", "/tags?kind=user&label=ml", TOKEN),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+        assert_eq!(json_of(deleted).await["deleted"], 1);
+
+        let doc = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        assert!(doc["tags"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn unknown_routes_and_bad_limits() {
         let app = router(state(config(&[]), Deterministic::ok()));
-        let missing = call(&app, get_uri("/nope")).await;
+
+        // A client-side route gets the SPA shell so a reload or a deep link works.
+        let page = call(
+            &app,
+            Request::builder()
+                .uri("/document/some-id")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            page.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("__TOKEN_REQUIRED__") || html.contains("MEM2_TOKEN_REQUIRED"));
+
+        // API and asset paths do not fall back to HTML.
+        let missing = call(&app, get_uri("/api/nope")).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_of(missing).await["error"], "not_found");
+        let missing_asset = call(&app, get_uri("/_app/nope.js")).await;
+        assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
 
         let over = call(&app, get_uri("/search?q=motor&mode=text&limit=99999")).await;
         assert_eq!(over.status(), StatusCode::BAD_REQUEST);

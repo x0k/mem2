@@ -1,6 +1,13 @@
 # Rust build output.
 target/
 
+# SPA build output. `build.rs` embeds `web/dist` when it exists; Docker, Nix and
+# CI run `npm run build` before Cargo. `npm run dev` uses `web/src` directly.
+web/node_modules/
+web/dist/
+web/.svelte-kit/
+web/.vite/
+
 # mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
 data/
 *.db

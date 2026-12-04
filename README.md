@@ -96,7 +96,9 @@ plus the explicitly requested `/discover` proxy. That keeps the service small,
 and keeps the decision about what to remember at the edge, where you can see
 and override it.
 
-The bundled UI at `/` has capture, search, filters, tags and Discover.
+The bundled SvelteKit app at `/` has capture, search, filters, tags, Discover,
+document detail, API-key management and OIDC PKCE sign-in. It is built into the
+binary, so there is no separate asset directory to deploy.
 
 ## Documentation
 

@@ -6,11 +6,21 @@ nix develop path:.
 mk dev      # cargo run on 127.0.0.1:8799
 mk test     # unit tests, no network
 mk check    # fmt + clippy + tests
+mk w        # format check, type check, lint and build for the SPA
+mk wd       # SvelteKit dev server, proxying the API to 127.0.0.1:8799
 mk e2e      # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real endpoints)
 mk bench    # offline 20 000-document benchmark
 ```
 
-The `mkfile` is just a list of those cargo commands.
+The `mkfile` is just a list of those cargo and npm commands.
+
+The frontend is a separate SvelteKit (static adapter) + TypeScript project in `web/`,
+styled with Tailwind CSS. `oxfmt` formats it and ESLint checks it; `npm run verify`
+runs the formatter check, `svelte-check`, ESLint and the production build.
+`npm run build` writes `web/dist/`; `build.rs` embeds that directory into the
+Rust binary. A plain `cargo test` without Node still compiles and serves a small
+placeholder page that names the missing build step, so the Rust tests do not
+depend on npm.
 
 The Postgres halves of the conformance and e2e tests skip unless a disposable
 database is named. Use the `pgvector` image, because the tests need the
