@@ -8,12 +8,13 @@ export const SETTINGS_KEY = "mem2.settings";
 export const LAST_KEY = "mem2.last";
 export const SEEN_KEY = "mem2.seen";
 export const SKIP_KEY = "mem2.skips";
+export const AUTH_BLOCK_KEY = "mem2.auth-block";
 
 export const DEFAULT_SETTINGS = {
   serverUrl: "http://127.0.0.1:8799",
-  token: "",
-  // Automatic capture is the point of the collector. It stays idle until a token
-  // is set, and a blocklist protects the obvious sensitive sites by default.
+  apiKey: "",
+  // Automatic capture is the point of the collector. It stays idle until an API
+  // key is set, and a blocklist protects the obvious sensitive sites by default.
   autoCapture: true,
   mode: "all", // "all" (everything except the blocklist) or "allowlist"
   allowlist: [],
@@ -37,6 +38,13 @@ export async function getSettings() {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
   const raw = stored[SETTINGS_KEY] || {};
   const merged = { ...DEFAULT_SETTINGS, ...raw };
+  const serverUrl = String(merged.serverUrl || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const apiKey = String(merged.apiKey || "").trim();
+  // A changed key or server invalidates a stale "revoked" block, so the outbox
+  // may retry against the new configuration.
+  await clearAuthBlockIfChanged(apiKey, serverUrl);
 
   const int = (value, fallback, min, max) => {
     const number = Number(value);
@@ -50,10 +58,8 @@ export async function getSettings() {
       : [];
 
   return {
-    serverUrl: String(merged.serverUrl || "")
-      .trim()
-      .replace(/\/+$/, ""),
-    token: String(merged.token || "").trim(),
+    serverUrl,
+    apiKey,
     autoCapture: Boolean(merged.autoCapture),
     mode: merged.mode === "allowlist" ? "allowlist" : "all",
     allowlist: list(merged.allowlist),
@@ -72,6 +78,80 @@ export async function getSettings() {
 
 export async function saveSettings(settings) {
   await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+}
+
+/// A stable, non-reversible fingerprint of a server and API key. It remembers
+/// which credential the server rejected without keeping a second copy of the
+/// key, and a new server URL is a different credential.
+export async function keyFingerprint(key, serverUrl) {
+  const bytes = new TextEncoder().encode(
+    `${String(serverUrl || "").replace(/\/+$/, "")}\n${String(key || "")}`,
+  );
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  } catch (_) {
+    // Extension contexts have WebCrypto; the fallback only keeps the block
+    // functional if a stripped-down browser ever lacks it.
+    let hash = 0;
+    for (const byte of bytes) hash = (hash * 31 + byte) >>> 0;
+    return `fallback-${hash.toString(16)}`;
+  }
+}
+
+export async function readAuthBlock() {
+  try {
+    const stored = await chrome.storage.local.get(AUTH_BLOCK_KEY);
+    const block = stored[AUTH_BLOCK_KEY];
+    return block && typeof block === "object" ? block : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Remembers that the server rejected this key. The outbox stays queued but
+/// stops retrying until the key changes, so a revoked key cannot spin.
+export async function blockAuth(key, serverUrl, message) {
+  try {
+    await chrome.storage.local.set({
+      [AUTH_BLOCK_KEY]: {
+        fingerprint: await keyFingerprint(key, serverUrl),
+        message: String(message || "").slice(0, 240),
+        at: Date.now(),
+      },
+    });
+  } catch (_) {
+    // A failed write only means retries continue; the next failure retries it.
+  }
+}
+
+export async function clearAuthBlock() {
+  try {
+    await chrome.storage.local.remove(AUTH_BLOCK_KEY);
+  } catch (_) {
+    // Best effort: a stale block clears on the next key change.
+  }
+}
+
+/// The active block, or null when there is none or the configured key or
+/// server changed.
+export async function authBlocked(key, serverUrl) {
+  const block = await readAuthBlock();
+  if (!block) return null;
+  if (block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
+    await clearAuthBlock();
+    return null;
+  }
+  return block;
+}
+
+async function clearAuthBlockIfChanged(key, serverUrl) {
+  const block = await readAuthBlock();
+  if (block && block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
+    await clearAuthBlock();
+  }
 }
 
 export function parseUrl(raw) {

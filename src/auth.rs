@@ -676,7 +676,7 @@ mod tests {
         let token = "csrf-token-for-tests";
         let hash = crate::store::hash_secret(token);
 
-        assert!(csrf_matches(&hash, &headers(&[(CSRF_HEADER, &token)])));
+        assert!(csrf_matches(&hash, &headers(&[(CSRF_HEADER, token)])));
         assert!(!csrf_matches(&hash, &HeaderMap::new()));
         assert!(!csrf_matches(
             &hash,

@@ -231,9 +231,33 @@ impl Service {
         idempotency: Option<&str>,
         auth: bool,
     ) -> Result<Reply> {
+        let bearer = auth.then_some(self.token.as_str());
+        self.call_with(method, path, body, bearer, None, None, idempotency)
+            .await
+    }
+
+    /// The general request helper: a bearer credential, a session cookie, the
+    /// session-bound CSRF header and an idempotency key are all optional.
+    #[allow(clippy::too_many_arguments)]
+    async fn call_with(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        bearer: Option<&str>,
+        cookie: Option<&str>,
+        csrf: Option<&str>,
+        idempotency: Option<&str>,
+    ) -> Result<Reply> {
         let mut request = self.client.request(method, format!("{}{path}", self.base));
-        if auth {
-            request = request.bearer_auth(&self.token);
+        if let Some(token) = bearer {
+            request = request.bearer_auth(token);
+        }
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(csrf) = csrf {
+            request = request.header("x-mem2-csrf", csrf);
         }
         if let Some(key) = idempotency {
             request = request.header("idempotency-key", key);
@@ -254,6 +278,107 @@ impl Service {
                 .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Ok(Reply { status, body })
+    }
+
+    /// Creates a browser session with `MEM2_TOKEN`, as the web UI would, and
+    /// returns the cookie header and CSRF token.
+    async fn session(&self) -> Result<(String, String)> {
+        let response = self
+            .client
+            .post(format!("{}/api/session", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("POST /api/session")?;
+        ensure!(
+            response.status() == StatusCode::OK,
+            "POST /api/session -> {}",
+            response.status()
+        );
+        let cookie = response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            // A Cookie request header carries `name=value`, not the attributes
+            // that came with Set-Cookie.
+            .map(|value| value.split(';').next().unwrap_or(value))
+            .collect::<Vec<_>>()
+            .join("; ");
+        ensure!(!cookie.is_empty(), "POST /api/session set no cookie");
+        let body: Value = response.json().await.context("decode the session")?;
+        let csrf = body["csrf_token"]
+            .as_str()
+            .context("the session has no csrf_token")?
+            .to_string();
+        Ok((cookie, csrf))
+    }
+
+    /// Mints an API key through a browser session. `/api/keys` is session-only,
+    /// which is also why a collector key cannot mint another key.
+    async fn create_key(&self, cookie: &str, csrf: &str, name: &str) -> Result<(String, String)> {
+        let body = json!({ "name": name });
+        let reply = self
+            .call_with(
+                Method::POST,
+                "/api/keys",
+                Some(&body),
+                None,
+                Some(cookie),
+                Some(csrf),
+                None,
+            )
+            .await?;
+        ensure!(
+            reply.status == StatusCode::CREATED,
+            "POST /api/keys -> {}: {}",
+            reply.status,
+            reply.body
+        );
+        let id = reply.body["key"]["id"]
+            .as_str()
+            .context("the created key has no id")?
+            .to_string();
+        let secret = reply.body["secret"]
+            .as_str()
+            .context("the created key has no secret")?
+            .to_string();
+        Ok((id, secret))
+    }
+
+    async fn revoke_key(&self, cookie: &str, csrf: &str, id: &str) -> Result<()> {
+        let path = format!("/api/keys/{id}");
+        let reply = self
+            .call_with(
+                Method::DELETE,
+                &path,
+                None,
+                None,
+                Some(cookie),
+                Some(csrf),
+                None,
+            )
+            .await?;
+        ensure!(
+            reply.status == StatusCode::NO_CONTENT,
+            "DELETE /api/keys/{{id}} -> {}: {}",
+            reply.status,
+            reply.body
+        );
+        Ok(())
+    }
+
+    async fn capture_with_key(&self, key: &str, payload: &Value) -> Result<Reply> {
+        self.call_with(
+            Method::POST,
+            "/capture",
+            Some(payload),
+            Some(key),
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     async fn get(&self, path: &str) -> Result<Reply> {
@@ -393,7 +518,7 @@ async fn prepare_postgres(url: &str, expect: &Expect) -> Result<()> {
         .await
         .context("connect to MEM2_E2E_DATABASE_URL")?;
     sqlx::query(
-        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, document
+        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document
          RESTART IDENTITY CASCADE",
     )
     .execute(store.pool())
@@ -443,6 +568,72 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.status
     );
     eprintln!("auth: 401 without a token");
+
+    // ---- API keys ---------------------------------------------------------
+    // The browser extension authenticates with a key minted in the web UI. The
+    // key is a bearer credential, not a session: it can capture, but it cannot
+    // manage keys, and revoking it takes effect on the next request.
+    let (cookie, csrf) = service.session().await?;
+    let (key_id, key_secret) = service.create_key(&cookie, &csrf, "e2e collector").await?;
+    ensure!(
+        key_secret.starts_with("mem2_"),
+        "the minted key has an unexpected shape: {key_secret}"
+    );
+    let keyed_payload = json!({
+        "title": "Collector key check",
+        "url": "https://example.com/collector-key",
+        "source_type": "web",
+        "body": "A page captured with an API key before the key is revoked.",
+    });
+    let reply = service
+        .capture_with_key(&key_secret, &keyed_payload)
+        .await?;
+    ensure!(
+        reply.status == StatusCode::CREATED,
+        "API-key capture returned {}, expected 201: {}",
+        reply.status,
+        reply.body
+    );
+    let keyed_id = reply.body["id"]
+        .as_str()
+        .context("API-key capture returned no id")?
+        .to_string();
+
+    let reply = service
+        .call_with(
+            Method::GET,
+            "/api/keys",
+            None,
+            Some(&key_secret),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::FORBIDDEN,
+        "an API key must not list keys: {}",
+        reply.status
+    );
+
+    // Keep the listing below at one document.
+    let reply = service.delete(&format!("/documents/{keyed_id}")).await?;
+    ensure!(
+        reply.status == StatusCode::NO_CONTENT,
+        "deleting the API-key document returned {}",
+        reply.status
+    );
+    service.revoke_key(&cookie, &csrf, &key_id).await?;
+    let reply = service
+        .capture_with_key(&key_secret, &keyed_payload)
+        .await?;
+    ensure!(
+        reply.status == StatusCode::UNAUTHORIZED,
+        "a revoked API key returned {}, expected 401: {}",
+        reply.status,
+        reply.body
+    );
+    eprintln!("auth: API key captured, could not manage keys, then 401 after revocation");
 
     // ---- capture ----------------------------------------------------------
     let reply = service

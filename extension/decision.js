@@ -120,8 +120,8 @@ export async function decideCapture(settings, page, text) {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(settings.token
-          ? { authorization: `Bearer ${settings.token}` }
+        ...(settings.apiKey
+          ? { authorization: `Bearer ${settings.apiKey}` }
           : {}),
       },
       body: JSON.stringify({

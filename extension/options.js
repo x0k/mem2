@@ -81,7 +81,7 @@ function collect() {
   const serverUrl = parseServer();
   return {
     serverUrl,
-    token: $("token").value.trim(),
+    apiKey: $("apiKey").value.trim(),
     autoCapture: $("auto").checked,
     mode: $("mode-allow").checked ? "allowlist" : "all",
     allowlist: parseList($("allowlist").value),
@@ -100,7 +100,7 @@ function collect() {
 
 function fill(settings) {
   $("server").value = settings.serverUrl || DEFAULT_SETTINGS.serverUrl;
-  $("token").value = settings.token || "";
+  $("apiKey").value = settings.apiKey || "";
   $("auto").checked = settings.autoCapture;
   $("mode-all").checked = settings.mode !== "allowlist";
   $("mode-allow").checked = settings.mode === "allowlist";
@@ -131,13 +131,22 @@ async function save() {
     return;
   }
 
+  const previous = await getSettings();
   await saveSettings(settings);
-  // Reflect clamped values back into the form.
+  // Reflect clamped values back into the form. `getSettings` also clears an old
+  // "revoked" block when the key changed.
   fill(await getSettings());
 
+  if (settings.apiKey !== previous.apiKey) {
+    // Re-arm the outbox after a key change so queued captures resume.
+    chrome.runtime.sendMessage({ type: "queue-wake" }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
+
   const notes = [];
-  if (!settings.token) {
-    notes.push("Automatic capture stays idle until a token is set.");
+  if (!settings.apiKey) {
+    notes.push("Automatic capture stays idle until an API key is set.");
   }
   if (settings.mode === "allowlist" && !settings.allowlist.length) {
     notes.push("The allowlist is empty, so nothing will be captured automatically.");
@@ -161,6 +170,7 @@ async function test() {
     return;
   }
 
+  const apiKey = $("apiKey").value.trim();
   setStatus("Checking…");
   try {
     const response = await fetch(`${serverUrl}/health`);
@@ -172,16 +182,37 @@ async function test() {
       health.counts && typeof health.counts.documents === "number"
         ? health.counts.documents
         : 0;
+
+    let credential = "no API key set";
+    if (apiKey) {
+      const meResponse = await fetch(`${serverUrl}/api/me`, {
+        headers: { authorization: `Bearer ${apiKey}` },
+      });
+      if (meResponse.status === 401 || meResponse.status === 403) {
+        throw new Error(
+          "the API key was rejected — create a new one in mem2 → Keys",
+        );
+      }
+      if (!meResponse.ok) {
+        throw new Error(`the key check answered HTTP ${meResponse.status}`);
+      }
+      const me = await meResponse.json();
+      const user = (me && me.user) || {};
+      credential = `key for ${
+        user.display_name || user.subject || "this user"
+      }`;
+    }
+
     setStatus(
       `Connected · schema v${health.schema_version} · ${documents} document${
         documents === 1 ? "" : "s"
-      } · ${health.embedding_model} (${health.embedding_dim} dims)${
-        health.token_required ? "" : " · server has no token"
-      }`,
+      } · ${health.embedding_model} (${health.embedding_dim} dims) · ${
+        health.auth_mode || "auth"
+      } · ${credential}`,
       "ok",
     );
   } catch (error) {
-    setStatus(`Could not reach the server: ${error.message || error}`, "err");
+    setStatus(`Connection check failed: ${error.message || error}`, "err");
   }
 }
 
@@ -277,7 +308,7 @@ async function exportSettings() {
   const data = {
     version: 2,
     exportedAt: new Date().toISOString(),
-    settings: { ...settings, token: "" },
+    settings: { ...settings, apiKey: "" },
     registries,
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -289,7 +320,7 @@ async function exportSettings() {
   link.download = `mem2-collector-${new Date().toISOString().slice(0, 10)}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  setStatus("Exported settings without the token.", "ok");
+  setStatus("Exported settings without the API key.", "ok");
 }
 
 async function importSettings(file) {
@@ -319,9 +350,10 @@ async function importSettings(file) {
   }
 
   const current = await getSettings();
-  // A token is profile-specific; never replace the working one with a blank or
-  // exported placeholder.
-  const merged = { ...current, ...incoming, token: current.token };
+  // An API key is profile-specific; never replace the working one with a blank
+  // or exported placeholder. Drop the legacy `token` name from old exports.
+  const merged = { ...current, ...incoming, apiKey: current.apiKey };
+  delete merged.token;
   await saveSettings(merged);
   if (registries) {
     await saveRegistries(registries);
@@ -332,8 +364,8 @@ async function importSettings(file) {
     registries
       ? `Imported settings and ${registries.length} site registr${
           registries.length === 1 ? "y" : "ies"
-        }. Your token was kept.`
-      : "Imported settings. Your token was kept.",
+        }. Your API key was kept.`
+      : "Imported settings. Your API key was kept.",
     "ok",
   );
 }
@@ -349,6 +381,16 @@ async function init() {
   });
   $("test").addEventListener("click", () => {
     test().catch((error) => setStatus(String(error.message || error), "err"));
+  });
+  $("keys").addEventListener("click", () => {
+    try {
+      const serverUrl = parseServer();
+      chrome.tabs.create({ url: `${serverUrl}/keys` }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch (error) {
+      setStatus(String(error.message || error), "err");
+    }
   });
   $("reset").addEventListener("click", resetFilters);
   $("export").addEventListener("click", () => {

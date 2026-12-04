@@ -40,11 +40,11 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 5. API key in the browser extension
 
-- [ ] Replace the `MEM2_TOKEN` setting with an API key (legacy field accepted); keep it in `chrome.storage.local`, excluded from export.
-- [ ] Send `Authorization: Bearer <key>` from background, decision, options and popup code.
-- [ ] On `401`/`403` show "key revoked — open mem2 → /keys" and stop outbox retries until the key changes; keep retries for `429`/`5xx`/timeouts.
+- [x] Replace the `MEM2_TOKEN` setting with an API key; keep it in `chrome.storage.local`, excluded from export.
+- [x] Send `Authorization: Bearer <key>` from background, decision, options and popup code.
+- [x] On `401`/`403` show "key revoked — open mem2 → /keys" and stop outbox retries until the key changes; keep retries for `429`/`5xx`/timeouts.
 - [ ] Optional: `chrome.identity.getAuthToken` against the same OIDC client as an SSO alternative.
-- [ ] Update `extension/README.md`; add an e2e case for capture with a generated and then revoked key.
+- [x] Update `extension/README.md`; add an e2e case for capture with a generated and then revoked key.
 
 ## 6. Extension migration to TypeScript
 

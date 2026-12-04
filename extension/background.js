@@ -5,10 +5,12 @@
 // UI would send. Automatic capture is filtered here, in the browser: nothing
 // about a skipped page is sent anywhere.
 //
-// Only the server URL and token are stored (chrome.storage.local). A short
+// Only the server URL and API key are stored (chrome.storage.local). A short
 // session map remembers what was already captured.
 
 import {
+  authBlocked,
+  blockAuth,
   evaluate,
   getSettings,
   markSeen,
@@ -39,6 +41,7 @@ import {
   MAX_ATTEMPTS,
   dueQueue,
   enqueue,
+  isAuthStatus,
   isRetryableStatus,
   markRetry,
   queueInfo,
@@ -133,8 +136,8 @@ async function postCapture(settings, payload, idempotencyKey) {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(settings.token
-          ? { authorization: `Bearer ${settings.token}` }
+        ...(settings.apiKey
+          ? { authorization: `Bearer ${settings.apiKey}` }
           : {}),
         "idempotency-key": idempotencyKey,
       },
@@ -163,6 +166,23 @@ async function postCapture(settings, payload, idempotencyKey) {
     body = null;
   }
   if (!response.ok) {
+    if (isAuthStatus(response.status)) {
+      // The key is revoked or belongs to a different server. Keep the page in
+      // the outbox but stop retrying until the key changes.
+      const message = "API key revoked or invalid — open mem2 → Keys";
+      await blockAuth(settings.apiKey, settings.serverUrl, message);
+      if (chrome.alarms) {
+        try {
+          await chrome.alarms.clear(QUEUE_ALARM);
+        } catch (_) {
+          // The drain refuses to run while the block is set.
+        }
+      }
+      throw new CaptureRequestError(message, {
+        status: response.status,
+        retryable: false,
+      });
+    }
     const message =
       (body && body.message) || text || response.statusText || "request failed";
     throw new CaptureRequestError(`${response.status}: ${message}`, {
@@ -344,7 +364,10 @@ async function autoCapture(tabId, rawUrl, extraDelayMs) {
       getSettings(),
       getCompiledRegistries(),
     ]);
-    if (!settings.token) return;
+    if (!settings.apiKey) return;
+    // A revoked key would otherwise earn a 401 on every page. Stay idle until
+    // the user saves a new key, which clears the block.
+    if (await authBlocked(settings.apiKey, settings.serverUrl)) return;
 
     const verdict = autoVerdict(settings, key, registries);
     if (!verdict.allowed) {
@@ -459,7 +482,12 @@ async function drainQueue() {
 
   try {
     const settings = await getSettings();
-    if (!parseUrl(settings.serverUrl) || !settings.token) {
+    if (!parseUrl(settings.serverUrl) || !settings.apiKey) {
+      return { ...(await queueInfo()), drained, dropped };
+    }
+    // A revoked key pauses the outbox; getSettings has already cleared the block
+    // if the key changed, so this only skips the current credential.
+    if (await authBlocked(settings.apiKey, settings.serverUrl)) {
       return { ...(await queueInfo()), drained, dropped };
     }
 
@@ -477,6 +505,11 @@ async function drainQueue() {
           chunks: result.chunk_count,
         });
       } catch (error) {
+        // A rejected key is not a reason to drop the page. postCapture has
+        // recorded the block and cleared the alarm; stop here and keep the item.
+        if (error instanceof CaptureRequestError && isAuthStatus(error.status)) {
+          break;
+        }
         const attempts = (Number(item.attempts) || 0) + 1;
         if (
           error instanceof CaptureRequestError &&
@@ -696,7 +729,7 @@ async function preview(tabId) {
   return {
     configured: Boolean(parseUrl(settings.serverUrl)),
     hasPermission: await hasServerAccess(settings.serverUrl),
-    tokenSet: Boolean(settings.token),
+    apiKeySet: Boolean(settings.apiKey),
     autoCapture: settings.autoCapture,
     mode: settings.mode,
     minChars: settings.minChars,
@@ -729,7 +762,7 @@ async function handleMessage(message, sender) {
       serverUrl: settings.serverUrl,
       configured: Boolean(parseUrl(settings.serverUrl)),
       hasPermission: await hasServerAccess(settings.serverUrl),
-      tokenSet: Boolean(settings.token),
+      apiKeySet: Boolean(settings.apiKey),
       autoCapture: settings.autoCapture,
       mode: settings.mode,
       decisions: settings.decisions,
@@ -747,6 +780,15 @@ async function handleMessage(message, sender) {
     };
   }
   if (message.type === "queue-status") {
+    return { ok: true, ...(await queueInfo()) };
+  }
+  if (message.type === "queue-wake") {
+    // A saved key may have cleared an auth block. Re-arm the alarm so the
+    // outbox resumes without waiting for the next browser start.
+    const settings = await getSettings();
+    if (parseUrl(settings.serverUrl) && settings.apiKey) {
+      await scheduleAlarm(await readQueue());
+    }
     return { ok: true, ...(await queueInfo()) };
   }
   if (message.type === "queue-drain") {

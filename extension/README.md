@@ -18,19 +18,26 @@ There is no build step and no dependency.
 ## Configure
 
 Open the extension's **Settings**, enter the mem2 base URL
-(`http://127.0.0.1:8799` by default) and `MEM2_TOKEN`, then **Save**.
+(`http://127.0.0.1:8799` by default) and an API key, then **Save**.
+
+Create the key in the mem2 web UI under **Keys**. It is a collector credential:
+it can capture and search, but it cannot list, mint or revoke other keys. That
+is why the extension does not use `MEM2_TOKEN` or a browser session.
 
 Use the URL you would open in a browser, for example `https://mem.example`.
-Keep the token out of the URL. **Test connection** calls `/health` and shows the
-schema version and document count.
+Keep the key out of the URL. **Test connection** calls `/health` and `/api/me`,
+so it reports the schema version, document count and which user the key belongs
+to, and it says so if the key was rejected. **Open Keys** goes straight to the
+key page on the configured server.
 
 Automatic capture needs access to every http(s) page, so that permission is
-granted at install time. The token is stored with `chrome.storage.local` in this
-browser profile; it is not synced and is only sent to the configured server.
+granted at install time. The API key is stored with `chrome.storage.local` in
+this browser profile; it is not synced and is only sent to the configured
+server.
 
 **Backup** exports the filters, connection settings and uploaded site registries
-as JSON and imports them into another profile. The token is never included in an
-export and an import keeps the token already configured.
+as JSON and imports them into another profile. The API key is never included in
+an export and an import keeps the key already configured.
 
 ## Automatic capture
 
@@ -161,17 +168,21 @@ failure. Automatic capture is silent apart from the popup summary.
 ### Outbox
 
 A capture that fails because the server is unreachable, restarting or returning a
-retryable error (timeout, `429`, `5xx`, an auth failure while the token is being
-fixed) is stored in a durable outbox instead of being lost. The worker retries it
-with the same idempotency key, so a request the server already accepted cannot
-become a duplicate. Retries back off from 30 seconds to six hours; a page capture
-replaces an older queued copy of the same URL, and a changed body gets a fresh
-key. The queue is capped at 100 items.
+retryable error (timeout, `429`, `5xx`) is stored in a durable outbox instead of
+being lost. The worker retries it with the same idempotency key, so a request the
+server already accepted cannot become a duplicate. Retries back off from 30
+seconds to six hours; a page capture replaces an older queued copy of the same
+URL, and a changed body gets a fresh key. The queue is capped at 100 items.
 
 The popup shows how many captures are waiting and a **Retry now** link. Draining
 stops at the first retryable failure so an unreachable server does not get a
 burst of requests. A permanent rejection (`400`, `413`, an invalid URL) is not
 queued: it is reported and the page is skipped for the recapture window.
+
+A rejected API key (`401`/`403`) is different: captures already in the outbox
+stay queued, but retries stop until the key changes. The popup says **API key
+revoked or invalid — open mem2 → Keys**, and saving a new key in Settings
+re-arms the outbox.
 
 ### Highlights
 

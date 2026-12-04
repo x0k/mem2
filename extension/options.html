@@ -33,19 +33,24 @@
         </label>
 
         <label>
-          Token
+          API key
           <input
-            id="token"
+            id="apiKey"
             type="password"
             spellcheck="false"
             autocomplete="off"
-            placeholder="MEM2_TOKEN"
+            placeholder="mem2_…"
           />
+          <span class="hint">
+            Create one in mem2 under <strong>Keys</strong>. The key can capture
+            and search; it cannot manage other keys.
+          </span>
         </label>
 
         <div class="actions">
           <button id="save">Save</button>
           <button id="test" class="secondary">Test connection</button>
+          <button id="keys" class="secondary" type="button">Open Keys</button>
         </div>
       </section>
 
@@ -195,7 +200,7 @@
         <h2>Backup</h2>
         <p class="meta">
           Move your filters, connection settings and site registries to another
-          browser profile. The token is never included in an export.
+          browser profile. The API key is never included in an export.
         </p>
         <div class="actions">
           <button id="export" class="secondary" type="button">
@@ -224,9 +229,11 @@
           the filters are sent to your server.
         </p>
         <p>
-          The token is kept in this browser profile with
+          The API key is kept in this browser profile with
           <code>chrome.storage.local</code>; it is not synced and is only sent to
-          the server above. The current tab is skipped when it is mem2 itself.
+          the server above. A revoked key stops automatic capture and pauses the
+          outbox until you save a new one. The current tab is skipped when it is
+          mem2 itself.
         </p>
         <p>
           <strong>Save page</strong> sends the readable text and the page URL, so

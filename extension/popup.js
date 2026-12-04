@@ -82,6 +82,14 @@ function renderQueue(info) {
   const count = Number(info && info.count) || 0;
   $("queue-wrap").hidden = count === 0;
   if (!count) return;
+  if (info.authBlocked) {
+    $("queue").textContent = `${count} capture${
+      count === 1 ? "" : "s"
+    } waiting · ${
+      info.authError || "API key revoked or invalid — open mem2 → Keys"
+    }`;
+    return;
+  }
   const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
   $("queue").textContent = `${count} capture${
     count === 1 ? "" : "s"
@@ -302,14 +310,22 @@ async function drainOutbox() {
   try {
     const response = await send({ type: "queue-drain" });
     renderQueue(response);
-    setResult(
-      response.drained
-        ? `Synced ${response.drained} queued capture${
-            response.drained === 1 ? "" : "s"
-          }.`
-        : "Nothing could be synced yet; it will retry automatically.",
-      response.drained ? "ok" : "",
-    );
+    if (response.authBlocked) {
+      setResult(
+        response.authError ||
+          "API key revoked or invalid — open mem2 → Keys and save a new one.",
+        "err",
+      );
+    } else {
+      setResult(
+        response.drained
+          ? `Synced ${response.drained} queued capture${
+              response.drained === 1 ? "" : "s"
+            }.`
+          : "Nothing could be synced yet; it will retry automatically.",
+        response.drained ? "ok" : "",
+      );
+    }
     if (response.drained) {
       try {
         const status = await send({ type: "status" });
@@ -333,6 +349,10 @@ async function init() {
   $("open").addEventListener("click", (event) => {
     event.preventDefault();
     if (serverUrl) chrome.tabs.create({ url: serverUrl });
+  });
+  $("keys").addEventListener("click", (event) => {
+    event.preventDefault();
+    if (serverUrl) chrome.tabs.create({ url: `${serverUrl}/keys` });
   });
   $("capture-page").addEventListener("click", () => run("page"));
   $("capture-selection").addEventListener("click", () => run("selection"));
@@ -375,7 +395,13 @@ async function init() {
     renderLast(status.last);
     return;
   }
-  if (status.tokenSet) {
+  if (status.authBlocked) {
+    setStatus(
+      status.authError ||
+        "API key revoked or invalid — open mem2 → Keys and save a new one.",
+      "err",
+    );
+  } else if (status.apiKeySet) {
     setStatus(
       `Connected to ${serverUrl} · automatic capture ${
         status.autoCapture ? "on" : "off"
@@ -383,7 +409,10 @@ async function init() {
       "ok",
     );
   } else {
-    setStatus("No token set. Add MEM2_TOKEN in Settings.", "err");
+    setStatus(
+      "No API key set. Create one in mem2 → Keys, then add it in Settings.",
+      "err",
+    );
   }
   $("open-wrap").hidden = false;
 

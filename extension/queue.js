@@ -10,6 +10,8 @@
 // survive a browser restart. The queue is capped so a broken server cannot grow
 // storage forever.
 
+import { readAuthBlock } from "./settings.js";
+
 export const QUEUE_KEY = "mem2.queue";
 export const QUEUE_ALARM = "mem2-queue";
 
@@ -84,17 +86,16 @@ export function retryDelay(attempts) {
   return Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** exponent);
 }
 
-/// Statuses worth retrying. Auth failures are included on purpose: the token may
-/// be fixed while the page is still in the outbox, and the delay grows quickly.
+/// Statuses worth retrying. Auth failures are deliberately absent: the key has
+/// to change first, and `drainQueue` keeps those items queued without retrying.
 export function isRetryableStatus(status) {
-  return (
-    status === 401 ||
-    status === 403 ||
-    status === 408 ||
-    status === 425 ||
-    status === 429 ||
-    status >= 500
-  );
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+/// A rejected credential. The item is not dropped, but it stops retrying until
+/// the configured API key changes.
+export function isAuthStatus(status) {
+  return status === 401 || status === 403;
 }
 
 export async function enqueue(entry) {
@@ -172,13 +173,29 @@ export async function queueInfo() {
   const nextAt = items.length
     ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
     : null;
-  return { count: items.length, nextAt };
+  const block = await readAuthBlock();
+  return {
+    count: items.length,
+    nextAt,
+    authBlocked: Boolean(block),
+    authError: block ? String(block.message || "") : "",
+  };
 }
 
 /// One alarm for the next due item, not a permanent once-a-minute wakeup. On a
 /// low-end machine an idle collector should cost nothing.
 export async function scheduleAlarm(items) {
   if (!chrome.alarms) return;
+  // A rejected key pauses the outbox. Clearing the alarm here is what stops the
+  // next retry from waking the worker in a loop.
+  if (await readAuthBlock()) {
+    try {
+      await chrome.alarms.clear(QUEUE_ALARM);
+    } catch (_) {
+      // Best effort; the drain still refuses to run while the block is set.
+    }
+    return;
+  }
   const nextAt = items.length
     ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
     : Infinity;
