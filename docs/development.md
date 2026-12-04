@@ -22,6 +22,10 @@ Rust binary. A plain `cargo test` without Node still compiles and serves a small
 placeholder page that names the missing build step, so the Rust tests do not
 depend on npm.
 
+The SPA keeps the session in an `HttpOnly; Secure` cookie, so open the dev
+server at `http://localhost:5173` (localhost is treated as a secure context).
+A plain-HTTP LAN address will not store the cookie; use a TLS proxy there.
+
 The Postgres halves of the conformance and e2e tests skip unless a disposable
 database is named. Use the `pgvector` image, because the tests need the
 extension:

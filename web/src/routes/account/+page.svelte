@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
 
-  import { api, failureText, forgetToken, getToken, isUnauthorized, setToken } from "#lib/api.ts";
+  import { api, clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
@@ -26,21 +26,35 @@
   let authError = $derived(
     meQuery.error?.reason === "error" && isUnauthorized(meQuery.error.error),
   );
-  let saving = $derived(meQuery.isProcessing);
-
-  let tokenDraft = $state(getToken());
+  let saving = $state(false);
+  let tokenDraft = $state("");
   let signingIn = $state(false);
   let loginError = $state("");
+  let sessionError = $state("");
 
-  function signInWithToken(event?: SubmitEvent): void {
+  async function signInWithToken(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
-    setToken(tokenDraft);
-    tokenDraft = getToken();
-    meQuery.run();
+    saving = true;
+    sessionError = "";
+    try {
+      await createSession(tokenDraft);
+      tokenDraft = "";
+      meQuery.run();
+    } catch (problem) {
+      sessionError = failureText({ reason: "error", error: problem });
+    } finally {
+      saving = false;
+    }
   }
 
-  function forget(): void {
-    forgetToken();
+  async function forget(): Promise<void> {
+    sessionError = "";
+    try {
+      await clearSession();
+    } catch (problem) {
+      sessionError = failureText({ reason: "error", error: problem });
+      return;
+    }
     tokenDraft = "";
     meQuery.clear();
     meQuery.current = undefined;
@@ -101,24 +115,26 @@
       <Button variant="primary" onclick={oidc} disabled={signingIn}>
         {signingIn ? "Redirecting…" : "Sign in with OIDC"}
       </Button>
-      {#if getToken()}<Button onclick={forget}>Sign out</Button>{/if}
+      {#if me}<Button onclick={forget}>Sign out</Button>{/if}
     </div>
     {#if loginError}
       <div class="mt-3"><Alert variant="error">{loginError}</Alert></div>
     {/if}
     <p class="text-muted mt-3 text-sm">
-      Leave the token field below empty in OIDC mode. A token is still accepted there for scripts
-      and API keys.
+      Leave the token field below empty in OIDC mode. Scripts and the browser extension still send a
+      JWT or an API key directly as a bearer token.
     </p>
   {:else if health?.auth_mode === "forward-auth"}
     <p class="text-muted mt-2 text-sm leading-6">
       This instance trusts the reverse proxy in front of it. There is no token to enter here; the
-      proxy adds <code>Remote-User</code> to every request.
+      proxy adds <code>Remote-User</code> to every request, and the app bootstraps a server-side session
+      for state-changing requests.
     </p>
   {:else}
     <p class="text-muted mt-2 text-sm leading-6">
-      This instance uses a static bearer token. Paste <code>MEM2_TOKEN</code> here, or use an API
-      key from <a href={resolve("/keys")}>Keys</a>. The value stays in this browser's localStorage.
+      This instance uses a static bearer token. Paste <code>MEM2_TOKEN</code> here. It is exchanged for
+      an opaque server-side session: the browser keeps only an HttpOnly session cookie, never the token
+      itself. API keys are for collectors and the browser extension, not for web sign-in.
     </p>
   {/if}
 
@@ -126,7 +142,7 @@
     <input
       type="password"
       class="field min-w-52 flex-1"
-      placeholder="bearer token or API key"
+      placeholder="MEM2_TOKEN or OIDC access token"
       autocomplete="off"
       bind:value={tokenDraft}
       aria-label="bearer token"
@@ -134,15 +150,19 @@
     <Button type="submit" variant="primary" disabled={saving}>
       {saving ? "Checking…" : "Use token"}
     </Button>
-    <Button onclick={forget}>Forget</Button>
+    <Button onclick={forget}>Sign out</Button>
   </form>
+
+  {#if sessionError}
+    <div class="mt-3"><Alert variant="error">{sessionError}</Alert></div>
+  {/if}
 
   {#if meError}
     <div class="mt-3">
       <Alert variant="error">
         {meError}
         {#if authError}
-          · sign in above, or use an API key from <a href={resolve("/keys")}>Keys</a>{/if}
+          · sign in above{/if}
       </Alert>
     </div>
   {:else if me}

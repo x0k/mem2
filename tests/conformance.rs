@@ -6,6 +6,7 @@
 //! assertions, not a private copy of them.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use mem2::capture::{self, Request};
@@ -412,6 +413,44 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .is_none()
     );
     assert_eq!(store.counts().await?.documents, 0);
+
+    // Sessions are opaque, hashed at rest, bound to one user, and deletable.
+    let session = store
+        .create_session(
+            alice.id,
+            Duration::from_secs(3_600),
+            Duration::from_secs(7_200),
+            "credential-fingerprint".to_string(),
+        )
+        .await?;
+    assert_eq!(session.id.len(), 64);
+    assert_eq!(session.csrf.len(), 64);
+    let live = store
+        .session_record(session.id.clone(), Duration::from_secs(3_600))
+        .await?
+        .expect("the new session is live");
+    assert_eq!(live.user.id, alice.id);
+    assert_eq!(live.csrf_hash, mem2::store::hash_secret(&session.csrf));
+    assert_eq!(live.auth_fingerprint, "credential-fingerprint");
+
+    let rotated = store
+        .rotate_session_csrf(session.id.clone())
+        .await?
+        .expect("a live session rotates");
+    assert_ne!(rotated, session.csrf);
+    let live = store
+        .session_record(session.id.clone(), Duration::from_secs(3_600))
+        .await?
+        .expect("the session survives rotation");
+    assert_eq!(live.csrf_hash, mem2::store::hash_secret(&rotated));
+
+    assert!(store.delete_session(session.id.clone()).await?);
+    assert!(
+        store
+            .session_record(session.id, Duration::from_secs(3_600))
+            .await?
+            .is_none()
+    );
     Ok(())
 }
 
@@ -437,7 +476,7 @@ async fn postgres_satisfies_the_store_contract() {
     // Leave the migrations, `meta`, the default user and the `sequence` row in
     // place; only the document data is disposable.
     sqlx::query(
-        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, document
+        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document
          RESTART IDENTITY CASCADE",
     )
     .execute(store.pool())

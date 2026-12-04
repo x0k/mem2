@@ -3,9 +3,30 @@
 Every route except `/health`, the SPA shell and its bundled assets requires
 authentication. In the default `static` mode that is
 `Authorization: Bearer <MEM2_TOKEN>`. Within any mode, an API key minted at
-`/api/keys` also works as a bearer token. `oidc` takes a JWT and `forward-auth`
-takes Authelia's `Remote-User` header from a trusted proxy. `/health` reports
-the active mode as `auth_mode`.
+`/api/keys` also works as a bearer token for collectors, scripts and the browser
+extension. `oidc` takes a JWT and `forward-auth` takes Authelia's `Remote-User`
+header from a trusted proxy. `/health` reports the active mode as `auth_mode`.
+
+The bundled SPA uses a server-side session, not a token in web storage.
+`POST /api/session` exchanges `MEM2_TOKEN`, an OIDC JWT, or a forward-auth
+identity for an opaque session id in an `HttpOnly; Secure; SameSite=Strict`
+cookie; the server stores only its SHA-256. API keys are rejected there: a key
+is a collector credential and cannot create a web session. The response body
+carries `csrf_token`, whose SHA-256 is stored in the session row.
+
+Every unsafe request authenticated by the session cookie must echo that token in
+`X-Mem2-CSRF`. Bearer requests are exempt because a browser does not attach them
+automatically. A forward-auth request without a session is safe-only; the SPA
+bootstraps a session before mutating. `GET /api/session` rotates and returns a
+fresh CSRF token for an existing session, and `DELETE /api/session` deletes the
+row and clears the cookie. Sessions expire after an idle period
+(`MEM2_SESSION_IDLE_SECS`, default 12 hours) or an absolute lifetime
+(`MEM2_SESSION_MAX_SECS`, default 30 days). In `static` mode a session is bound
+to a fingerprint of `MEM2_TOKEN`, so rotating the token signs every browser out;
+OIDC and forward-auth sessions have no comparable shared secret.
+
+`/api/keys` is session-only: a leaked collector key cannot mint or revoke other
+keys. Scripts and the browser extension keep using `Authorization` directly.
 
 The SPA is served at `/`; client-side routes (`/document/{id}`, `/labels`,
 `/keys`, `/account`, `/auth/callback`) fall back to the same shell, so a deep
@@ -25,9 +46,12 @@ link or a reload works. Unknown API and asset paths still answer `404`.
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
 | `POST /documents/{id}/tags` | `{"label"}`: add a manual tag (`kind=user`). |
 | `DELETE /documents/{id}/tags?kind=user&label=…` | Remove one tag from a document. |
-| `GET /api/keys` | List the caller's keys (never the secret). |
-| `POST /api/keys` | `{"name"}`: mint a key; the response carries `secret` once. |
-| `DELETE /api/keys/{id}` | Revoke a key; the next request using it is rejected. |
+| `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |
+| `GET /api/session` | Rotate and return the CSRF token for an existing session. |
+| `DELETE /api/session` | Delete the server-side session and clear the cookie. |
+| `GET /api/keys` | List the caller's keys (never the secret); session-only. |
+| `POST /api/keys` | `{"name"}`: mint a key; the response carries `secret` once; session-only. |
+| `DELETE /api/keys/{id}` | Revoke a key; the next request using it is rejected; session-only. |
 | `GET /api/me` | The identity behind the current credentials and the auth mode. |
 | `POST /admin/requeue` | Requeue chunks that are not pending. |
 
@@ -77,8 +101,10 @@ hybrid falls back to full text with `degraded: true` and an explanatory note.
 
 `POST /api/keys` returns `{"secret": "mem2_…", "key": {…}}`. The secret is the
 only copy: the database stores a SHA-256 hash and a short prefix for display.
-A key authenticates in every auth mode and is checked on each request, so
-`DELETE /api/keys/{id}` takes effect immediately rather than at the next login.
+A key authenticates as a bearer credential in every auth mode and is checked on
+each request, so `DELETE /api/keys/{id}` takes effect immediately rather than at
+the next login. Managing keys requires a browser session; an API key cannot list,
+mint or revoke keys.
 
 Tags written by the tagging worker are derived from the document body and are
 replaced whenever it is captured again. A tag added through

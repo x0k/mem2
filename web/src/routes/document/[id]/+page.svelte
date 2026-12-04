@@ -44,23 +44,23 @@
       tagError = "";
       docQuery.run(id);
     },
-    onFailure (failure) {
+    onFailure(failure) {
       tagError = failureText(failure);
     },
   });
 
   const removeTagTask = createTask({
-    execute (signal: AbortSignal, tag: Tag)  {
+    execute(signal: AbortSignal, tag: Tag) {
       const params = new URLSearchParams({ kind: tag.kind, label: tag.label });
       return api(`/documents/${encodeURIComponent(id)}/tags?${params.toString()}`, {
         method: "DELETE",
         signal,
       });
     },
-    onSuccess () {
-      docQuery.run(id)
+    onSuccess() {
+      docQuery.run(id);
     },
-    onFailure (failure) {
+    onFailure(failure) {
       tagError = failureText(failure);
     },
   });
@@ -68,10 +68,10 @@
   const deleteTask = createTask({
     execute: (signal: AbortSignal) =>
       api(`/documents/${encodeURIComponent(id)}`, { method: "DELETE", signal }),
-    onSuccess ()  {
+    onSuccess() {
       void goto(resolve("/"));
     },
-    onFailure (failure) {
+    onFailure(failure) {
       tagError = failureText(failure);
     },
   });

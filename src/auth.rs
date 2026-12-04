@@ -18,7 +18,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderValue, header};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
@@ -197,6 +199,73 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Result<&str, AuthError> {
         return Err(AuthError::Unauthorized("invalid Authorization header"));
     }
     Ok(token)
+}
+
+/// The browser's session cookie. Its value is an opaque, high-entropy session
+/// id; the server stores only its SHA-256, so a database leak does not hand out
+/// working sessions. `HttpOnly` keeps it out of `document.cookie`, and the
+/// `__Host-` prefix stops a sibling subdomain from shadowing it with a `Domain`
+/// cookie of the same name.
+pub(crate) const SESSION_COOKIE: &str = "__Host-mem2_session";
+
+/// The header carrying the session-bound CSRF token. The token is not a
+/// credential: it proves that a script on this origin made the request, because
+/// a cross-site form cannot set a custom header.
+pub(crate) const CSRF_HEADER: &str = "x-mem2-csrf";
+
+/// True when the `X-Mem2-CSRF` header hashes to the session's stored value. The
+/// comparison is constant-time so a mismatch does not leak the hash byte by byte.
+pub(crate) fn csrf_matches(expected_hash: &str, headers: &HeaderMap) -> bool {
+    let Some(presented) = headers
+        .get(CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    matches(expected_hash, &crate::store::hash_secret(presented))
+}
+
+/// A `Set-Cookie` value for the browser session. There is no `Max-Age`: the
+/// cookie ends with the browser session, while the server row enforces both the
+/// idle and absolute deadlines.
+pub(crate) fn session_cookie(id: &str) -> HeaderValue {
+    let value = format!(
+        "{SESSION_COOKIE}={}; HttpOnly; Secure; SameSite=Strict; Path=/",
+        URL_SAFE_NO_PAD.encode(id)
+    );
+    HeaderValue::from_str(&value).expect("a base64url session id is a valid cookie value")
+}
+
+/// A `Set-Cookie` value that removes the browser session immediately.
+pub(crate) fn clear_session_cookie() -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
+    ))
+    .expect("the clearing cookie is a valid header value")
+}
+
+/// The opaque session id from the request's cookie, decoded and bounded before
+/// it reaches the store. The id is not a credential in itself: the server only
+/// accepts one that hashes to a live row.
+pub(crate) fn session_id(headers: &HeaderMap) -> Option<String> {
+    let encoded = cookie_value(headers, SESSION_COOKIE)?;
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    let id = String::from_utf8(bytes).ok()?;
+    (!id.is_empty() && id.len() <= 256).then_some(id)
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name).then_some(value)
+        })
+        .next()
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -506,7 +575,6 @@ const TEST_JWKS: &str = r#"{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
     use jsonwebtoken::{EncodingKey, Header as JwtHeader, encode};
     use std::collections::HashMap;
 
@@ -583,6 +651,43 @@ mod tests {
             .is_err()
         );
         assert!(auth.authenticate(&HeaderMap::new(), None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_cookie_is_not_a_bearer_token() {
+        let auth = Authenticator::from_config(&config(&[("MEM2_TOKEN", "a-test-token-value")]));
+        let cookie = format!(
+            "{}={}",
+            SESSION_COOKIE,
+            URL_SAFE_NO_PAD.encode("a-test-token-value")
+        );
+
+        // The cookie is an opaque session id now. Only the session store may
+        // resolve it; the token authenticator never looks at it.
+        assert!(
+            auth.authenticate(&headers(&[("cookie", &cookie)]), None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn csrf_matches_the_session_bound_hash() {
+        let token = "csrf-token-for-tests";
+        let hash = crate::store::hash_secret(token);
+
+        assert!(csrf_matches(&hash, &headers(&[(CSRF_HEADER, &token)])));
+        assert!(!csrf_matches(&hash, &HeaderMap::new()));
+        assert!(!csrf_matches(
+            &hash,
+            &headers(&[(CSRF_HEADER, "wrong-token")])
+        ));
+        // An empty header is never a valid token, even if a row somehow held the
+        // hash of an empty string.
+        assert!(!csrf_matches(
+            &crate::store::hash_secret(""),
+            &headers(&[(CSRF_HEADER, "")])
+        ));
     }
 
     #[tokio::test]

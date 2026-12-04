@@ -34,6 +34,10 @@ impl ApiError {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
     }
 
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
@@ -92,6 +96,7 @@ mod tests {
         let cases = [
             ApiError::bad_request("x"),
             ApiError::unauthorized("x"),
+            ApiError::forbidden("x"),
             ApiError::not_found("x"),
             ApiError::service_unavailable("x"),
             ApiError::internal("x"),
@@ -99,6 +104,7 @@ mod tests {
         let statuses = [
             StatusCode::BAD_REQUEST,
             StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             StatusCode::NOT_FOUND,
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::INTERNAL_SERVER_ERROR,

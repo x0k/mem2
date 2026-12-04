@@ -18,6 +18,8 @@ Under NixOS the same variables come from `Environment=` plus an
 | `MEM2_OIDC_AUDIENCE` | — | OIDC only. Expected `aud` claim. |
 | `MEM2_OIDC_CLIENT_ID` | — | OIDC only. Browser client id used by the SPA login. |
 | `MEM2_TRUSTED_PROXIES` | — | Forward-auth only. Comma-separated exact proxy IPs, e.g. `127.0.0.1,::1`. |
+| `MEM2_SESSION_IDLE_SECS` | `43200` | Browser session idle timeout (12 hours). Must not exceed the absolute lifetime. |
+| `MEM2_SESSION_MAX_SECS` | `2592000` | Absolute browser session lifetime (30 days). |
 
 `static` keeps the original bearer-token behaviour. `oidc` fetches the issuer's
 `/.well-known/openid-configuration` and JWKS, then verifies `iss`, `aud` and
@@ -25,6 +27,13 @@ Under NixOS the same variables come from `Environment=` plus an
 appears. `forward-auth` reads Authelia's `Remote-User` header, but only from the
 socket peer addresses in `MEM2_TRUSTED_PROXIES` — `X-Forwarded-For` is not
 trusted. `/health` reports the active mode in `auth_mode`.
+
+The web UI signs in through `POST /api/session` and then uses an opaque
+server-side session cookie; API keys stay collector credentials and cannot
+create a session. Sessions expire after `MEM2_SESSION_IDLE_SECS` without a
+request or `MEM2_SESSION_MAX_SECS` after creation, whichever comes first. In
+`static` mode the session is also tied to `MEM2_TOKEN`, so rotating the token
+signs every browser out. See [`api.md`](api.md) for the CSRF header contract.
 
 ## Core
 

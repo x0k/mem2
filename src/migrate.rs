@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Schema version this binary writes. Stored in `PRAGMA user_version` (for the
 /// migration ladder) and mirrored in `meta.schema_version` (for humans and
 /// `sqlite3 data/mem2.db 'select * from meta'`).
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const KEY_SCHEMA_VERSION: &str = "schema_version";
 pub const KEY_EMBEDDING_MODEL: &str = "embedding_model";
@@ -287,6 +287,26 @@ CREATE INDEX api_key_user ON api_key (user_id, created_at);
 UPDATE meta SET value = '5' WHERE key = 'schema_version';
 "#;
 
+/// Browser sessions. The primary key is the SHA-256 of the cookie value, so a
+/// database leak does not hand out working sessions. `csrf_hash` is the SHA-256
+/// of the CSRF token the SPA keeps in memory; the plaintext is never stored.
+/// `expires_at` is the absolute lifetime, `last_seen_at` the idle clock.
+const MIGRATION_6: &str = r#"
+CREATE TABLE web_session (
+  id               TEXT    NOT NULL PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  csrf_hash        TEXT    NOT NULL,
+  auth_fingerprint TEXT    NOT NULL DEFAULT '',
+  created_at       TEXT    NOT NULL,
+  last_seen_at     TEXT    NOT NULL,
+  expires_at       TEXT    NOT NULL
+);
+CREATE INDEX web_session_user   ON web_session (user_id, created_at);
+CREATE INDEX web_session_expiry ON web_session (expires_at);
+
+UPDATE meta SET value = '6' WHERE key = 'schema_version';
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
 
 /// Registers sqlite-vec as an automatic extension: every new connection gets it,
@@ -437,6 +457,11 @@ fn apply_migrations(conn: &Connection, expect: &Expect, from: i64) -> Result<()>
         tx.execute_batch(&migration_5_vec(expect.dim))
             .context("apply migration 5 (chunk_vec user metadata)")?;
         record(&tx, 5)?;
+    }
+    if from < 6 {
+        tx.execute_batch(MIGRATION_6)
+            .context("apply migration 6 (web sessions)")?;
+        record(&tx, 6)?;
     }
     tx.commit().context("commit migrations")?;
     Ok(())
@@ -778,8 +803,8 @@ mod tests {
         let conn = open(path.to_str().unwrap(), &expect(8)).unwrap();
         assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
         assert_eq!(
-            get_meta(&conn, KEY_SCHEMA_VERSION).unwrap().as_deref(),
-            Some("5")
+            get_meta(&conn, KEY_SCHEMA_VERSION).unwrap(),
+            Some(SCHEMA_VERSION.to_string())
         );
         let indexed: i64 = conn
             .query_row(

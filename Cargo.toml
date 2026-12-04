@@ -10,6 +10,7 @@ license = "MIT"
 anyhow = "1"
 async-trait = "0.1.92"
 axum = "0.8"
+base64 = "0.22"
 bytemuck = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dotenvy = "0.15"
@@ -50,7 +51,6 @@ url = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
 
 [dev-dependencies]
-base64 = "0.22"
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 

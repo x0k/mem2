@@ -136,15 +136,22 @@ pub struct NewApiKey {
     pub key: ApiKey,
 }
 
-/// SHA-256 of a presented API key, lowercase hex.
+/// SHA-256 of a high-entropy secret, lowercase hex.
 ///
-/// Keys are high-entropy random strings, so a fast hash is right here: unlike a
-/// password there is nothing to brute-force, and storing the plaintext would turn
-/// one database leak into every integration's credentials.
-pub fn hash_api_key(secret: &str) -> String {
+/// API keys and session ids are random, high-entropy values, so a fast hash is
+/// right: there is nothing to brute-force, and storing plaintext would turn one
+/// database leak into working credentials. The same helper hashes CSRF tokens,
+/// which are also random and only ever need equality checks.
+pub fn hash_secret(secret: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+/// SHA-256 of a presented API key. Kept as a named wrapper because key hashing is
+/// part of the public store API and tests use it directly.
+pub fn hash_api_key(secret: &str) -> String {
+    hash_secret(secret)
 }
 
 /// Creates a key owned by `user_id` and returns the secret exactly once.
@@ -249,6 +256,142 @@ pub fn revoke_api_key(conn: &Connection, user_id: i64, id: &str) -> Result<bool>
             params![time::now_iso(), id, user_id],
         )
         .context("revoke api key")?;
+    Ok(changed > 0)
+}
+
+/// A live browser session, joined to the user it belongs to. `csrf_hash` is the
+/// only form of the CSRF token the database keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub user: User,
+    pub csrf_hash: String,
+    /// Hash of the credential that created the session, when that credential can
+    /// rotate (the static token). An empty value means "not bound".
+    pub auth_fingerprint: String,
+    pub expires_at: String,
+}
+
+/// A freshly created session. `id` and `csrf` are the only plaintext copies and
+/// both are returned to the caller exactly once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSession {
+    pub id: String,
+    pub csrf: String,
+    pub expires_at: String,
+}
+
+/// 256 random bits, rendered as hex. Two UUIDv4s avoid a second randomness
+/// dependency and are long enough that guessing a session id is pointless.
+fn new_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Creates a session for `user_id`. Expired and idle rows are purged first, so
+/// the table does not grow forever on a long-running instance.
+pub fn create_session(
+    conn: &Connection,
+    user_id: i64,
+    idle: Duration,
+    max: Duration,
+    auth_fingerprint: &str,
+) -> Result<NewSession> {
+    let now = time::now_iso();
+    let idle_cutoff = time::in_secs(-(idle.as_secs() as i64));
+    conn.execute(
+        "DELETE FROM web_session WHERE expires_at <= ?1 OR last_seen_at <= ?2",
+        params![now, idle_cutoff],
+    )
+    .context("purge expired sessions")?;
+
+    let id = new_secret();
+    let csrf = new_secret();
+    let expires_at = time::in_secs(max.as_secs() as i64);
+    conn.execute(
+        "INSERT INTO web_session
+             (id, user_id, csrf_hash, auth_fingerprint, created_at, last_seen_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+        params![
+            hash_secret(&id),
+            user_id,
+            hash_secret(&csrf),
+            auth_fingerprint,
+            now,
+            expires_at
+        ],
+    )
+    .context("insert session")?;
+    Ok(NewSession {
+        id,
+        csrf,
+        expires_at,
+    })
+}
+
+/// Looks up a session and touches its idle clock. Returns `None` when the id is
+/// unknown, past its absolute expiry, or idle for longer than `idle`.
+pub fn session_record(conn: &Connection, id: &str, idle: Duration) -> Result<Option<Session>> {
+    let hash = hash_secret(id);
+    let now = time::now_iso();
+    let idle_cutoff = time::in_secs(-(idle.as_secs() as i64));
+    let found = conn
+        .query_row(
+            "SELECT u.id, u.issuer, u.subject, u.display_name, s.csrf_hash,
+                    s.auth_fingerprint, s.expires_at
+             FROM web_session s JOIN user u ON u.id = s.user_id
+             WHERE s.id = ?1 AND s.expires_at > ?2 AND s.last_seen_at > ?3",
+            params![hash, now, idle_cutoff],
+            |r| {
+                Ok(Session {
+                    user: User {
+                        id: r.get(0)?,
+                        issuer: r.get(1)?,
+                        subject: r.get(2)?,
+                        display_name: r.get(3)?,
+                    },
+                    csrf_hash: r.get(4)?,
+                    auth_fingerprint: r.get(5)?,
+                    expires_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .context("look up session")?;
+
+    if found.is_some() {
+        conn.execute(
+            "UPDATE web_session SET last_seen_at = ?1 WHERE id = ?2",
+            params![now, hash],
+        )
+        .context("touch session")?;
+    }
+    Ok(found)
+}
+
+/// Replaces a session's CSRF token and returns the new plaintext. `None` means
+/// the session is gone, so the caller can answer 401 instead of 204.
+pub fn rotate_session_csrf(conn: &Connection, id: &str) -> Result<Option<String>> {
+    let csrf = new_secret();
+    let changed = conn
+        .execute(
+            "UPDATE web_session SET csrf_hash = ?1 WHERE id = ?2",
+            params![hash_secret(&csrf), hash_secret(id)],
+        )
+        .context("rotate session csrf")?;
+    Ok((changed > 0).then_some(csrf))
+}
+
+/// Deletes a session. Returns false when the id was already gone.
+pub fn delete_session(conn: &Connection, id: &str) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "DELETE FROM web_session WHERE id = ?1",
+            params![hash_secret(id)],
+        )
+        .context("delete session")?;
     Ok(changed > 0)
 }
 

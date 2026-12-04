@@ -5,13 +5,13 @@
 //! the only place the process takes the connection mutex. Nothing here talks to the
 //! embedding endpoint except query embedding for semantic and hybrid search.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, routing::get};
@@ -42,6 +42,28 @@ pub const MAX_LIMIT: u32 = 200;
 /// so there is exactly one place where an identity becomes a database user.
 #[derive(Debug, Clone, Copy)]
 pub struct CurrentUser(pub i64);
+
+/// How the request was authenticated. `/api/keys` is session-only, and `/api/me`
+/// reports this so the SPA can tell a browser session from a script token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthKind {
+    /// `Authorization: Bearer …`: `MEM2_TOKEN`, an OIDC JWT, or an API key.
+    Bearer,
+    /// The server-side browser session cookie.
+    Session,
+    /// `Remote-User` from a trusted reverse proxy.
+    ForwardAuth,
+}
+
+impl AuthKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bearer => "bearer",
+            Self::Session => "session",
+            Self::ForwardAuth => "forward-auth",
+        }
+    }
+}
 
 /// Everything the handlers need: cheap to clone, and cloned per blocking task so
 /// the connection mutex is never held across an await.
@@ -106,6 +128,13 @@ impl<E: EmbedSource> AppState<E> {
 
 /// Build the router. Separate from `serve` so tests can call handlers directly.
 pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
+    // API keys are managed from a browser session only: a leaked collector key
+    // must not be able to mint or revoke other keys.
+    let keys = Router::new()
+        .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
+        .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
+        .route_layer(axum::middleware::from_fn(require_session));
+
     // axum 0.8 path syntax is `{param}`.
     let api = Router::new()
         .route("/capture", axum::routing::post(capture_route::<E>))
@@ -123,14 +152,24 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             "/documents/{id}/tags",
             axum::routing::post(add_document_tag_route::<E>).delete(remove_document_tag_route::<E>),
         )
-        .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
-        .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
+        .merge(keys)
         .route("/api/me", get(me::<E>))
         .route("/admin/requeue", axum::routing::post(requeue::<E>));
 
     let open = Router::new()
         .route("/health", get(health::<E>))
-        .route("/", get(index::<E>));
+        .route("/", get(index::<E>))
+        // The session route authenticates by itself: it has to accept a bearer
+        // token before a cookie exists, and it clears a cookie that may already be
+        // invalid. Everything else under `/api/` goes through `require_auth`.
+        // `POST` is the login/bootstrap step; `GET` refreshes the CSRF token for
+        // an existing session; `DELETE` is an idempotent sign-out.
+        .route(
+            "/api/session",
+            get(get_session::<E>)
+                .post(create_session::<E>)
+                .delete(delete_session::<E>),
+        );
 
     Router::new()
         .merge(open)
@@ -163,51 +202,274 @@ async fn require_auth<E: EmbedSource>(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
 
-    let authenticated = match state.auth.authenticate(req.headers(), peer).await {
+    // An explicit `Authorization` header always takes the token path, even if a
+    // session cookie is also present: a bad bearer is never rescued by a good
+    // session. Only requests without one may use the session cookie.
+    let resolved = if req.headers().contains_key(header::AUTHORIZATION) {
+        match principal_for_bearer(&state, req.headers(), peer).await {
+            Ok(principal) => (principal, AuthKind::Bearer, None),
+            Err(error) => return auth_failure(error),
+        }
+    } else if let Some((principal, csrf_hash)) = session_principal(&state, req.headers()).await {
+        (principal, AuthKind::Session, Some(csrf_hash))
+    } else {
+        match state.auth.authenticate(req.headers(), peer).await {
+            Ok(principal) => (principal, AuthKind::ForwardAuth, None),
+            Err(error) => return auth_failure(error),
+        }
+    };
+    let (principal, kind, csrf_hash) = resolved;
+
+    if !req.method().is_safe() {
+        let allowed = match kind {
+            // Bearer clients are not CSRF-prone: the browser does not attach the
+            // credential automatically.
+            AuthKind::Bearer => true,
+            AuthKind::Session => csrf_hash
+                .as_deref()
+                .is_some_and(|hash| crate::auth::csrf_matches(hash, req.headers())),
+            // Forward-auth has no session-bound token to echo. The SPA creates a
+            // session with `POST /api/session` first; scripts should use an API
+            // key, which is exempt as a bearer credential.
+            AuthKind::ForwardAuth => false,
+        };
+        if !allowed {
+            return ApiError::forbidden("missing or invalid X-Mem2-CSRF header").into_response();
+        }
+    }
+
+    // Materialise the user before any handler writes a document: the foreign key
+    // needs a row, and the first request from a new identity does not otherwise
+    // have one.
+    let user = state
+        .store
+        .ensure_user(
+            principal.issuer.clone(),
+            principal.id.clone(),
+            principal.display_name.clone(),
+        )
+        .await;
+    match user {
+        Ok(user) => {
+            req.extensions_mut().insert(CurrentUser(user.id));
+            req.extensions_mut().insert(principal);
+            req.extensions_mut().insert(kind);
+            next.run(req).await
+        }
+        Err(e) => {
+            tracing::error!("could not resolve the authenticated user: {e:#}");
+            ApiError::internal("could not resolve the authenticated user").into_response()
+        }
+    }
+}
+
+/// Rejects every route that is not authenticated by a browser session. The
+/// `/api/keys` routes sit behind this so an API key cannot mint another key.
+async fn require_session(req: Request, next: Next) -> Response {
+    if req.extensions().get::<AuthKind>() == Some(&AuthKind::Session) {
+        next.run(req).await
+    } else {
+        ApiError::forbidden("API keys are managed from a browser session").into_response()
+    }
+}
+
+/// The credential a session is bound to, when that credential can rotate. In
+/// static mode, changing `MEM2_TOKEN` therefore signs every browser out; OIDC
+/// and forward-auth sessions have no comparable secret and are bound to nothing.
+fn session_fingerprint(cfg: &Config) -> String {
+    match cfg.auth_mode {
+        crate::config::AuthMode::Static => cfg
+            .static_token()
+            .map(crate::store::hash_secret)
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Resolves an existing browser session from the cookie. Returns the principal
+/// and the CSRF hash the middleware needs for unsafe requests.
+async fn session_principal<E: EmbedSource>(
+    state: &AppState<E>,
+    headers: &HeaderMap,
+) -> Option<(Principal, String)> {
+    let id = crate::auth::session_id(headers)?;
+    match state
+        .store
+        .session_record(id.clone(), state.cfg.session_idle)
+        .await
+    {
+        Ok(Some(session)) => {
+            if session.auth_fingerprint != session_fingerprint(&state.cfg) {
+                let _ = state.store.delete_session(id).await;
+                return None;
+            }
+            Some((
+                Principal {
+                    id: session.user.subject,
+                    issuer: session.user.issuer,
+                    display_name: session.user.display_name,
+                },
+                session.csrf_hash,
+            ))
+        }
+        Ok(None) => None,
+        Err(error) => {
+            tracing::error!("could not look up a session: {error:#}");
+            None
+        }
+    }
+}
+
+/// Resolves an `Authorization: Bearer` credential, trying the configured mode
+/// first and then the API-key store.
+async fn principal_for_bearer<E: EmbedSource>(
+    state: &AppState<E>,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> Result<Principal, AuthError> {
+    match state.auth.authenticate(headers, peer).await {
         Ok(principal) => Ok(principal),
         // A bearer token can also be one of the user's API keys. It is checked
         // only after the configured mode rejected it, so `MEM2_TOKEN`, an OIDC
         // JWT and forward-auth keep their exact meaning; the store lookup also
         // filters `revoked_at`, which is what makes revocation immediate.
-        Err(AuthError::Unauthorized(message)) => {
-            match api_key_principal(&state, req.headers()).await {
-                Some(principal) => Ok(principal),
-                None => Err(AuthError::Unauthorized(message)),
-            }
-        }
+        Err(AuthError::Unauthorized(message)) => match api_key_principal(state, headers).await {
+            Some(principal) => Ok(principal),
+            None => Err(AuthError::Unauthorized(message)),
+        },
         Err(error) => Err(error),
+    }
+}
+
+fn auth_failure(error: AuthError) -> Response {
+    match error {
+        AuthError::Unauthorized(message) => ApiError::unauthorized(message).into_response(),
+        AuthError::Unavailable(message) => ApiError::service_unavailable(message).into_response(),
+    }
+}
+
+/// `POST /api/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT
+/// or a forward-auth identity) into an opaque server-side session. API keys are
+/// deliberately not accepted here: they are for collectors, not for creating a
+/// browser session.
+async fn create_session<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    req: Request,
+) -> Response {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let principal = match state.auth.authenticate(req.headers(), peer).await {
+        Ok(principal) => principal,
+        Err(error) => return auth_failure(error),
     };
 
-    match authenticated {
-        Ok(principal) => {
-            // Materialise the user before any handler writes a document: the
-            // foreign key needs a row, and the first request from a new identity
-            // does not otherwise have one.
-            let user = state
-                .store
-                .ensure_user(
-                    principal.issuer.clone(),
-                    principal.id.clone(),
-                    principal.display_name.clone(),
-                )
-                .await;
-            match user {
-                Ok(user) => {
-                    req.extensions_mut().insert(CurrentUser(user.id));
-                    req.extensions_mut().insert(principal);
-                    next.run(req).await
-                }
-                Err(e) => {
-                    tracing::error!("could not resolve the authenticated user: {e:#}");
-                    ApiError::internal("could not resolve the authenticated user").into_response()
-                }
-            }
+    let user = match state
+        .store
+        .ensure_user(
+            principal.issuer.clone(),
+            principal.id.clone(),
+            principal.display_name.clone(),
+        )
+        .await
+    {
+        Ok(user) => user,
+        Err(e) => {
+            tracing::error!("could not resolve the authenticated user: {e:#}");
+            return ApiError::internal("could not resolve the authenticated user").into_response();
         }
-        Err(AuthError::Unauthorized(message)) => ApiError::unauthorized(message).into_response(),
-        Err(AuthError::Unavailable(message)) => {
-            ApiError::service_unavailable(message).into_response()
+    };
+
+    // Logging in from an existing browser rotates the session rather than
+    // layering a second cookie on top of it.
+    if let Some(old) = crate::auth::session_id(req.headers()) {
+        let _ = state.store.delete_session(old).await;
+    }
+
+    let session = match state
+        .store
+        .create_session(
+            user.id,
+            state.cfg.session_idle,
+            state.cfg.session_max,
+            session_fingerprint(&state.cfg),
+        )
+        .await
+    {
+        Ok(session) => session,
+        Err(e) => {
+            tracing::error!("could not create a session: {e:#}");
+            return ApiError::internal("could not create a session").into_response();
+        }
+    };
+
+    let mut response = Json(serde_json::json!({
+        "csrf_token": session.csrf,
+        "expires_at": session.expires_at,
+    }))
+    .into_response();
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, crate::auth::session_cookie(&session.id));
+    response
+}
+
+/// `GET /api/session` — refresh the CSRF token for an existing session. The
+/// plaintext token exists only in this response; the row keeps its hash.
+async fn get_session<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(id) = crate::auth::session_id(&headers) else {
+        return ApiError::unauthorized("no session").into_response();
+    };
+    let session = match state
+        .store
+        .session_record(id.clone(), state.cfg.session_idle)
+        .await
+    {
+        Ok(Some(session)) => session,
+        Ok(None) => return ApiError::unauthorized("invalid or expired session").into_response(),
+        Err(e) => {
+            tracing::error!("could not look up a session: {e:#}");
+            return ApiError::internal("could not resolve the session").into_response();
+        }
+    };
+    if session.auth_fingerprint != session_fingerprint(&state.cfg) {
+        let _ = state.store.delete_session(id).await;
+        return ApiError::unauthorized("invalid or expired session").into_response();
+    }
+    match state.store.rotate_session_csrf(id).await {
+        Ok(Some(csrf)) => Json(serde_json::json!({
+            "csrf_token": csrf,
+            "expires_at": session.expires_at,
+        }))
+        .into_response(),
+        Ok(None) => ApiError::unauthorized("invalid or expired session").into_response(),
+        Err(e) => {
+            tracing::error!("could not rotate the session CSRF token: {e:#}");
+            ApiError::internal("could not refresh the session").into_response()
         }
     }
+}
+
+/// `DELETE /api/session` — delete the server-side session and clear the cookie.
+/// Idempotent: clearing an absent or expired session is not an error.
+async fn delete_session<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(id) = crate::auth::session_id(&headers) {
+        if let Err(e) = state.store.delete_session(id).await {
+            tracing::warn!("could not delete a session: {e:#}");
+        }
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, crate::auth::clear_session_cookie());
+    response
 }
 
 /// Resolves `Authorization: Bearer mem2_…` as an API key.
@@ -667,11 +929,13 @@ async fn revoke_key<E: EmbedSource>(
     }
 }
 
-/// `GET /api/me` — the identity behind the current bearer token or proxy header.
+/// `GET /api/me` — the identity behind the current bearer token, session cookie
+/// or proxy header.
 async fn me<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
     Extension(principal): Extension<Principal>,
+    Extension(kind): Extension<AuthKind>,
 ) -> Response {
     Json(serde_json::json!({
         "user": {
@@ -681,6 +945,7 @@ async fn me<E: EmbedSource>(
             "display_name": principal.display_name,
         },
         "auth_mode": state.cfg.auth_mode.as_str(),
+        "auth": kind.as_str(),
     }))
     .into_response()
 }
@@ -1022,6 +1287,24 @@ mod tests {
             .unwrap()
     }
 
+    /// The `name=value` part of each `Set-Cookie` header, joined for a request.
+    fn set_cookies(response: &Response) -> Vec<String> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| {
+                value
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
     /// A request authenticated by the forward-auth middleware, as if it arrived
     /// from the trusted 127.0.0.1 proxy for `user`.
     fn forward(method: &str, path: &str, user: &str, body: Option<String>) -> Request<Body> {
@@ -1033,6 +1316,59 @@ mod tests {
             .unwrap();
         req.extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))));
+        req
+    }
+
+    /// Creates a browser session through the public endpoint and returns the
+    /// `Cookie` header and CSRF token a browser would keep.
+    async fn session_for_token(app: &Router, token: &str) -> (String, String) {
+        let created = call(
+            app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let cookie = set_cookies(&created).join("; ");
+        let body = json_of(created).await;
+        (cookie, body["csrf_token"].as_str().unwrap().to_string())
+    }
+
+    /// A forward-auth session: the proxy identity bootstraps it, then the
+    /// browser uses the cookie exactly like a token login.
+    async fn session_for_forward(app: &Router, user: &str) -> (String, String) {
+        let created = call(app, forward("POST", "/api/session", user, None)).await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let cookie = set_cookies(&created).join("; ");
+        let body = json_of(created).await;
+        (cookie, body["csrf_token"].as_str().unwrap().to_string())
+    }
+
+    /// A request carrying a session cookie, plus the CSRF header when the method
+    /// is unsafe.
+    fn with_session(
+        method: &str,
+        path: &str,
+        cookie: &str,
+        csrf: &str,
+        body: Option<String>,
+    ) -> Request<Body> {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("cookie", cookie)
+            .body(body.map(Body::from).unwrap_or_else(Body::empty))
+            .unwrap();
+        if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+            req.headers_mut().insert(
+                crate::auth::CSRF_HEADER,
+                HeaderValue::from_str(csrf).unwrap(),
+            );
+        }
         req
     }
 
@@ -1082,6 +1418,211 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn the_session_route_creates_and_clears_a_server_session() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let created = call(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let headers: Vec<String> = created
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect();
+        // One cookie only: the CSRF token lives in the JSON body and in the
+        // session row, never in a JavaScript-readable cookie.
+        assert_eq!(headers.len(), 1, "{headers:?}");
+        let session = &headers[0];
+        assert!(session.starts_with(&format!("{}=", crate::auth::SESSION_COOKIE)));
+        assert!(session.contains("HttpOnly"), "{session}");
+        assert!(session.contains("Secure"), "{session}");
+        assert!(session.contains("SameSite=Strict"), "{session}");
+        assert!(session.contains("Path=/"), "{session}");
+
+        let body = json_of(created).await;
+        let first_csrf = body["csrf_token"].as_str().unwrap().to_string();
+        assert!(!first_csrf.is_empty());
+
+        // The session cookie alone authenticates a safe request, and `/api/me`
+        // says which kind of credential it was.
+        let cookie = session.split(';').next().unwrap().to_string();
+        let me = call(
+            &app,
+            Request::builder()
+                .uri("/api/me")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(me.status(), StatusCode::OK);
+        let me = json_of(me).await;
+        assert_eq!(me["auth"], "session");
+        assert_eq!(me["user"]["subject"], "default");
+
+        // `GET /api/session` refreshes the token; the old one stops working.
+        let refreshed = call(
+            &app,
+            Request::builder()
+                .uri("/api/session")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(refreshed.status(), StatusCode::OK);
+        let refreshed = json_of(refreshed).await;
+        let second_csrf = refreshed["csrf_token"].as_str().unwrap().to_string();
+        assert_ne!(first_csrf, second_csrf);
+
+        let cleared = call(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/session")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+        let cleared: Vec<String> = cleared
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(cleared.len(), 1);
+        assert!(cleared[0].contains("Max-Age=0"), "{}", cleared[0]);
+
+        // The deleted row no longer authenticates, even though the browser may
+        // still have sent the old cookie value.
+        let after = call(
+            &app,
+            Request::builder()
+                .uri("/api/me")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_session_cookie_requires_a_matching_csrf_token_for_unsafe_methods() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
+
+        // A safe request needs no CSRF token.
+        let me = call(&app, with_session("GET", "/api/me", &cookie, &csrf, None)).await;
+        assert_eq!(me.status(), StatusCode::OK);
+
+        // A cross-site form cannot set this header, so its POST is rejected even
+        // though the session cookie is valid.
+        let refused = call(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/keys")
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"laptop"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_of(refused).await["error"], "forbidden");
+
+        // A guessed value is rejected too; the token is not a constant.
+        let guessed = call(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/keys")
+                .header("cookie", &cookie)
+                .header(crate::auth::CSRF_HEADER, "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"laptop"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(guessed.status(), StatusCode::FORBIDDEN);
+
+        // With the session's token the request behaves like a bearer request.
+        let allowed = call(
+            &app,
+            with_session(
+                "POST",
+                "/api/keys",
+                &cookie,
+                &csrf,
+                Some(r#"{"name":"laptop"}"#.to_string()),
+            ),
+        )
+        .await;
+        assert_eq!(allowed.status(), StatusCode::CREATED);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bad_bearer_is_not_rescued_by_a_valid_session() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
+
+        // An explicit but wrong Authorization header takes the bearer path and
+        // fails, even though the cookie alone would have authenticated.
+        let mut req = with_session("GET", "/api/me", &cookie, &csrf, None);
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer wrong-token"),
+        );
+        let refused = call(&app, req).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        // The scheme is mandatory: a bare token is not a bearer credential.
+        let mut req = with_session("GET", "/api/me", &cookie, &csrf, None);
+        req.headers_mut()
+            .insert(header::AUTHORIZATION, HeaderValue::from_str(TOKEN).unwrap());
+        let bare = call(&app, req).await;
+        assert_eq!(bare.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn forward_auth_needs_a_session_for_unsafe_requests() {
+        let cfg = config(&[
+            ("MEM2_AUTH_MODE", "forward-auth"),
+            ("MEM2_TRUSTED_PROXIES", "127.0.0.1"),
+        ]);
+        let app = router(state(cfg, Deterministic::ok()));
+
+        // Safe requests still work with the proxy identity alone.
+        let safe = call(&app, forward("GET", "/tags", "alice", None)).await;
+        assert_eq!(safe.status(), StatusCode::OK);
+
+        // Mutations need the session-bound CSRF token, which only exists after
+        // the SPA bootstraps a session.
+        let refused = call(&app, forward("POST", "/admin/requeue", "alice", None)).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+        let (cookie, csrf) = session_for_forward(&app, "alice").await;
+        let allowed = call(
+            &app,
+            with_session("POST", "/admin/requeue", &cookie, &csrf, None),
+        )
+        .await;
+        assert_eq!(allowed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn forward_auth_reads_the_socket_peer_not_just_the_header() {
         let cfg = config(&[
             ("MEM2_AUTH_MODE", "forward-auth"),
@@ -1115,10 +1656,18 @@ mod tests {
         ]);
         let app = router(state(cfg, Deterministic::ok()));
         let text = "An isolated memory contains the word isolated for every user that captured it.";
+        let (alice_cookie, alice_csrf) = session_for_forward(&app, "alice").await;
+        let (bob_cookie, bob_csrf) = session_for_forward(&app, "bob").await;
 
         let alice = call(
             &app,
-            forward("POST", "/capture", "alice", Some(capture_body(text))),
+            with_session(
+                "POST",
+                "/capture",
+                &alice_cookie,
+                &alice_csrf,
+                Some(capture_body(text)),
+            ),
         )
         .await;
         assert_eq!(alice.status(), StatusCode::CREATED);
@@ -1129,7 +1678,13 @@ mod tests {
         // The same URL and body from another user is a new memory, not a duplicate.
         let bob = call(
             &app,
-            forward("POST", "/capture", "bob", Some(capture_body(text))),
+            with_session(
+                "POST",
+                "/capture",
+                &bob_cookie,
+                &bob_csrf,
+                Some(capture_body(text)),
+            ),
         )
         .await;
         assert_eq!(bob.status(), StatusCode::CREATED);
@@ -1139,13 +1694,26 @@ mod tests {
         assert_ne!(alice_id, bob_id);
 
         // Each user lists and searches only their own copy.
-        let listed = json_of(call(&app, forward("GET", "/documents", "alice", None)).await).await;
+        let listed = json_of(
+            call(
+                &app,
+                with_session("GET", "/documents", &alice_cookie, &alice_csrf, None),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
         assert_eq!(listed["documents"][0]["id"], alice_id);
         let hits = json_of(
             call(
                 &app,
-                forward("GET", "/search?q=isolated&mode=text", "bob", None),
+                with_session(
+                    "GET",
+                    "/search?q=isolated&mode=text",
+                    &bob_cookie,
+                    &bob_csrf,
+                    None,
+                ),
             )
             .await,
         )
@@ -1156,13 +1724,25 @@ mod tests {
         // Bob's id is indistinguishable from a missing document for Alice.
         let denied = call(
             &app,
-            forward("GET", &format!("/documents/{bob_id}"), "alice", None),
+            with_session(
+                "GET",
+                &format!("/documents/{bob_id}"),
+                &alice_cookie,
+                &alice_csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
         let denied = call(
             &app,
-            forward("DELETE", &format!("/documents/{bob_id}"), "alice", None),
+            with_session(
+                "DELETE",
+                &format!("/documents/{bob_id}"),
+                &alice_cookie,
+                &alice_csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
@@ -1170,7 +1750,13 @@ mod tests {
         // The owner still has it after that failed delete.
         let owned = call(
             &app,
-            forward("GET", &format!("/documents/{bob_id}"), "bob", None),
+            with_session(
+                "GET",
+                &format!("/documents/{bob_id}"),
+                &bob_cookie,
+                &bob_csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(owned.status(), StatusCode::OK);
@@ -1775,8 +2361,19 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn api_keys_are_minted_used_and_revoked_immediately() {
         let app = router(state(config(&[]), Deterministic::ok()));
+        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
 
-        let created = call(&app, post_json("/api/keys", r#"{"name":"laptop"}"#)).await;
+        let created = call(
+            &app,
+            with_session(
+                "POST",
+                "/api/keys",
+                &cookie,
+                &csrf,
+                Some(r#"{"name":"laptop"}"#.to_string()),
+            ),
+        )
+        .await;
         assert_eq!(created.status(), StatusCode::CREATED);
         let created = json_of(created).await;
         let secret = created["secret"].as_str().unwrap().to_string();
@@ -1785,7 +2382,8 @@ mod tests {
         assert_eq!(created["key"]["name"], "laptop");
 
         // The list never carries the secret, only the readable prefix.
-        let listed = json_of(call(&app, get_uri("/api/keys")).await).await;
+        let listed =
+            json_of(call(&app, with_session("GET", "/api/keys", &cookie, &csrf, None)).await).await;
         let keys = listed["keys"].as_array().unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0]["id"], id);
@@ -1793,18 +2391,35 @@ mod tests {
         assert!(keys[0].get("secret").is_none());
         assert!(keys[0].get("key_hash").is_none());
 
-        // The key authenticates by itself, even though static mode has a different
-        // bearer token.
+        // The key authenticates collectors by itself, even though static mode has
+        // a different bearer token.
         let documents = call(&app, with_token("GET", "/documents", &secret)).await;
         assert_eq!(documents.status(), StatusCode::OK);
         let me = json_of(call(&app, with_token("GET", "/api/me", &secret)).await).await;
         assert_eq!(me["auth_mode"], "static");
+        assert_eq!(me["auth"], "bearer");
         assert_eq!(me["user"]["subject"], crate::auth::DEFAULT_USER_ID);
+
+        // A key is not a browser credential: it cannot create a session, and it
+        // cannot manage keys.
+        let session = call(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("authorization", format!("Bearer {secret}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+        let keys = call(&app, with_token("GET", "/api/keys", &secret)).await;
+        assert_eq!(keys.status(), StatusCode::FORBIDDEN);
 
         // Revocation is immediate: the same key is rejected on the next request.
         let revoked = call(
             &app,
-            with_token("DELETE", &format!("/api/keys/{id}"), TOKEN),
+            with_session("DELETE", &format!("/api/keys/{id}"), &cookie, &csrf, None),
         )
         .await;
         assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
@@ -1812,10 +2427,15 @@ mod tests {
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 
         // Revoking an unknown id (or somebody else's) is a 404, not a 500.
-        let missing = call(&app, with_token("DELETE", "/api/keys/not-a-key", TOKEN)).await;
+        let missing = call(
+            &app,
+            with_session("DELETE", "/api/keys/not-a-key", &cookie, &csrf, None),
+        )
+        .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-        let listed = json_of(call(&app, get_uri("/api/keys")).await).await;
+        let listed =
+            json_of(call(&app, with_session("GET", "/api/keys", &cookie, &csrf, None)).await).await;
         assert!(listed["keys"][0]["revoked_at"].is_string());
         assert!(listed["keys"][0]["last_used_at"].is_string());
     }

@@ -47,6 +47,12 @@ const DEFAULT_TAG_MAX_CHARS: usize = 6_000;
 /// waiting, and a slow model should fall back to the local policy quickly.
 const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How long a browser session may sit idle before the server rejects it.
+const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Absolute lifetime of a browser session, regardless of activity.
+const DEFAULT_SESSION_MAX: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /// Topics offered to the decisions model. Override with `MEM2_TOPICS`; the values
 /// are only labels, and changing them does not invalidate stored tags (old rows
 /// keep their label, they just stop being produced).
@@ -175,6 +181,10 @@ pub struct Config {
     pub oidc_audience: Option<String>,
     pub oidc_client_id: Option<String>,
     pub trusted_proxies: Vec<IpAddr>,
+    /// Idle timeout for a browser session.
+    pub session_idle: Duration,
+    /// Absolute lifetime for a browser session.
+    pub session_max: Duration,
     api_key: Option<String>,
 
     pub base_url: String,
@@ -294,6 +304,8 @@ impl Config {
             decisions_model: var("MEM2_DECISIONS_MODEL"),
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
+            session_idle: dur("MEM2_SESSION_IDLE_SECS", DEFAULT_SESSION_IDLE)?,
+            session_max: dur("MEM2_SESSION_MAX_SECS", DEFAULT_SESSION_MAX)?,
             cors_origins: var("MEM2_CORS_ORIGINS")
                 .map(|raw| {
                     raw.split(',')
@@ -415,6 +427,13 @@ impl Config {
                 self.tag_max_chars
             );
         }
+        if self.session_idle > self.session_max {
+            bail!(
+                "MEM2_SESSION_IDLE_SECS ({}) must not exceed MEM2_SESSION_MAX_SECS ({})",
+                self.session_idle.as_secs(),
+                self.session_max.as_secs()
+            );
+        }
         if !self.addr.contains(':') {
             bail!("MEM2_ADDR must be HOST:PORT (got {:?})", self.addr);
         }
@@ -522,6 +541,8 @@ impl std::fmt::Debug for Config {
             .field("oidc_audience", &self.oidc_audience)
             .field("oidc_client_id", &self.oidc_client_id)
             .field("trusted_proxies", &self.trusted_proxies)
+            .field("session_idle", &self.session_idle)
+            .field("session_max", &self.session_max)
             .field("api_key", &redacted(self.api_key.as_deref()))
             .field("base_url", &self.base_url)
             .field("model", &self.model)
@@ -698,6 +719,8 @@ mod tests {
         assert_eq!(c.chunk_target, 3500);
         assert_eq!(c.chunk_overlap, 300);
         assert_eq!(c.max_body_bytes, 1_048_576);
+        assert_eq!(c.session_idle, DEFAULT_SESSION_IDLE);
+        assert_eq!(c.session_max, DEFAULT_SESSION_MAX);
         assert!(c.cors_origins.is_empty());
         assert!(!c.embeddings_available());
         assert_eq!(c.embeddings_url(), "https://api.openai.com/v1/embeddings");
@@ -889,6 +912,24 @@ mod tests {
             err(&[("MEM2_TOKEN", "t-token-long-enough"), ("MEM2_ADDR", "8787")])
                 .contains("MEM2_ADDR")
         );
+    }
+
+    #[test]
+    fn session_lifetimes_are_ordered_and_configurable() {
+        let c = env(&[
+            ("MEM2_TOKEN", "t-token-long-enough"),
+            ("MEM2_SESSION_IDLE_SECS", "60"),
+            ("MEM2_SESSION_MAX_SECS", "120"),
+        ]);
+        assert_eq!(c.session_idle, Duration::from_secs(60));
+        assert_eq!(c.session_max, Duration::from_secs(120));
+
+        let message = err(&[
+            ("MEM2_TOKEN", "t-token-long-enough"),
+            ("MEM2_SESSION_IDLE_SECS", "120"),
+            ("MEM2_SESSION_MAX_SECS", "60"),
+        ]);
+        assert!(message.contains("SESSION_IDLE"), "{message}");
     }
 
     #[test]

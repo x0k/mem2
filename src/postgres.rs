@@ -21,7 +21,8 @@ use crate::migrate::{Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, SCHEMA_VERS
 use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, PendingChunk, PendingTag, Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
+    Tag, TagCount, User,
 };
 use crate::vec::Match as VectorMatch;
 
@@ -84,8 +85,8 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
     Ok(c)
 }
 
-/// Applies the schema ladder. Version 5 is the current shape; a fresh database
-/// runs 1 through 5 in one transaction so the upgrade path is exercised too.
+/// Applies the schema ladder. Version 6 is the current shape; a fresh database
+/// runs 1 through 6 in one transaction so the upgrade path is exercised too.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
     sqlx::query("CREATE TABLE IF NOT EXISTS __mem2_migrations (version bigint PRIMARY KEY, applied_at text NOT NULL)")
         .execute(pool)
@@ -135,6 +136,10 @@ pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
         if current < 5 {
             sqlx::raw_sql(MIGRATION_5).execute(&mut *tx).await?;
             record(&mut tx, 5).await?;
+        }
+        if current < 6 {
+            sqlx::raw_sql(MIGRATION_6).execute(&mut *tx).await?;
+            record(&mut tx, 6).await?;
         }
         tx.commit().await.context("commit migration")?;
     }
@@ -379,6 +384,22 @@ CREATE TABLE api_key (
 CREATE INDEX api_key_user ON api_key (user_id, created_at);
 
 UPDATE meta SET value = '5' WHERE key = 'schema_version';
+"#;
+
+const MIGRATION_6: &str = r#"
+CREATE TABLE web_session (
+  id               text NOT NULL PRIMARY KEY,
+  user_id          bigint NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+  csrf_hash        text NOT NULL,
+  auth_fingerprint text NOT NULL DEFAULT '',
+  created_at       text NOT NULL,
+  last_seen_at     text NOT NULL,
+  expires_at       text NOT NULL
+);
+CREATE INDEX web_session_user   ON web_session (user_id, created_at);
+CREATE INDEX web_session_expiry ON web_session (expires_at);
+
+UPDATE meta SET value = '6' WHERE key = 'schema_version';
 "#;
 
 #[async_trait]
@@ -639,6 +660,106 @@ impl Store for PostgresStore {
         .await
         .context("revoke api key")?
         .rows_affected();
+        Ok(changed > 0)
+    }
+
+    async fn create_session(
+        &self,
+        user_id: i64,
+        idle: Duration,
+        max: Duration,
+        auth_fingerprint: String,
+    ) -> Result<NewSession> {
+        let now = crate::time::now_iso();
+        let idle_cutoff = crate::time::in_secs(-(idle.as_secs() as i64));
+        sqlx::query("DELETE FROM web_session WHERE expires_at <= $1 OR last_seen_at <= $2")
+            .bind(&now)
+            .bind(&idle_cutoff)
+            .execute(&self.pool)
+            .await
+            .context("purge expired sessions")?;
+
+        let id = session_secret();
+        let csrf = session_secret();
+        let expires_at = crate::time::in_secs(max.as_secs() as i64);
+        sqlx::query(
+            "INSERT INTO web_session
+                 (id, user_id, csrf_hash, auth_fingerprint, created_at, last_seen_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $5, $6)",
+        )
+        .bind(store::hash_secret(&id))
+        .bind(user_id)
+        .bind(store::hash_secret(&csrf))
+        .bind(&auth_fingerprint)
+        .bind(&now)
+        .bind(&expires_at)
+        .execute(&self.pool)
+        .await
+        .context("insert session")?;
+        Ok(NewSession {
+            id,
+            csrf,
+            expires_at,
+        })
+    }
+
+    async fn session_record(&self, id: String, idle: Duration) -> Result<Option<Session>> {
+        let hash = store::hash_secret(&id);
+        let now = crate::time::now_iso();
+        let idle_cutoff = crate::time::in_secs(-(idle.as_secs() as i64));
+        let row = sqlx::query(
+            "SELECT u.id, u.issuer, u.subject, u.display_name, s.csrf_hash,
+                    s.auth_fingerprint, s.expires_at
+             FROM web_session s JOIN \"user\" u ON u.id = s.user_id
+             WHERE s.id = $1 AND s.expires_at > $2 AND s.last_seen_at > $3",
+        )
+        .bind(&hash)
+        .bind(&now)
+        .bind(&idle_cutoff)
+        .fetch_optional(&self.pool)
+        .await
+        .context("look up session")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        sqlx::query("UPDATE web_session SET last_seen_at = $1 WHERE id = $2")
+            .bind(&now)
+            .bind(&hash)
+            .execute(&self.pool)
+            .await
+            .context("touch session")?;
+        Ok(Some(Session {
+            user: User {
+                id: row.try_get("id")?,
+                issuer: row.try_get("issuer")?,
+                subject: row.try_get("subject")?,
+                display_name: row.try_get("display_name")?,
+            },
+            csrf_hash: row.try_get("csrf_hash")?,
+            auth_fingerprint: row.try_get("auth_fingerprint")?,
+            expires_at: row.try_get("expires_at")?,
+        }))
+    }
+
+    async fn rotate_session_csrf(&self, id: String) -> Result<Option<String>> {
+        let csrf = session_secret();
+        let changed = sqlx::query("UPDATE web_session SET csrf_hash = $1 WHERE id = $2")
+            .bind(store::hash_secret(&csrf))
+            .bind(store::hash_secret(&id))
+            .execute(&self.pool)
+            .await
+            .context("rotate session csrf")?
+            .rows_affected();
+        Ok((changed > 0).then_some(csrf))
+    }
+
+    async fn delete_session(&self, id: String) -> Result<bool> {
+        let changed = sqlx::query("DELETE FROM web_session WHERE id = $1")
+            .bind(store::hash_secret(&id))
+            .execute(&self.pool)
+            .await
+            .context("delete session")?
+            .rows_affected();
         Ok(changed > 0)
     }
 
@@ -1616,6 +1737,15 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         embedded: chunk_count > 0 && embedded_count == chunk_count,
         tags: Vec::new(),
     })
+}
+
+/// 256 random bits as hex, the same shape the SQLite store mints.
+fn session_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 fn api_key_from_row(row: PgRow) -> Result<ApiKey> {

@@ -112,6 +112,7 @@ export interface Me {
     display_name: string;
   };
   auth_mode: string;
+  auth: "bearer" | "session" | "forward-auth" | string;
 }
 
 export interface DiscoverResult {

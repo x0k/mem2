@@ -74,12 +74,13 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 5`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 6`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction; a fresh database applies the whole ladder, so the
 upgrade path is exercised by the same code that builds a new file. Migration 3 added
 the `document_url` partial index after measurement showed capture cost growing with
-corpus size (see [`benchmark.md`](benchmark.md)); migration 4 added tagging.
+corpus size (see [`benchmark.md`](benchmark.md)); migration 4 added tagging;
+migration 6 added the `web_session` table.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -341,7 +342,10 @@ a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200 |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
 | `POST /documents/{id}/tags`, `DELETE /documents/{id}/tags` | auth | add or remove a manual (`kind=user`) tag |
-| `GET /api/keys`, `POST /api/keys`, `DELETE /api/keys/{id}` | auth | list, mint and revoke API keys |
+| `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
+| `GET /api/session` | open | rotate and return the CSRF token for an existing session |
+| `DELETE /api/session` | open | delete the session row and clear the cookie |
+| `GET /api/keys`, `POST /api/keys`, `DELETE /api/keys/{id}` | session | list, mint and revoke API keys |
 | `GET /api/me` | auth | current principal and auth mode |
 | `POST /admin/requeue` | auth | requeue failed chunks |
 
@@ -357,6 +361,30 @@ browser extension in every mode. `/health` and the UI are open so a reverse
 proxy can probe and a person can reach the page before logging in, and
 `/health` reports the active `auth_mode` plus the public OIDC issuer and client
 id the SPA needs for PKCE.
+
+The SPA never stores a token in `localStorage` or `sessionStorage` (apart from
+the short-lived PKCE verifier and state). It posts `MEM2_TOKEN` or an OIDC JWT to
+`POST /api/session`; that route uses the configured `Authenticator` only, so an
+API key is rejected. The response sets an opaque session id in an `HttpOnly;
+Secure; SameSite=Strict` cookie and returns a CSRF token in the body. The
+`web_session` row stores SHA-256 hashes of both the session id and the CSRF
+token, the owning user, an absolute `expires_at` and a `last_seen_at` idle clock
+(`MEM2_SESSION_IDLE_SECS`, default 12 hours; `MEM2_SESSION_MAX_SECS`, default 30
+days). A static-mode session also stores a fingerprint of `MEM2_TOKEN`, so
+rotating the token invalidates it. `GET /api/session` rotates the CSRF token for
+an existing session; `DELETE /api/session` deletes the row and clears the
+cookie.
+
+`require_auth` resolves an explicit `Authorization` header first (configured
+mode, then the API-key store), and only then the session cookie: a bad bearer is
+never rescued by a good session. Unsafe session requests must echo the session's
+CSRF token in `X-Mem2-CSRF`; the server hashes the header and compares it to the
+stored hash in constant time. Bearer clients are exempt because a browser does
+not attach them automatically. Forward-auth requests without a session are
+safe-only; the SPA bootstraps a session (`POST /api/session` with no bearer)
+before mutating. A cross-site form cannot set the header, and a cross-site fetch
+would need a CORS preflight the server does not grant. `/api/keys` sits behind
+`require_session`, so a collector key cannot list, mint or revoke keys.
 
 Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
 `TimeoutLayer::with_status_code(cfg.request_timeout)`, `TraceLayer`. No

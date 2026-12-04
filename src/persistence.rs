@@ -27,7 +27,8 @@ use crate::config::Config;
 use crate::migrate::with_conn;
 use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, PendingChunk, PendingTag, Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
+    Tag, TagCount, User,
 };
 use crate::vec;
 use crate::vec::Match as VectorMatch;
@@ -68,6 +69,19 @@ pub trait Store: TextIndex + VectorIndex {
     async fn api_key_user(&self, secret: String) -> Result<Option<User>>;
     async fn list_api_keys(&self, user_id: i64) -> Result<Vec<ApiKey>>;
     async fn revoke_api_key(&self, user_id: i64, id: String) -> Result<bool>;
+
+    // ---- browser sessions ------------------------------------------------------
+
+    async fn create_session(
+        &self,
+        user_id: i64,
+        idle: Duration,
+        max: Duration,
+        auth_fingerprint: String,
+    ) -> Result<NewSession>;
+    async fn session_record(&self, id: String, idle: Duration) -> Result<Option<Session>>;
+    async fn rotate_session_csrf(&self, id: String) -> Result<Option<String>>;
+    async fn delete_session(&self, id: String) -> Result<bool>;
 
     // ---- capture and documents -------------------------------------------------
 
@@ -262,6 +276,35 @@ impl Store for SqliteStore {
     async fn revoke_api_key(&self, user_id: i64, id: String) -> Result<bool> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::revoke_api_key(conn, user_id, &id)).await
+    }
+
+    async fn create_session(
+        &self,
+        user_id: i64,
+        idle: Duration,
+        max: Duration,
+        auth_fingerprint: String,
+    ) -> Result<NewSession> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::create_session(conn, user_id, idle, max, &auth_fingerprint)
+        })
+        .await
+    }
+
+    async fn session_record(&self, id: String, idle: Duration) -> Result<Option<Session>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::session_record(conn, &id, idle)).await
+    }
+
+    async fn rotate_session_csrf(&self, id: String) -> Result<Option<String>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::rotate_session_csrf(conn, &id)).await
+    }
+
+    async fn delete_session(&self, id: String) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::delete_session(conn, &id)).await
     }
 
     async fn capture(

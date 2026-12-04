@@ -1,4 +1,4 @@
-import { loadHealth, setToken } from "./api";
+import { createSession, loadHealth } from "./api";
 
 const VERIFIER = "mem2.oidc.verifier";
 const STATE = "mem2.oidc.state";
@@ -90,7 +90,7 @@ function looksLikeJwt(token: string | undefined): boolean {
 
 /**
  * Completes the callback: verifies `state`, exchanges the code with the PKCE
- * verifier, and keeps the returned token in the same storage the token form uses.
+ * verifier, and trades the returned token for an HttpOnly session cookie.
  */
 export async function completeOidcLogin(search: string): Promise<void> {
   const params = new URLSearchParams(search);
@@ -159,7 +159,7 @@ export async function completeOidcLogin(search: string): Promise<void> {
   if (!token) {
     throw new Error("the token endpoint returned no access token");
   }
-  setToken(token);
+  await createSession(token);
 
   for (const key of [VERIFIER, STATE, ISSUER, TOKEN_ENDPOINT, REDIRECT]) {
     sessionStorage.removeItem(key);
