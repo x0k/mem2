@@ -31,12 +31,42 @@ trusted. `/health` reports the active mode in `auth_mode`.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `MEM2_ADDR` | `127.0.0.1:8799` | `HOST:PORT`. Keep it on loopback and reverse-proxy with TLS for remote access. |
-| `MEM2_DB` | `data/mem2.db` | One SQLite file; its parent directory must exist. |
+| `MEM2_DB_BACKEND` | `sqlite` | `sqlite` or `postgres`. |
+| `MEM2_DB` | `data/mem2.db` | SQLite only. One file; its parent directory must exist. |
+| `MEM2_DATABASE_URL` | — | Postgres only. Required when the backend is `postgres`; never logged in full. |
 | `OPENAI_API_KEY` | — | Enables embeddings, discovery, tagging and capture decisions. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible server. |
 
 Without `OPENAI_API_KEY`, capture and full-text search still work. Semantic
 search, `/discover`, tagging and model-backed capture decisions stay off.
+
+## Database backend
+
+`sqlite` is the default and the smallest deployment: one file, no server. It
+uses FTS5 with a trigram tokenizer for text and `sqlite-vec` for vectors.
+
+`postgres` keeps the same API, queues and search results but stores them in a
+server. It needs a database where `pgvector` and `pg_trgm` can be created; the
+binary runs `CREATE EXTENSION IF NOT EXISTS pgvector, pg_trgm` during its own
+versioned migrations, so the connecting role must be allowed to do that. Text
+search uses GIN indexes (`tsvector` ranking for words, `pg_trgm` for
+half-remembered substrings) and vectors are `halfvec` with an HNSW cosine index.
+
+Both backends migrate on startup. To move an existing archive once:
+
+```sh
+MEM2_DATABASE_URL=postgres://mem2:secret@127.0.0.1:5432/mem2 \
+  mem2 migrate-db --from data/mem2.db
+```
+
+`migrate-db` refuses a target that already has documents unless `--force` is
+passed, copies in one transaction, and verifies row counts and a SHA-256 digest
+of every copied row before reporting success. Vectors are copied as the same
+int8 values, not re-embedded. Point the service at Postgres only after the copy
+succeeds, and keep the SQLite file as the rollback until you have checked
+search and a fresh capture.
+
+`/health` reports the active backend in `db_backend`.
 
 ## Embeddings and search
 

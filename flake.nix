@@ -40,7 +40,8 @@
         src = source;
         cargoLock.lockFile = ./Cargo.lock;
         # Tests are offline by construction (temporary SQLite files, a fake
-        # embedder); the real endpoint is only used by scripts/e2e.sh.
+        # embedder); tests/e2e.rs only reaches a real endpoint when
+        # MEM2_E2E_EMBEDDINGS=1 is set explicitly.
         doCheck = true;
         meta = with lib; {
           description = "mem2: a private, searchable archive of what you read";

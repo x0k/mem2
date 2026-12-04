@@ -18,8 +18,8 @@ l:
 c: fmt lint test
     echo "check: fmt, clippy and tests passed"
 
-e: build
-    ./scripts/e2e.sh
+e:
+    cargo test --release --test e2e -- --nocapture
 
 ben:
     cargo run --release --bin bench -- --docs 20000

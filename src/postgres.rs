@@ -1,0 +1,1569 @@
+//! Postgres backend: `sqlx` pool, `pg_trgm` text search, `pgvector` halfvec KNN.
+//!
+//! The schema mirrors the SQLite one where it matters (the same `seq` join key,
+//! the same queue states, the same `body_hash` tag guard) while using the
+//! server's own machinery for the two indexes: a trigram GIN index for substring
+//! search and an HNSW index over `halfvec` for semantic search. Everything above
+//! [`crate::persistence::Store`] stays backend-agnostic.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use async_trait::async_trait;
+use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::{PgPool, Row};
+
+use crate::capture::{CaptureOutcome, Prepared};
+use crate::config::Config;
+use crate::migrate::{Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, SCHEMA_VERSION};
+use crate::persistence::{Store, TextIndex, VectorIndex};
+use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
+use crate::store::{
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, PendingChunk, PendingTag, Tag, TagCount, User,
+};
+use crate::vec::Match as VectorMatch;
+
+/// A Postgres-backed [`Store`].
+#[derive(Clone)]
+pub struct PostgresStore {
+    pool: PgPool,
+}
+
+impl PostgresStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Connects and migrates, the constructor production uses.
+    pub async fn connect(url: &str, expect: &Expect) -> Result<Self> {
+        connect(url, expect).await
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+/// Connects, migrates and validates a Postgres database.
+pub async fn connect(url: &str, expect: &Expect) -> Result<PostgresStore> {
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(url)
+        .await
+        .with_context(|| "connect to Postgres")?;
+    migrate(&pool, expect).await?;
+    Ok(PostgresStore::new(pool))
+}
+
+/// Total row counts, used by `/health` and by `migrate-db` verification.
+pub async fn counts(pool: &PgPool) -> Result<Counts> {
+    let mut c = Counts::default();
+    let rows = sqlx::query("SELECT status, count(*)::bigint AS n FROM chunk GROUP BY status")
+        .fetch_all(pool)
+        .await
+        .context("count chunks")?;
+    for row in rows {
+        let status: String = row.try_get("status")?;
+        let n: i64 = row.try_get("n")?;
+        match status.as_str() {
+            store::STATUS_PENDING => c.pending = n,
+            store::STATUS_RUNNING => c.running = n,
+            store::STATUS_EMBEDDED => c.embedded = n,
+            store::STATUS_FAILED => c.failed = n,
+            store::STATUS_DEAD => c.dead = n,
+            other => bail!("unknown chunk status {other:?}"),
+        }
+    }
+    c.chunks = c.pending + c.running + c.embedded + c.failed + c.dead;
+    c.documents = sqlx::query_scalar::<_, i64>("SELECT count(*)::bigint FROM document")
+        .fetch_one(pool)
+        .await
+        .context("count documents")?;
+    Ok(c)
+}
+
+/// Applies the schema ladder. Version 5 is the current shape; a fresh database
+/// runs 1 through 5 in one transaction so the upgrade path is exercised too.
+pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
+    sqlx::query("CREATE TABLE IF NOT EXISTS __mem2_migrations (version bigint PRIMARY KEY, applied_at text NOT NULL)")
+        .execute(pool)
+        .await
+        .context("create migration table")?;
+    let current: i64 =
+        sqlx::query_scalar("SELECT COALESCE(max(version), 0)::bigint FROM __mem2_migrations")
+            .fetch_one(pool)
+            .await
+            .context("read schema version")?;
+    if current > SCHEMA_VERSION {
+        bail!(
+            "database is at schema version {current}, this binary understands {SCHEMA_VERSION}; \
+             upgrade mem2 instead of downgrading the database"
+        );
+    }
+
+    if current < SCHEMA_VERSION {
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+            .execute(pool)
+            .await
+            .context("enable pg_trgm (extension creation needs a privileged role)")?;
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(pool)
+            .await
+            .context("enable pgvector (extension creation needs a privileged role)")?;
+
+        let mut tx = pool.begin().await.context("begin migration")?;
+        if current < 1 {
+            sqlx::raw_sql(MIGRATION_1).execute(&mut *tx).await?;
+            record(&mut tx, 1).await?;
+        }
+        if current < 2 {
+            sqlx::raw_sql(&migration_2(expect.dim))
+                .execute(&mut *tx)
+                .await?;
+            record(&mut tx, 2).await?;
+        }
+        if current < 3 {
+            sqlx::raw_sql(MIGRATION_3).execute(&mut *tx).await?;
+            record(&mut tx, 3).await?;
+        }
+        if current < 4 {
+            sqlx::raw_sql(MIGRATION_4).execute(&mut *tx).await?;
+            record(&mut tx, 4).await?;
+        }
+        if current < 5 {
+            sqlx::raw_sql(MIGRATION_5).execute(&mut *tx).await?;
+            record(&mut tx, 5).await?;
+        }
+        tx.commit().await.context("commit migration")?;
+    }
+
+    verify_meta(pool, expect).await?;
+    verify_vec(pool, expect).await?;
+    Ok(())
+}
+
+async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, version: i64) -> Result<()> {
+    sqlx::query("INSERT INTO __mem2_migrations (version, applied_at) VALUES ($1, $2)")
+        .bind(version)
+        .bind(crate::time::now_iso())
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("record migration {version}"))?;
+    Ok(())
+}
+
+async fn verify_meta(pool: &PgPool, expect: &Expect) -> Result<()> {
+    let model: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = $1")
+        .bind(KEY_EMBEDDING_MODEL)
+        .fetch_optional(pool)
+        .await?;
+    match model {
+        None => {
+            set_meta(pool, KEY_EMBEDDING_MODEL, &expect.model).await?;
+            set_meta(pool, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
+            set_meta(
+                pool,
+                crate::migrate::KEY_SCHEMA_VERSION,
+                &SCHEMA_VERSION.to_string(),
+            )
+            .await?;
+        }
+        Some(model) if model != expect.model => bail!(
+            "stored embeddings were made with {model:?} but EMBED_MODEL is {:?}. \
+             Start with a fresh database and capture again.",
+            expect.model
+        ),
+        Some(_) => {
+            if let Some(dim) =
+                sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = $1")
+                    .bind(KEY_EMBEDDING_DIM)
+                    .fetch_optional(pool)
+                    .await?
+            {
+                let stored: i64 = dim
+                    .parse()
+                    .with_context(|| format!("meta.embedding_dim = {dim:?} is not an integer"))?;
+                if stored != expect.dim {
+                    bail!(
+                        "stored vectors are {stored}-dimensional but EMBED_DIM is {}; refusing to start",
+                        expect.dim
+                    );
+                }
+            } else {
+                set_meta(pool, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn set_meta(pool: &PgPool, key: &str, value: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Proves the extension can actually do a halfvec cosine KNN round trip.
+async fn verify_vec(pool: &PgPool, expect: &Expect) -> Result<()> {
+    // A zero vector has no direction, and pgvector reports its cosine distance as
+    // NaN. A unit basis vector exercises the same cast and operator with a finite
+    // answer.
+    let mut probe = vec![0.0f32; expect.dim as usize];
+    probe[0] = 1.0;
+    let literal = literal(&probe);
+    let row = sqlx::query("SELECT ($1::halfvec <=> $1::halfvec)::float8 AS d")
+        .bind(&literal)
+        .fetch_one(pool)
+        .await
+        .context("pgvector halfvec probe")?;
+    let distance: f64 = row.try_get("d")?;
+    if !distance.is_finite() {
+        bail!("pgvector returned a non-finite distance");
+    }
+    Ok(())
+}
+
+/// The halfvec table and its HNSW index, for a given dimensionality.
+fn migration_2(dim: i64) -> String {
+    format!(
+        r#"
+        CREATE TABLE chunk_vec (
+          chunk_id     bigint PRIMARY KEY REFERENCES chunk (id) ON DELETE CASCADE,
+          document_seq bigint NOT NULL,
+          embedding    halfvec({dim}) NOT NULL
+        );
+        CREATE INDEX chunk_vec_embedding ON chunk_vec USING hnsw (embedding halfvec_cosine_ops);
+        "#
+    )
+}
+
+const MIGRATION_1: &str = r#"
+CREATE TABLE meta (
+  key   text PRIMARY KEY,
+  value text NOT NULL
+);
+
+CREATE TABLE document (
+  id             text    NOT NULL PRIMARY KEY,
+  seq            bigint  NOT NULL,
+  body           text    NOT NULL,
+  body_hash      text    NOT NULL,
+  title          text,
+  url            text,
+  domain         text,
+  source_type    text    NOT NULL DEFAULT 'note',
+  captured_at    text    NOT NULL,
+  updated_at     text    NOT NULL,
+  word_count     bigint  NOT NULL DEFAULT 0,
+  chunk_count    bigint  NOT NULL DEFAULT 0,
+  embedded_count bigint  NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX document_seq ON document (seq);
+
+CREATE TABLE chunk (
+  id           bigserial PRIMARY KEY,
+  document_id  text    NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+  document_seq bigint  NOT NULL,
+  ordinal      integer NOT NULL,
+  text         text    NOT NULL,
+  start        integer NOT NULL,
+  length       integer NOT NULL,
+  status       text    NOT NULL DEFAULT 'pending',
+  attempts     integer NOT NULL DEFAULT 0,
+  next_attempt text,
+  error        text,
+  UNIQUE (document_id, ordinal)
+);
+
+CREATE INDEX chunk_status ON chunk (status, next_attempt);
+CREATE INDEX chunk_doc ON chunk (document_seq, id);
+
+CREATE TABLE "sequence" (
+  name  text   NOT NULL PRIMARY KEY,
+  value bigint NOT NULL
+);
+INSERT INTO "sequence" (name, value) VALUES ('doc', 0) ON CONFLICT DO NOTHING;
+
+CREATE TABLE idempotency (
+  key         text NOT NULL PRIMARY KEY,
+  document_id text NOT NULL,
+  created_at  text NOT NULL,
+  response    text NOT NULL
+);
+CREATE INDEX idempotency_time ON idempotency (created_at);
+CREATE INDEX idempotency_doc ON idempotency (document_id);
+
+INSERT INTO meta (key, value) VALUES ('schema_version', '1') ON CONFLICT DO NOTHING;
+"#;
+
+const MIGRATION_3: &str = r#"
+ALTER TABLE document ADD COLUMN search tsvector
+  GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title, '') || ' ' || body)) STORED;
+CREATE INDEX document_search ON document USING gin (search);
+CREATE INDEX document_text_trgm ON document
+  USING gin ((body || ' ' || coalesce(title, '')) gin_trgm_ops);
+CREATE INDEX document_url ON document (url, seq DESC) WHERE url IS NOT NULL;
+CREATE INDEX document_hash ON document (body_hash);
+CREATE INDEX document_time ON document (captured_at);
+CREATE INDEX document_domain ON document (domain);
+"#;
+
+const MIGRATION_4: &str = r#"
+ALTER TABLE document ADD COLUMN tag_state    text NOT NULL DEFAULT 'pending';
+ALTER TABLE document ADD COLUMN tag_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE document ADD COLUMN tag_after    text;
+ALTER TABLE document ADD COLUMN tag_error    text;
+CREATE INDEX document_tag_state ON document (tag_state, tag_after);
+
+CREATE TABLE document_tag (
+  document_id text NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+  kind        text NOT NULL,
+  label       text NOT NULL,
+  created_at  text NOT NULL,
+  PRIMARY KEY (document_id, kind, label)
+);
+CREATE INDEX document_tag_label ON document_tag (label, document_id);
+"#;
+
+const MIGRATION_5: &str = r#"
+CREATE TABLE "user" (
+  id           bigserial PRIMARY KEY,
+  issuer       text NOT NULL,
+  subject      text NOT NULL,
+  display_name text NOT NULL,
+  created_at   text NOT NULL,
+  UNIQUE (issuer, subject)
+);
+INSERT INTO "user" (id, issuer, subject, display_name, created_at)
+VALUES (1, 'static', 'default', 'default', '2026-01-01T00:00:00.000Z')
+ON CONFLICT (id) DO NOTHING;
+SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST((SELECT max(id) FROM "user"), 1));
+
+ALTER TABLE document ADD COLUMN user_id bigint NOT NULL DEFAULT 1
+  REFERENCES "user" (id) ON DELETE CASCADE;
+CREATE INDEX document_user_seq ON document (user_id, seq DESC);
+CREATE INDEX document_hash_user ON document (user_id, body_hash);
+CREATE INDEX document_time_user ON document (user_id, captured_at);
+CREATE INDEX document_domain_user ON document (user_id, domain);
+CREATE INDEX document_url_user ON document (user_id, url, seq DESC) WHERE url IS NOT NULL;
+
+ALTER TABLE idempotency ADD COLUMN user_id bigint NOT NULL DEFAULT 1
+  REFERENCES "user" (id) ON DELETE CASCADE;
+ALTER TABLE idempotency DROP CONSTRAINT idempotency_pkey;
+ALTER TABLE idempotency ADD PRIMARY KEY (user_id, key);
+CREATE INDEX idempotency_time_user ON idempotency (user_id, created_at);
+
+ALTER TABLE chunk_vec ADD COLUMN user_id bigint NOT NULL DEFAULT 1;
+UPDATE chunk_vec v SET user_id = d.user_id FROM document d WHERE d.seq = v.document_seq;
+CREATE INDEX chunk_vec_user ON chunk_vec (user_id);
+
+CREATE TABLE api_key (
+  id           text NOT NULL PRIMARY KEY,
+  user_id      bigint NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+  name         text NOT NULL,
+  key_hash     text NOT NULL UNIQUE,
+  prefix       text NOT NULL,
+  created_at   text NOT NULL,
+  last_used_at text,
+  revoked_at   text
+);
+CREATE INDEX api_key_user ON api_key (user_id, created_at);
+
+UPDATE meta SET value = '5' WHERE key = 'schema_version';
+"#;
+
+#[async_trait]
+impl TextIndex for PostgresStore {
+    async fn text_search(&self, user_id: i64, req: SearchRequest) -> Result<Option<Vec<TextRow>>> {
+        let terms = crate::search::terms(&req.q);
+        if terms.is_empty() {
+            return Ok(None);
+        }
+        let patterns: Vec<String> = terms
+            .iter()
+            .map(|term| {
+                format!(
+                    "%{}%",
+                    term.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                )
+            })
+            .collect();
+        let query = req.q.clone();
+
+        let mut sql = String::from(
+            "SELECT seq, body, title FROM document
+             WHERE user_id = $1
+               AND (body || ' ' || coalesce(title, '')) ILIKE ALL ($2::text[])",
+        );
+        let mut index = 3;
+        if req.filters.source_type.is_some() {
+            sql.push_str(&format!(" AND source_type = ${index}"));
+            index += 1;
+        }
+        if req.filters.domain.is_some() {
+            sql.push_str(&format!(" AND domain = ${index}"));
+            index += 1;
+        }
+        if req.filters.since.is_some() {
+            sql.push_str(&format!(" AND captured_at >= ${index}"));
+            index += 1;
+        }
+        if req.filters.until.is_some() {
+            sql.push_str(&format!(" AND captured_at <= ${index}"));
+            index += 1;
+        }
+        sql.push_str(&format!(
+            " ORDER BY
+                (CASE WHEN coalesce(title, '') ILIKE ANY ($2::text[]) THEN 1 ELSE 0 END) DESC,
+                ts_rank(search, plainto_tsquery('simple', ${index})) DESC,
+                similarity(body, ${index}) DESC,
+                seq DESC
+              LIMIT ${next}",
+            next = index + 1
+        ));
+
+        let mut statement = sqlx::query(&sql).bind(user_id).bind(&patterns);
+        if let Some(value) = &req.filters.source_type {
+            statement = statement.bind(value);
+        }
+        if let Some(value) = &req.filters.domain {
+            statement = statement.bind(value);
+        }
+        if let Some(value) = &req.filters.since {
+            statement = statement.bind(value);
+        }
+        if let Some(value) = &req.filters.until {
+            statement = statement.bind(value);
+        }
+        statement = statement
+            .bind(&query)
+            .bind(crate::search::TEXT_CANDIDATES as i64);
+
+        let rows = statement
+            .fetch_all(&self.pool)
+            .await
+            .context("run text search")?;
+        let out = rows
+            .into_iter()
+            .map(|row| {
+                let seq: i64 = row.try_get("seq")?;
+                let body: String = row.try_get("body")?;
+                Ok(TextRow {
+                    seq,
+                    snippet: excerpt(&body, &terms),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(out))
+    }
+}
+
+#[async_trait]
+impl VectorIndex for PostgresStore {
+    async fn vector_search(
+        &self,
+        user_id: i64,
+        query: Vec<i8>,
+        k: usize,
+        min_distance: Option<f64>,
+    ) -> Result<Vec<VectorMatch>> {
+        let k = k.clamp(1, 4096) as i64;
+        let literal = vector_literal(&query);
+        let rows = if let Some(max) = min_distance {
+            sqlx::query(
+                "SELECT chunk_id, document_seq,
+                        (embedding <=> $1::halfvec)::float8 AS distance
+                 FROM chunk_vec
+                 WHERE user_id = $2 AND (embedding <=> $1::halfvec) <= $4
+                 ORDER BY embedding <=> $1::halfvec
+                 LIMIT $3",
+            )
+            .bind(&literal)
+            .bind(user_id)
+            .bind(k)
+            .bind(max)
+            .fetch_all(&self.pool)
+            .await
+        } else {
+            sqlx::query(
+                "SELECT chunk_id, document_seq,
+                        (embedding <=> $1::halfvec)::float8 AS distance
+                 FROM chunk_vec
+                 WHERE user_id = $2
+                 ORDER BY embedding <=> $1::halfvec
+                 LIMIT $3",
+            )
+            .bind(&literal)
+            .bind(user_id)
+            .bind(k)
+            .fetch_all(&self.pool)
+            .await
+        }
+        .context("run vector search")?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(VectorMatch {
+                    chunk_id: row.try_get("chunk_id")?,
+                    document_seq: row.try_get("document_seq")?,
+                    distance: row.try_get("distance")?,
+                })
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl Store for PostgresStore {
+    async fn ensure_user(
+        &self,
+        issuer: String,
+        subject: String,
+        display_name: String,
+    ) -> Result<User> {
+        let row = sqlx::query(
+            "INSERT INTO \"user\" (issuer, subject, display_name, created_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (issuer, subject) DO UPDATE SET display_name = EXCLUDED.display_name
+             RETURNING id, display_name",
+        )
+        .bind(&issuer)
+        .bind(&subject)
+        .bind(&display_name)
+        .bind(crate::time::now_iso())
+        .fetch_one(&self.pool)
+        .await
+        .context("ensure user")?;
+        Ok(User {
+            id: row.try_get("id")?,
+            issuer,
+            subject,
+            display_name: row.try_get("display_name")?,
+        })
+    }
+
+    async fn create_api_key(&self, user_id: i64, name: String) -> Result<NewApiKey> {
+        let secret = format!("mem2_{}", uuid::Uuid::new_v4().simple());
+        let prefix: String = secret.chars().take(store::API_KEY_PREFIX_CHARS).collect();
+        let id = uuid::Uuid::now_v7().to_string();
+        let created_at = crate::time::now_iso();
+        let hash = store::hash_api_key(&secret);
+        sqlx::query(
+            "INSERT INTO api_key (id, user_id, name, key_hash, prefix, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .bind(&name)
+        .bind(&hash)
+        .bind(&prefix)
+        .bind(&created_at)
+        .execute(&self.pool)
+        .await
+        .context("insert api key")?;
+        Ok(NewApiKey {
+            secret,
+            key: ApiKey {
+                id,
+                user_id,
+                name,
+                prefix,
+                created_at,
+                last_used_at: None,
+                revoked_at: None,
+            },
+        })
+    }
+
+    async fn api_key_user(&self, secret: String) -> Result<Option<User>> {
+        let hash = store::hash_api_key(&secret);
+        let row = sqlx::query(
+            "SELECT u.id, u.issuer, u.subject, u.display_name, k.id AS key_id
+             FROM api_key k JOIN \"user\" u ON u.id = k.user_id
+             WHERE k.key_hash = $1 AND k.revoked_at IS NULL",
+        )
+        .bind(&hash)
+        .fetch_optional(&self.pool)
+        .await
+        .context("look up api key")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let key_id: String = row.try_get("key_id")?;
+        sqlx::query("UPDATE api_key SET last_used_at = $1 WHERE id = $2")
+            .bind(crate::time::now_iso())
+            .bind(key_id)
+            .execute(&self.pool)
+            .await
+            .context("stamp api key use")?;
+        Ok(Some(User {
+            id: row.try_get("id")?,
+            issuer: row.try_get("issuer")?,
+            subject: row.try_get("subject")?,
+            display_name: row.try_get("display_name")?,
+        }))
+    }
+
+    async fn list_api_keys(&self, user_id: i64) -> Result<Vec<ApiKey>> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, name, prefix, created_at, last_used_at, revoked_at
+             FROM api_key WHERE user_id = $1 ORDER BY created_at DESC, id DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("list api keys")?;
+        rows.into_iter().map(api_key_from_row).collect()
+    }
+
+    async fn revoke_api_key(&self, user_id: i64, id: String) -> Result<bool> {
+        let changed = sqlx::query(
+            "UPDATE api_key SET revoked_at = $1
+             WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL",
+        )
+        .bind(crate::time::now_iso())
+        .bind(&id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await
+        .context("revoke api key")?
+        .rows_affected();
+        Ok(changed > 0)
+    }
+
+    async fn capture(
+        &self,
+        cfg: Arc<Config>,
+        user_id: i64,
+        prepared: Prepared,
+    ) -> Result<CaptureOutcome> {
+        let mut tx = self.pool.begin().await.context("begin capture")?;
+
+        if let Some(key) = prepared.idempotency_key.as_deref() {
+            if let Some((document_id, response)) = sqlx::query_as::<_, (String, String)>(
+                "SELECT document_id, response FROM idempotency WHERE user_id = $1 AND key = $2",
+            )
+            .bind(user_id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("look up idempotency key")?
+            {
+                let mut result =
+                    match serde_json::from_str::<crate::store::CaptureResult>(&response) {
+                        Ok(result) => result,
+                        Err(_) => reconstruct(&mut tx, user_id, &document_id).await?,
+                    };
+                result.matched_by = crate::store::MatchedBy::IdempotencyKey;
+                tx.commit().await.context("commit idempotent replay")?;
+                return Ok(CaptureOutcome {
+                    result,
+                    chunks: Vec::new(),
+                });
+            }
+        }
+
+        if let Some((id, seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
+            let (chunk_count, embedded): (i64, i64) =
+                sqlx::query_as("SELECT chunk_count, embedded_count FROM document WHERE id = $1")
+                    .bind(&id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let result = crate::store::CaptureResult {
+                id: id.clone(),
+                seq,
+                status: "duplicate".into(),
+                chunk_count: chunk_count as usize,
+                word_count: crate::chunk::word_count(&prepared.body),
+                duplicate: true,
+                matched_by: crate::store::MatchedBy::ContentHash,
+                embedded: chunk_count > 0 && embedded == chunk_count,
+            };
+            record_idempotency(
+                &mut tx,
+                user_id,
+                prepared.idempotency_key.as_deref(),
+                &result,
+            )
+            .await?;
+            tx.commit().await.context("commit duplicate capture")?;
+            return Ok(CaptureOutcome {
+                result,
+                chunks: Vec::new(),
+            });
+        }
+
+        if let Some(url) = prepared.url.as_deref() {
+            if let Some((id, _seq)) = find_by_url(&mut tx, user_id, url).await? {
+                let chunks = crate::capture::plan_chunks(&prepared.body, &cfg)?;
+                delete_document_rows(&mut tx, &id).await?;
+                let new_seq = next_seq(&mut tx).await?;
+                insert_rows(&mut tx, &id, new_seq, user_id, &prepared, &chunks).await?;
+                let result = crate::store::CaptureResult {
+                    id: id.clone(),
+                    seq: new_seq,
+                    status: "updated".into(),
+                    chunk_count: chunks.len(),
+                    word_count: crate::chunk::word_count(&prepared.body),
+                    duplicate: false,
+                    matched_by: crate::store::MatchedBy::CanonicalUrl,
+                    embedded: false,
+                };
+                record_idempotency(
+                    &mut tx,
+                    user_id,
+                    prepared.idempotency_key.as_deref(),
+                    &result,
+                )
+                .await?;
+                tx.commit().await.context("commit url update")?;
+                return Ok(CaptureOutcome { result, chunks });
+            }
+        }
+
+        let chunks = crate::capture::plan_chunks(&prepared.body, &cfg)?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let seq = next_seq(&mut tx).await?;
+        insert_rows(&mut tx, &id, seq, user_id, &prepared, &chunks).await?;
+        let result = crate::store::CaptureResult {
+            id: id.clone(),
+            seq,
+            status: "created".into(),
+            chunk_count: chunks.len(),
+            word_count: crate::chunk::word_count(&prepared.body),
+            duplicate: false,
+            matched_by: crate::store::MatchedBy::None,
+            embedded: false,
+        };
+        record_idempotency(
+            &mut tx,
+            user_id,
+            prepared.idempotency_key.as_deref(),
+            &result,
+        )
+        .await?;
+        tx.commit().await.context("commit new document")?;
+        Ok(CaptureOutcome { result, chunks })
+    }
+
+    async fn list_documents(
+        &self,
+        user_id: i64,
+        limit: i64,
+        offset: i64,
+        domain: Option<String>,
+        source_type: Option<String>,
+    ) -> Result<Vec<Doc>> {
+        let rows = sqlx::query(
+            "SELECT id, seq, title, url, domain, source_type, captured_at, updated_at,
+                    word_count, chunk_count, embedded_count
+             FROM document
+             WHERE user_id = $1
+               AND ($2::text IS NULL OR domain = $2)
+               AND ($3::text IS NULL OR source_type = $3)
+             ORDER BY seq DESC LIMIT $4 OFFSET $5",
+        )
+        .bind(user_id)
+        .bind(domain)
+        .bind(source_type)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .context("list documents")?;
+        let mut docs = rows
+            .into_iter()
+            .map(doc_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
+        let mut tags = tags_for(&self.pool, user_id, &ids).await?;
+        for doc in &mut docs {
+            doc.tags = tags.remove(&doc.id).unwrap_or_default();
+        }
+        Ok(docs)
+    }
+
+    async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
+        let row = sqlx::query(
+            "SELECT id, seq, body, title, url, domain, source_type, captured_at, updated_at,
+                    word_count, chunk_count, embedded_count
+             FROM document WHERE id = $1 AND user_id = $2",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("look up document")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut doc_body = doc_body_from_row(row)?;
+        let mut tags = tags_for(&self.pool, user_id, std::slice::from_ref(&id)).await?;
+        doc_body.tags = tags.remove(&id).unwrap_or_default();
+        Ok(Some(doc_body))
+    }
+
+    async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
+        let Some((seq, _)) = find_document(&self.pool, user_id, &id).await? else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await.context("begin delete")?;
+        sqlx::query("DELETE FROM chunk WHERE document_id = $1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM idempotency WHERE user_id = $1 AND document_id = $2")
+            .bind(user_id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM document WHERE id = $1 AND user_id = $2")
+            .bind(&id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await.context("commit delete")?;
+        Ok(Some(seq))
+    }
+
+    async fn requeue_user(&self, user_id: i64) -> Result<usize> {
+        let mut tx = self.pool.begin().await.context("begin requeue")?;
+        let n = sqlx::query(
+            "UPDATE chunk SET status = 'pending', next_attempt = NULL, attempts = 0, error = NULL
+             WHERE status <> 'pending'
+               AND document_id IN (SELECT id FROM document WHERE user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize;
+        sqlx::query(
+            "DELETE FROM chunk_vec WHERE chunk_id IN (
+                 SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id
+                 WHERE d.user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE document SET embedded_count = 0 WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await.context("commit requeue")?;
+        Ok(n)
+    }
+
+    async fn counts(&self) -> Result<Counts> {
+        counts(&self.pool).await
+    }
+
+    async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>> {
+        let rows = sqlx::query(
+            "SELECT t.kind, t.label, count(*)::bigint AS n
+             FROM document_tag t JOIN document d ON d.id = t.document_id
+             WHERE d.user_id = $1
+             GROUP BY t.kind, t.label ORDER BY t.kind, n DESC, t.label",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("list tags")?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(TagCount {
+                    kind: row.try_get("kind")?,
+                    label: row.try_get("label")?,
+                    count: row.try_get("n")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>> {
+        tags_for(&self.pool, user_id, &ids).await
+    }
+
+    async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
+        let mut tx = self.pool.begin().await.context("begin tag claim")?;
+        let rows = sqlx::query(
+            "SELECT id, body, body_hash, title, url, tag_attempts FROM document
+             WHERE tag_state IN ('pending', 'failed')
+               AND (tag_after IS NULL OR tag_after <= $1)
+             ORDER BY seq DESC LIMIT $2
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(crate::time::now_iso())
+        .bind(limit as i64)
+        .fetch_all(&mut *tx)
+        .await
+        .context("claim tags")?;
+        let found: Vec<PendingTag> = rows
+            .into_iter()
+            .map(|row| {
+                Ok(PendingTag {
+                    document_id: row.try_get("id")?,
+                    body: row.try_get("body")?,
+                    body_hash: row.try_get("body_hash")?,
+                    title: row.try_get("title")?,
+                    url: row.try_get("url")?,
+                    attempts: row.try_get::<i32, _>("tag_attempts")? as i64 + 1,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if !found.is_empty() {
+            let ids: Vec<String> = found.iter().map(|d| d.document_id.clone()).collect();
+            sqlx::query(
+                "UPDATE document SET tag_state = 'running', tag_attempts = tag_attempts + 1
+                 WHERE id = ANY($1)",
+            )
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await.context("commit tag claim")?;
+        Ok(found)
+    }
+
+    async fn finish_tags(
+        &self,
+        document_id: String,
+        body_hash: String,
+        tags: Vec<Tag>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin tag finish")?;
+        let changed = sqlx::query(
+            "UPDATE document SET tag_state = 'done', tag_after = NULL, tag_error = NULL
+             WHERE id = $1 AND body_hash = $2 AND tag_state = 'running'",
+        )
+        .bind(&document_id)
+        .bind(&body_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            tx.commit().await.context("commit skipped tag finish")?;
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
+            .bind(&document_id)
+            .execute(&mut *tx)
+            .await?;
+        let now = crate::time::now_iso();
+        for tag in &tags {
+            sqlx::query(
+                "INSERT INTO document_tag (document_id, kind, label, created_at)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            )
+            .bind(&document_id)
+            .bind(&tag.kind)
+            .bind(&tag.label)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await.context("commit tag finish")?;
+        Ok(true)
+    }
+
+    async fn fail_tags(
+        &self,
+        document_id: String,
+        body_hash: String,
+        attempts: i64,
+        error: String,
+    ) -> Result<()> {
+        let dead = attempts >= store::TAG_MAX_ATTEMPTS;
+        let state = if dead {
+            store::TAG_DEAD
+        } else {
+            store::TAG_FAILED
+        };
+        let after = if dead {
+            None
+        } else {
+            let index = (attempts - 1).clamp(0, store::TAG_BACKOFF_SECS.len() as i64 - 1) as usize;
+            Some(crate::time::in_secs(store::TAG_BACKOFF_SECS[index]))
+        };
+        sqlx::query(
+            "UPDATE document SET tag_state = $1, tag_after = $2, tag_error = $3
+             WHERE id = $4 AND body_hash = $5 AND tag_state = 'running'",
+        )
+        .bind(state)
+        .bind(after)
+        .bind(error)
+        .bind(&document_id)
+        .bind(&body_hash)
+        .execute(&self.pool)
+        .await
+        .context("record tag failure")?;
+        Ok(())
+    }
+
+    async fn reset_running_tags(&self) -> Result<usize> {
+        Ok(sqlx::query(
+            "UPDATE document SET tag_state = 'failed', tag_after = NULL
+             WHERE tag_state = 'running'",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected() as usize)
+    }
+
+    async fn claim_chunks(&self, limit: usize) -> Result<Vec<PendingChunk>> {
+        let mut tx = self.pool.begin().await.context("begin chunk claim")?;
+        let rows = sqlx::query(
+            "SELECT c.id, c.document_id, c.document_seq, c.ordinal, c.text, c.attempts, d.user_id
+             FROM chunk c JOIN document d ON d.id = c.document_id
+             WHERE (c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= $2))
+                OR (c.status = 'failed' AND c.next_attempt <= $2)
+             ORDER BY c.document_seq, c.ordinal
+             LIMIT $1
+             FOR UPDATE OF c SKIP LOCKED",
+        )
+        .bind(limit as i64)
+        .bind(crate::time::now_iso())
+        .fetch_all(&mut *tx)
+        .await
+        .context("claim chunks")?;
+        let found: Vec<PendingChunk> = rows
+            .into_iter()
+            .map(|row| {
+                Ok(PendingChunk {
+                    id: row.try_get("id")?,
+                    document_id: row.try_get("document_id")?,
+                    document_seq: row.try_get("document_seq")?,
+                    ordinal: row.try_get::<i32, _>("ordinal")? as i64,
+                    text: row.try_get("text")?,
+                    attempts: row.try_get::<i32, _>("attempts")? as i64,
+                    user_id: row.try_get("user_id")?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let lease = crate::time::in_secs(3600);
+        for chunk in &found {
+            sqlx::query(
+                "UPDATE chunk SET status = 'running', next_attempt = $3
+                 WHERE id = $1 AND document_seq = $2 AND status IN ('pending', 'failed')",
+            )
+            .bind(chunk.id)
+            .bind(chunk.document_seq)
+            .bind(&lease)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await.context("commit chunk claim")?;
+        Ok(found)
+    }
+
+    async fn mark_running(&self, chunks: Vec<PendingChunk>) -> Result<usize> {
+        if chunks.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<i64> = chunks.iter().map(|c| c.id).collect();
+        let seqs: Vec<i64> = chunks.iter().map(|c| c.document_seq).collect();
+        Ok(sqlx::query(
+            "UPDATE chunk c SET status = 'running', next_attempt = $3
+             FROM unnest($1::bigint[], $2::bigint[]) AS t(id, seq)
+             WHERE c.id = t.id AND c.document_seq = t.seq
+               AND c.status IN ('pending', 'failed')",
+        )
+        .bind(&ids)
+        .bind(&seqs)
+        .bind(crate::time::in_secs(3600))
+        .execute(&self.pool)
+        .await?
+        .rows_affected() as usize)
+    }
+
+    async fn finish_chunk(&self, chunk: PendingChunk, vector: Vec<i8>) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin finish_chunk")?;
+        let stored = sqlx::query(
+            "UPDATE chunk SET status = 'embedded', error = NULL, next_attempt = NULL,
+                    attempts = attempts + 1
+             WHERE id = $1 AND document_seq = $2",
+        )
+        .bind(chunk.id)
+        .bind(chunk.document_seq)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if stored == 0 {
+            tx.commit().await.context("commit discarded embedding")?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+             VALUES ($1, $2, $3, $4::halfvec)
+             ON CONFLICT (chunk_id) DO UPDATE SET
+               document_seq = EXCLUDED.document_seq,
+               user_id = EXCLUDED.user_id,
+               embedding = EXCLUDED.embedding",
+        )
+        .bind(chunk.id)
+        .bind(chunk.document_seq)
+        .bind(chunk.user_id)
+        .bind(vector_literal(&vector))
+        .execute(&mut *tx)
+        .await?;
+        refresh_embedded_count(&mut tx, &chunk.document_id).await?;
+        tx.commit().await.context("commit finish_chunk")?;
+        Ok(true)
+    }
+
+    async fn fail_chunk(
+        &self,
+        chunk: PendingChunk,
+        reason: String,
+        max_attempts: i64,
+        delay: Duration,
+    ) -> Result<()> {
+        let dead = chunk.attempts + 1 >= max_attempts;
+        let next = if dead {
+            None
+        } else {
+            Some(crate::time::in_secs(delay.as_secs().max(1) as i64))
+        };
+        let trimmed: String = reason.chars().take(400).collect();
+        let mut tx = self.pool.begin().await.context("begin fail_chunk")?;
+        sqlx::query(
+            "UPDATE chunk
+             SET status = $2, error = $3, attempts = attempts + 1, next_attempt = $4
+             WHERE id = $1 AND document_seq = $5",
+        )
+        .bind(chunk.id)
+        .bind(if dead {
+            store::STATUS_DEAD
+        } else {
+            store::STATUS_FAILED
+        })
+        .bind(trimmed)
+        .bind(next)
+        .bind(chunk.document_seq)
+        .execute(&mut *tx)
+        .await?;
+        refresh_embedded_count(&mut tx, &chunk.document_id).await?;
+        tx.commit().await.context("commit fail_chunk")?;
+        Ok(())
+    }
+
+    async fn reset_running(&self) -> Result<usize> {
+        Ok(sqlx::query(
+            "UPDATE chunk SET status = 'pending', next_attempt = NULL WHERE status = 'running'",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected() as usize)
+    }
+
+    async fn documents_by_seq(
+        &self,
+        user_id: i64,
+        seqs: Vec<i64>,
+    ) -> Result<HashMap<i64, DocMeta>> {
+        if seqs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT id, seq, title, url, domain, source_type, captured_at
+             FROM document WHERE user_id = $1 AND seq = ANY($2)",
+        )
+        .bind(user_id)
+        .bind(&seqs)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let seq: i64 = row.try_get("seq")?;
+            out.insert(
+                seq,
+                DocMeta {
+                    id: row.try_get("id")?,
+                    seq,
+                    title: row.try_get("title")?,
+                    url: row.try_get("url")?,
+                    domain: row.try_get("domain")?,
+                    source_type: row.try_get("source_type")?,
+                    captured_at: row.try_get("captured_at")?,
+                    tags: Vec::new(),
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    async fn chunks_by_id(&self, ids: Vec<i64>) -> Result<HashMap<i64, ChunkMatch>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows =
+            sqlx::query("SELECT id, document_seq, ordinal, text FROM chunk WHERE id = ANY($1)")
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let seq: i64 = row.try_get("document_seq")?;
+            out.insert(
+                seq,
+                ChunkMatch {
+                    ordinal: row.try_get::<i32, _>("ordinal")? as i64,
+                    text: row.try_get("text")?,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    fn backend(&self) -> &'static str {
+        "postgres"
+    }
+}
+
+// ---- capture helpers ---------------------------------------------------------
+
+async fn next_seq(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "UPDATE \"sequence\" SET value = value + 1 WHERE name = 'doc' RETURNING value",
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+async fn find_document(pool: &PgPool, user_id: i64, id: &str) -> Result<Option<(i64, String)>> {
+    Ok(
+        sqlx::query_as("SELECT seq, body_hash FROM document WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+async fn find_by_hash(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    hash: &str,
+) -> Result<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, seq FROM document WHERE body_hash = $1 AND user_id = $2
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(hash)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn find_by_url(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    url: &str,
+) -> Result<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, seq FROM document WHERE url = $1 AND user_id = $2
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(url)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn insert_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    seq: i64,
+    user_id: i64,
+    prepared: &Prepared,
+    chunks: &[crate::chunk::Chunk],
+) -> Result<()> {
+    let now = crate::time::now_iso();
+    let words = crate::chunk::word_count(&prepared.body) as i64;
+    sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain,
+                               source_type, captured_at, updated_at, word_count,
+                               chunk_count, embedded_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, 0)
+         ON CONFLICT (id) DO UPDATE SET
+           seq            = EXCLUDED.seq,
+           user_id        = EXCLUDED.user_id,
+           body           = EXCLUDED.body,
+           body_hash      = EXCLUDED.body_hash,
+           title          = EXCLUDED.title,
+           url            = EXCLUDED.url,
+           domain         = EXCLUDED.domain,
+           source_type    = EXCLUDED.source_type,
+           updated_at     = EXCLUDED.updated_at,
+           word_count     = EXCLUDED.word_count,
+           chunk_count    = EXCLUDED.chunk_count,
+           embedded_count = 0,
+           tag_state      = 'pending',
+           tag_attempts   = 0,
+           tag_after      = NULL,
+           tag_error      = NULL",
+    )
+    .bind(id)
+    .bind(seq)
+    .bind(user_id)
+    .bind(&prepared.body)
+    .bind(&prepared.body_hash)
+    .bind(&prepared.title)
+    .bind(&prepared.url)
+    .bind(&prepared.domain)
+    .bind(&prepared.source_type)
+    .bind(&now)
+    .bind(words)
+    .bind(chunks.len() as i64)
+    .execute(&mut **tx)
+    .await
+    .context("insert document row")?;
+
+    for c in chunks {
+        sqlx::query(
+            "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending')",
+        )
+        .bind(id)
+        .bind(seq)
+        .bind(c.ordinal as i64)
+        .bind(&c.text)
+        .bind(c.start as i64)
+        .bind(c.length as i64)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn delete_document_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: &str,
+) -> Result<()> {
+    sqlx::query("DELETE FROM chunk WHERE document_id = $1")
+        .bind(document_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn record_idempotency(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    key: Option<&str>,
+    result: &crate::store::CaptureResult,
+) -> Result<()> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let json = serde_json::to_string(result).context("serialize capture result")?;
+    sqlx::query(
+        "INSERT INTO idempotency (user_id, key, document_id, created_at, response)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, key) DO UPDATE SET
+           document_id = EXCLUDED.document_id,
+           created_at  = EXCLUDED.created_at,
+           response    = EXCLUDED.response",
+    )
+    .bind(user_id)
+    .bind(key)
+    .bind(&result.id)
+    .bind(crate::time::now_iso())
+    .bind(json)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn reconstruct(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    id: &str,
+) -> Result<crate::store::CaptureResult> {
+    let row = sqlx::query(
+        "SELECT id, seq, word_count, chunk_count, embedded_count
+         FROM document WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("idempotency key refers to missing document {id}"))?;
+    let chunk_count: i64 = row.try_get("chunk_count")?;
+    let embedded_count: i64 = row.try_get("embedded_count")?;
+    Ok(crate::store::CaptureResult {
+        id: row.try_get("id")?,
+        seq: row.try_get("seq")?,
+        status: "duplicate".into(),
+        chunk_count: chunk_count as usize,
+        word_count: row.try_get::<i64, _>("word_count")? as usize,
+        duplicate: true,
+        matched_by: crate::store::MatchedBy::IdempotencyKey,
+        embedded: chunk_count > 0 && embedded_count == chunk_count,
+    })
+}
+
+// ---- shared read helpers -----------------------------------------------------
+
+async fn tags_for(
+    pool: &PgPool,
+    user_id: i64,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Tag>>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT t.document_id, t.kind, t.label
+         FROM document_tag t JOIN document d ON d.id = t.document_id
+         WHERE t.document_id = ANY($1) AND d.user_id = $2
+         ORDER BY t.kind, t.label",
+    )
+    .bind(ids)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .context("read tags")?;
+    let mut out: HashMap<String, Vec<Tag>> = HashMap::new();
+    for row in rows {
+        out.entry(row.try_get("document_id")?)
+            .or_default()
+            .push(Tag {
+                kind: row.try_get("kind")?,
+                label: row.try_get("label")?,
+            });
+    }
+    Ok(out)
+}
+
+async fn refresh_embedded_count(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE document SET embedded_count = (
+             SELECT count(*) FROM chunk WHERE document_id = $1 AND status = 'embedded'
+         ) WHERE id = $1",
+    )
+    .bind(document_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn doc_from_row(row: PgRow) -> Result<Doc> {
+    let chunk_count: i64 = row.try_get("chunk_count")?;
+    let embedded_count: i64 = row.try_get("embedded_count")?;
+    Ok(Doc {
+        id: row.try_get("id")?,
+        seq: row.try_get("seq")?,
+        title: row.try_get("title")?,
+        url: row.try_get("url")?,
+        domain: row.try_get("domain")?,
+        source_type: row.try_get("source_type")?,
+        captured_at: row.try_get("captured_at")?,
+        updated_at: row.try_get("updated_at")?,
+        word_count: row.try_get("word_count")?,
+        chunk_count,
+        embedded_count,
+        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        tags: Vec::new(),
+    })
+}
+
+fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
+    let chunk_count: i64 = row.try_get("chunk_count")?;
+    let embedded_count: i64 = row.try_get("embedded_count")?;
+    Ok(DocBody {
+        id: row.try_get("id")?,
+        seq: row.try_get("seq")?,
+        body: row.try_get("body")?,
+        title: row.try_get("title")?,
+        url: row.try_get("url")?,
+        domain: row.try_get("domain")?,
+        source_type: row.try_get("source_type")?,
+        captured_at: row.try_get("captured_at")?,
+        updated_at: row.try_get("updated_at")?,
+        word_count: row.try_get("word_count")?,
+        chunk_count,
+        embedded_count,
+        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        tags: Vec::new(),
+    })
+}
+
+fn api_key_from_row(row: PgRow) -> Result<ApiKey> {
+    Ok(ApiKey {
+        id: row.try_get("id")?,
+        user_id: row.try_get("user_id")?,
+        name: row.try_get("name")?,
+        prefix: row.try_get("prefix")?,
+        created_at: row.try_get("created_at")?,
+        last_used_at: row.try_get("last_used_at")?,
+        revoked_at: row.try_get("revoked_at")?,
+    })
+}
+
+/// pgvector's text input format for a halfvec.
+pub(crate) fn vector_literal(v: &[i8]) -> String {
+    let body = v
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{body}]")
+}
+
+pub(crate) fn literal(v: &[f32]) -> String {
+    let body = v
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{body}]")
+}
+
+/// A short excerpt around the first matching term, with the same ellipsis markers
+/// the FTS5 snippet uses. Postgres' `ts_headline` would be the alternative, but it
+/// highlights, and the UI expects plain text.
+fn excerpt(body: &str, terms: &[String]) -> String {
+    const WINDOW: usize = 320;
+    let lower = body.to_lowercase();
+    let Some(mut byte_pos) = terms.iter().filter_map(|term| lower.find(term)).min() else {
+        return body.chars().take(WINDOW).collect();
+    };
+    // Case folding can change the byte length on non-ASCII text, so a position
+    // from the folded string is not guaranteed to be a boundary in the original.
+    while byte_pos > 0 && !body.is_char_boundary(byte_pos) {
+        byte_pos -= 1;
+    }
+    let char_pos = body[..byte_pos].chars().count();
+    let start = char_pos.saturating_sub(WINDOW / 4);
+    let end = (start + WINDOW).min(body.chars().count());
+    let mut out: String = body
+        .chars()
+        .skip(start)
+        .take(end - start)
+        .collect::<String>();
+    if start > 0 {
+        out = format!(" … {out}");
+    }
+    if end < body.chars().count() {
+        out.push_str(" … ");
+    }
+    out
+}

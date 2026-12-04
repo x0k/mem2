@@ -39,6 +39,24 @@ override them. Drop those lines from your env file instead if you prefer. The
 database lives in the `/data` volume; with a bind mount, make the directory
 writable by uid `10001` (`chown 10001:10001 ./data`).
 
+To use Postgres instead of the SQLite volume, point the container at a server
+with the `pgvector` and `pg_trgm` extensions available:
+
+```sh
+docker run -d --name mem2 \
+  -p 127.0.0.1:8799:8799 \
+  --env-file .env \
+  -e MEM2_ADDR=0.0.0.0:8799 \
+  -e MEM2_DB_BACKEND=postgres \
+  -e MEM2_DATABASE_URL=postgres://mem2:secret@db:5432/mem2 \
+  mem2
+```
+
+The `/data` volume is not needed for the database in that mode, though the image
+still declares it. Move an existing archive with `mem2 migrate-db` from a host
+that can reach both the SQLite file and the database; see
+[`configuration.md`](configuration.md#database-backend).
+
 In the default `static` auth mode `MEM2_TOKEN` is required; with
 `MEM2_AUTH_MODE=oidc` or `forward-auth`, its own settings replace it. All
 settings are read from the environment at run time, never baked into the image. Publish the port on loopback and put TLS in front, exactly

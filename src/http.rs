@@ -20,7 +20,6 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::Shared;
 use crate::auth::{AuthError, Authenticator};
 use crate::capture::{self, CaptureError};
 use crate::config::Config;
@@ -28,8 +27,9 @@ use crate::decide;
 use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
 use crate::error::ApiError;
+use crate::persistence::Store;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
-use crate::store::{self, CaptureInput, DocBody, TagCount};
+use crate::store::{CaptureInput, DocBody, TagCount};
 use crate::tag::DecisionSource;
 use crate::ui;
 use crate::vec;
@@ -47,7 +47,7 @@ pub struct CurrentUser(pub i64);
 /// the connection mutex is never held across an await.
 #[derive(Clone)]
 pub struct AppState<E: EmbedSource> {
-    pub db: Shared,
+    pub store: Arc<dyn Store>,
     pub cfg: Arc<Config>,
     pub auth: Authenticator,
     pub embedder: E,
@@ -63,10 +63,15 @@ pub struct AppState<E: EmbedSource> {
 }
 
 impl<E: EmbedSource> AppState<E> {
-    pub fn new(db: Shared, cfg: Arc<Config>, embedder: E, wake: Arc<tokio::sync::Notify>) -> Self {
+    pub fn new(
+        store: Arc<dyn Store>,
+        cfg: Arc<Config>,
+        embedder: E,
+        wake: Arc<tokio::sync::Notify>,
+    ) -> Self {
         let auth = Authenticator::from_config(&cfg);
         Self {
-            db,
+            store,
             cfg,
             auth,
             embedder,
@@ -156,14 +161,14 @@ async fn require_auth<E: EmbedSource>(
             // Materialise the user before any handler writes a document: the
             // foreign key needs a row, and the first request from a new identity
             // does not otherwise have one.
-            let db = state.db.clone();
-            let issuer = principal.issuer.clone();
-            let subject = principal.id.clone();
-            let display_name = principal.display_name.clone();
-            let user = crate::migrate::with_conn(&db, move |conn| {
-                store::ensure_user(conn, &issuer, &subject, &display_name)
-            })
-            .await;
+            let user = state
+                .store
+                .ensure_user(
+                    principal.issuer.clone(),
+                    principal.id.clone(),
+                    principal.display_name.clone(),
+                )
+                .await;
             match user {
                 Ok(user) => {
                     req.extensions_mut().insert(CurrentUser(user.id));
@@ -184,14 +189,12 @@ async fn require_auth<E: EmbedSource>(
 }
 
 async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
-    let db = state.db.clone();
-    let counts = crate::migrate::with_conn(&db, |conn| store::counts(conn))
-        .await
-        .ok();
+    let counts = state.store.counts().await.ok();
     let cfg = &state.cfg;
     Json(serde_json::json!({
         "ok": true,
         "schema_version": crate::migrate::SCHEMA_VERSION,
+        "db_backend": state.store.backend(),
         "embedding_model": cfg.model,
         "embedding_dim": cfg.dim,
         "auth_mode": cfg.auth_mode.as_str(),
@@ -234,18 +237,17 @@ async fn capture_route<E: EmbedSource>(
         input.idempotency_key = Some(header_key);
     }
 
-    let db = state.db.clone();
     let cfg = state.cfg.clone();
     let user_id = user.0;
-    let out = crate::migrate::with_conn(&db, move |conn| {
-        // Validation happens on the connection thread on purpose: `prepare` is pure
-        // CPU over bytes we already have, and doing it here keeps the whole
-        // validate-then-write sequence in one blocking task.
-        let prepared = capture::prepare(&cfg, &capture::Request::from_capture_input(&input))?;
-        capture::capture(conn, &cfg, user_id, &prepared)
-    })
-    .await
-    .map_err(capture_failure)?;
+    // Validation is pure CPU over bytes already in memory, so it stays off the
+    // database path. The write itself is one backend transaction.
+    let prepared = capture::prepare(&cfg, &capture::Request::from_capture_input(&input))
+        .map_err(capture_failure)?;
+    let out = state
+        .store
+        .capture(cfg, user_id, prepared)
+        .await
+        .map_err(capture_failure)?;
 
     // Only wake the worker when there is actually something to embed: a replay or a
     // content duplicate produced no new chunks.
@@ -332,7 +334,6 @@ async fn run_search<E: EmbedSource>(
         .map_err(anyhow::Error::from)
         .map_err(search_failure)?;
 
-    let db = state.db.clone();
     let embedder = state.embedder.clone();
 
     // Query embedding is the one network call in the request path. It happens
@@ -356,11 +357,9 @@ async fn run_search<E: EmbedSource>(
     };
     let degraded = req.mode != Mode::Text && query_vec.is_none();
 
-    let out = crate::migrate::with_conn(&db, move |conn| {
-        search::run(conn, user_id, &req, query_vec.as_deref())
-    })
-    .await
-    .map_err(search_failure)?;
+    let out = search::run(state.store.as_ref(), user_id, &req, query_vec.as_deref())
+        .await
+        .map_err(search_failure)?;
 
     let json = serde_json::to_value(out.with_degraded(degraded))
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -488,10 +487,7 @@ async fn list_tags<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
-    let user_id = user.0;
-    let tags: Vec<TagCount> =
-        crate::migrate::with_conn(&db, move |conn| store::list_tags(conn, user_id)).await?;
+    let tags: Vec<TagCount> = state.store.list_tags(user.0).await?;
     Ok(Json(serde_json::json!({ "tags": tags })).into_response())
 }
 
@@ -514,21 +510,16 @@ async fn list_documents<E: EmbedSource>(
 ) -> Result<Response, ApiError> {
     let limit = params.limit.unwrap_or(25).clamp(1, MAX_LIMIT);
     let offset = params.offset.unwrap_or(0);
-    let db = state.db.clone();
-    let user_id = user.0;
-    let domain = params.domain.clone();
-    let source_type = params.source_type.clone();
-    let docs = crate::migrate::with_conn(&db, move |conn| {
-        store::list_documents(
-            conn,
-            user_id,
+    let docs = state
+        .store
+        .list_documents(
+            user.0,
             limit as i64,
             offset as i64,
-            domain.as_deref(),
-            source_type.as_deref(),
+            params.domain.clone(),
+            params.source_type.clone(),
         )
-    })
-    .await?;
+        .await?;
     Ok(
         Json(serde_json::json!({ "documents": docs, "limit": limit, "offset": offset }))
             .into_response(),
@@ -540,10 +531,7 @@ async fn get_document<E: EmbedSource>(
     Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
-    let user_id = user.0;
-    let doc: Option<DocBody> =
-        crate::migrate::with_conn(&db, move |conn| store::get_document(conn, user_id, &id)).await?;
+    let doc: Option<DocBody> = state.store.get_document(user.0, id).await?;
     doc.map(|doc| Json(doc).into_response())
         .ok_or_else(|| ApiError::not_found("no such document"))
 }
@@ -553,11 +541,7 @@ async fn delete_document<E: EmbedSource>(
     Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
-    let user_id = user.0;
-    let removed =
-        crate::migrate::with_conn(&db, move |conn| store::delete_document(conn, user_id, &id))
-            .await?;
+    let removed = state.store.delete_document(user.0, id).await?;
     if removed.is_some() {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {
@@ -569,9 +553,7 @@ async fn requeue<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
-    let user_id = user.0;
-    let n = crate::migrate::with_conn(&db, move |conn| store::requeue_user(conn, user_id)).await?;
+    let n = state.store.requeue_user(user.0).await?;
     Ok(Json(serde_json::json!({ "requeued_chunks": n })).into_response())
 }
 
@@ -622,6 +604,7 @@ mod tests {
     use super::*;
     use crate::embed::Embedding;
     use crate::migrate::{open_in_memory, shared};
+    use crate::persistence::SqliteStore;
     use anyhow::{Result as AnyResult, bail};
     use axum::body::Body;
     use axum::http::Request;
@@ -688,7 +671,9 @@ mod tests {
 
     fn state(cfg: Arc<Config>, embedder: Deterministic) -> AppState<Deterministic> {
         AppState::new(
-            shared(open_in_memory(&cfg.expect()).unwrap()),
+            Arc::new(SqliteStore::new(shared(
+                open_in_memory(&cfg.expect()).unwrap(),
+            ))),
             cfg,
             embedder,
             Arc::new(tokio::sync::Notify::new()),
@@ -1414,7 +1399,7 @@ mod tests {
         let cfg = config(&[]);
         let db = shared(open_in_memory(&cfg.expect()).unwrap());
         let app = router(AppState::new(
-            db.clone(),
+            Arc::new(SqliteStore::new(db.clone())),
             cfg,
             Deterministic::ok(),
             Arc::new(tokio::sync::Notify::new()),

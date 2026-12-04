@@ -12,10 +12,9 @@
 //! which blocks briefly on the blocking pool. Two threads total, which is what a
 //! 1 vCPU / 1 GB host can actually use.
 
-use crate::Shared;
 use crate::config::Config;
-use crate::migrate::with_conn;
-use crate::store::{self, PendingChunk};
+use crate::persistence::Store;
+use crate::store::PendingChunk;
 use crate::vec;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
@@ -222,7 +221,7 @@ pub(crate) fn redact(text: &str) -> String {
 /// whatever was mid-flight.
 pub struct Worker<E: EmbedSource> {
     embedder: E,
-    db: Shared,
+    store: Arc<dyn Store>,
     batch: usize,
     shutdown: watch::Receiver<bool>,
     wake: Arc<Notify>,
@@ -231,14 +230,14 @@ pub struct Worker<E: EmbedSource> {
 impl<E: EmbedSource> Worker<E> {
     pub fn new(
         embedder: E,
-        db: Shared,
+        store: Arc<dyn Store>,
         batch: usize,
         shutdown: watch::Receiver<bool>,
         wake: Arc<Notify>,
     ) -> Self {
         Self {
             embedder,
-            db,
+            store,
             batch,
             shutdown,
             wake,
@@ -285,20 +284,17 @@ impl<E: EmbedSource> Worker<E> {
     /// finished successfully.
     pub async fn tick(&self) -> Result<usize> {
         let claimed: Vec<PendingChunk> = {
-            let db = self.db.clone();
-            let batch = self.batch;
-            with_conn(&db, move |conn| {
-                let found = store::claim_chunks(conn, batch)?;
-                if found.is_empty() {
-                    return Ok(Vec::new());
-                }
-                // Claim before the API call. A chunk marked `running` will not be
-                // picked up again while the request is in flight, and a crash
-                // mid-request is cleaned up by `reset_running` at the next boot.
-                store::mark_running(conn, &found)?;
-                Ok(found)
-            })
-            .await?
+            let found = self.store.claim_chunks(self.batch).await?;
+            if found.is_empty() {
+                return Ok(0);
+            }
+            // Claim before the API call. A chunk marked `running` will not be
+            // picked up again while the request is in flight, and a crash
+            // mid-request is cleaned up by `reset_running` at the next boot.
+            // Postgres claims inside `claim_chunks` already; this is the SQLite
+            // half of the same protocol.
+            self.store.mark_running(found.clone()).await?;
+            found
         };
 
         if claimed.is_empty() {
@@ -318,14 +314,13 @@ impl<E: EmbedSource> Worker<E> {
                 let mut done = 0usize;
                 for (chunk, embedding) in claimed.into_iter().zip(vectors) {
                     let quantized = vec::quantize(&embedding.vector);
-                    let db = self.db.clone();
                     let chunk_id = chunk.id;
                     let document_seq = chunk.document_seq;
-                    let stored = with_conn(&db, move |conn| {
-                        store::finish_chunk(conn, &chunk, &quantized)
-                    })
-                    .await
-                    .with_context(|| format!("finish chunk {chunk_id}"))?;
+                    let stored = self
+                        .store
+                        .finish_chunk(chunk, quantized)
+                        .await
+                        .with_context(|| format!("finish chunk {chunk_id}"))?;
                     if stored {
                         done += 1;
                     } else {
@@ -355,24 +350,19 @@ impl<E: EmbedSource> Worker<E> {
                 for chunk in &claimed {
                     let chunk_id = chunk.id;
                     if let Some(vector) = self.retry_one(chunk).await {
-                        let db = self.db.clone();
-                        let chunk = chunk.clone();
-                        let stored =
-                            with_conn(&db, move |conn| store::finish_chunk(conn, &chunk, &vector))
-                                .await
-                                .with_context(|| format!("finish chunk {chunk_id}"))?;
+                        let stored = self
+                            .store
+                            .finish_chunk(chunk.clone(), vector)
+                            .await
+                            .with_context(|| format!("finish chunk {chunk_id}"))?;
                         saved += usize::from(stored);
                         continue;
                     }
                     let delay = backoff(chunk.attempts, chunk.id);
-                    let db = self.db.clone();
-                    let chunk = chunk.clone();
-                    let reason = reason.clone();
-                    with_conn(&db, move |conn| {
-                        store::fail_chunk(conn, &chunk, &reason, MAX_ATTEMPTS, delay)
-                    })
-                    .await
-                    .with_context(|| format!("record failure of chunk {chunk_id}"))?;
+                    self.store
+                        .fail_chunk(chunk.clone(), reason.clone(), MAX_ATTEMPTS, delay)
+                        .await
+                        .with_context(|| format!("record failure of chunk {chunk_id}"))?;
                 }
                 Ok(saved)
             }
@@ -391,7 +381,10 @@ impl<E: EmbedSource> Worker<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::{Expect, open_in_memory, shared};
+    use crate::Shared;
+    use crate::migrate::{Expect, open_in_memory, shared, with_conn};
+    use crate::persistence::sqlite_store;
+    use crate::store;
     use std::sync::Mutex;
 
     /// Embedder that never touches the network: it echoes a vector derived from
@@ -544,7 +537,7 @@ mod tests {
     async fn a_successful_batch_writes_vectors_and_marks_chunks_embedded() {
         let db = db_with_chunks(3);
         let (_tx, rx, wake) = channel();
-        let worker = Worker::new(Fake::new(vec![], 4), db.clone(), 32, rx, wake);
+        let worker = Worker::new(Fake::new(vec![], 4), sqlite_store(db.clone()), 32, rx, wake);
 
         let done = worker.tick().await.unwrap();
         assert_eq!(done, 3);
@@ -587,7 +580,7 @@ mod tests {
         let db = db_with_chunks(0);
         let (_tx, rx, wake) = channel();
         let fake = Fake::new(vec![], 4);
-        let worker = Worker::new(fake.clone(), db.clone(), 32, rx, wake);
+        let worker = Worker::new(fake.clone(), sqlite_store(db.clone()), 32, rx, wake);
         assert_eq!(worker.tick().await.unwrap(), 0);
     }
 
@@ -604,7 +597,7 @@ mod tests {
             ],
             4,
         );
-        let worker = Worker::new(fake, db.clone(), 32, rx, wake);
+        let worker = Worker::new(fake, sqlite_store(db.clone()), 32, rx, wake);
         let done = worker.tick().await.unwrap();
         assert_eq!(done, 0);
 
@@ -648,7 +641,7 @@ mod tests {
             ],
             4,
         );
-        let worker = Worker::new(fake.clone(), db.clone(), 32, rx, wake);
+        let worker = Worker::new(fake.clone(), sqlite_store(db.clone()), 32, rx, wake);
         let done = worker.tick().await.unwrap();
         assert_eq!(done, 2, "per-item retry should rescue the batch");
 
@@ -676,7 +669,7 @@ mod tests {
                 ],
                 4,
             );
-            let worker = Worker::new(fake, db.clone(), 32, rx.clone(), wake.clone());
+            let worker = Worker::new(fake, sqlite_store(db.clone()), 32, rx.clone(), wake.clone());
             // Make the chunk claimable again by moving its next_attempt into the past.
             with_conn(&db, move |c| {
                 c.execute(
@@ -859,7 +852,7 @@ mod tests {
         let db = db_with_chunks(1);
         let (_tx, rx, wake) = channel();
         let fake = Fake::new(vec![Ok(vec![vec![1000.0f32, 0.0, 0.0, 0.0]])], 4);
-        let worker = Worker::new(fake, db.clone(), 32, rx, wake);
+        let worker = Worker::new(fake, sqlite_store(db.clone()), 32, rx, wake);
         assert_eq!(worker.tick().await.unwrap(), 1);
 
         let stored: Vec<u8> = with_conn(&db, |c| {

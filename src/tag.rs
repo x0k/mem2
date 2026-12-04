@@ -19,11 +19,10 @@
 //!   body and resets the document to `pending` while the decisions call is in
 //!   flight; without that check the worker would attach labels for the old text.
 
-use crate::Shared;
 use crate::config::Config;
 use crate::embed::{redact, trunc};
-use crate::migrate::with_conn;
-use crate::store::{self, PendingTag, Tag};
+use crate::persistence::Store;
+use crate::store::{PendingTag, Tag};
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -252,7 +251,7 @@ pub fn answers_to_tags(cfg: &Config, answers: &Answers) -> Result<Vec<Tag>> {
 /// long, and serialising them keeps memory flat on a 1 GB host.
 pub struct Worker<D: DecisionSource> {
     decisions: D,
-    db: Shared,
+    store: Arc<dyn Store>,
     cfg: Arc<Config>,
     shutdown: watch::Receiver<bool>,
 }
@@ -260,13 +259,13 @@ pub struct Worker<D: DecisionSource> {
 impl<D: DecisionSource> Worker<D> {
     pub fn new(
         decisions: D,
-        db: Shared,
+        store: Arc<dyn Store>,
         cfg: Arc<Config>,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         Self {
             decisions,
-            db,
+            store,
             cfg,
             shutdown,
         }
@@ -305,10 +304,7 @@ impl<D: DecisionSource> Worker<D> {
 
     /// Claims and processes at most one document. Returns 1 when tags were stored.
     pub async fn tick(&self) -> Result<usize> {
-        let claimed: Vec<PendingTag> = {
-            let db = self.db.clone();
-            with_conn(&db, |conn| store::claim_tags(conn, 1)).await?
-        };
+        let claimed: Vec<PendingTag> = self.store.claim_tags(1).await?;
         let mut stored = 0;
 
         for doc in claimed {
@@ -330,11 +326,10 @@ impl<D: DecisionSource> Worker<D> {
                 }
             };
 
-            let db = self.db.clone();
-            let id = doc.document_id.clone();
-            let hash = doc.body_hash.clone();
-            let finished =
-                with_conn(&db, move |conn| store::finish_tags(conn, &id, &hash, &tags)).await?;
+            let finished = self
+                .store
+                .finish_tags(doc.document_id.clone(), doc.body_hash.clone(), tags)
+                .await?;
             if finished {
                 stored += 1;
             } else {
@@ -349,18 +344,17 @@ impl<D: DecisionSource> Worker<D> {
 
     async fn fail(&self, doc: &PendingTag, error: &anyhow::Error) -> Result<()> {
         let message = redact(&trunc(&format!("{error:#}"), MAX_ERROR_CHARS));
-        let db = self.db.clone();
-        let id = doc.document_id.clone();
-        let hash = doc.body_hash.clone();
-        let attempts = doc.attempts;
-        let message_for_db = message.clone();
-        with_conn(&db, move |conn| {
-            store::fail_tags(conn, &id, &hash, attempts, &message_for_db)
-        })
-        .await?;
+        self.store
+            .fail_tags(
+                doc.document_id.clone(),
+                doc.body_hash.clone(),
+                doc.attempts,
+                message.clone(),
+            )
+            .await?;
         tracing::warn!(
             document = %doc.document_id,
-            attempts,
+            attempts = doc.attempts,
             error = %message,
             "tagging failed"
         );
@@ -371,7 +365,10 @@ impl<D: DecisionSource> Worker<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::{Expect, open_in_memory, shared};
+    use crate::Shared;
+    use crate::migrate::{Expect, open_in_memory, shared, with_conn};
+    use crate::persistence::sqlite_store;
+    use crate::store;
     use std::sync::Mutex;
 
     fn cfg() -> Arc<Config> {
@@ -477,7 +474,7 @@ mod tests {
         let (db, id) = db_with_document("A brushless motor uses electronic commutation.");
         let (_tx, rx) = channel();
         let fake = Fake::new(vec![Ok(answer("technology"))]);
-        let worker = Worker::new(fake, db.clone(), cfg(), rx);
+        let worker = Worker::new(fake, sqlite_store(db.clone()), cfg(), rx);
 
         assert_eq!(worker.tick().await.unwrap(), 1);
 
@@ -508,7 +505,7 @@ mod tests {
         let (db, id) = db_with_document("some text");
         let (_tx, rx) = channel();
         let fake = Fake::new(vec![Err(anyhow!("decisions endpoint is down"))]);
-        let worker = Worker::new(fake, db.clone(), cfg(), rx);
+        let worker = Worker::new(fake, sqlite_store(db.clone()), cfg(), rx);
 
         assert_eq!(worker.tick().await.unwrap(), 0);
         let (state, attempts, after): (String, i64, Option<String>) = with_conn(&db, move |c| {
@@ -530,7 +527,7 @@ mod tests {
         let (db, _id) = db_with_document("old text");
         let (_tx, rx) = channel();
         let fake = Fake::new(vec![Ok(answer("technology"))]);
-        let _worker = Worker::new(fake, db.clone(), cfg(), rx);
+        let _worker = Worker::new(fake, sqlite_store(db.clone()), cfg(), rx);
 
         // Simulate a capture refresh between claim and write.
         let claimed = with_conn(&db, |c| store::claim_tags(c, 1)).await.unwrap();

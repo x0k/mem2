@@ -23,9 +23,11 @@
 //! ```
 
 use anyhow::{Context as _, Result, bail};
+use mem2::Shared;
 use mem2::capture::{self, Request};
 use mem2::config::Config;
 use mem2::migrate::{self, Expect};
+use mem2::persistence::SqliteStore;
 use mem2::search::{self, SearchQuery, SearchRequest};
 use mem2::store::{self, PendingChunk};
 use mem2::vec;
@@ -1027,11 +1029,13 @@ fn run_bench(
     ));
 
     let opened = Instant::now();
-    let mut conn = migrate::open(
-        path.to_str().unwrap(),
-        &Expect::new(cfg.model.clone(), dim as i64),
-    )
-    .context("open the benchmark database")?;
+    let db = migrate::shared(
+        migrate::open(
+            path.to_str().unwrap(),
+            &Expect::new(cfg.model.clone(), dim as i64),
+        )
+        .context("open the benchmark database")?,
+    );
     let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
     report(&format!(
         "open         migration + vec0 probe in {:.1} ms",
@@ -1062,8 +1066,10 @@ fn run_bench(
         let started = Instant::now();
         let prepared = capture::prepare(cfg, &request)
             .with_context(|| format!("preparing {}", sample.title))?;
-        let outcome = capture::capture(&mut conn, cfg, store::DEFAULT_USER_ID, &prepared)
-            .with_context(|| format!("capturing {}", sample.title))?;
+        let outcome = with_db(&db, |conn| {
+            capture::capture(conn, cfg, store::DEFAULT_USER_ID, &prepared)
+        })
+        .with_context(|| format!("capturing {}", sample.title))?;
         capture_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         seq_to_topic.insert(outcome.result.seq, sample.topic);
     }
@@ -1074,7 +1080,7 @@ fn run_bench(
         group(corpus.len() as i64),
         capture_total / 1000.0
     ));
-    counts_line(&conn, opts, "after capture")?;
+    counts_line(&db, opts, "after capture")?;
     let (hwm_capture, _) = memory();
 
     // --- embeddings ------------------------------------------------------
@@ -1088,11 +1094,11 @@ fn run_bench(
     let mut stored_chunks: i64 = 0;
 
     loop {
-        let claimed: Vec<PendingChunk> = store::claim_chunks(&conn, 64)?;
+        let claimed: Vec<PendingChunk> = with_db(&db, |conn| store::claim_chunks(conn, 64))?;
         if claimed.is_empty() {
             break;
         }
-        store::mark_running(&conn, &claimed)?;
+        with_db(&db, |conn| store::mark_running(conn, &claimed))?;
 
         for chunk in &claimed {
             let bias = biases
@@ -1106,7 +1112,7 @@ fn run_bench(
 
             let started = Instant::now();
             let vector = vec::quantize(&raw);
-            store::finish_chunk(&conn, chunk, &vector)
+            with_db(&db, |conn| store::finish_chunk(conn, chunk, &vector))
                 .with_context(|| format!("finishing chunk {}", chunk.id))?;
             embed_ms.push(started.elapsed().as_secs_f64() * 1000.0);
             stored_chunks += 1;
@@ -1120,7 +1126,7 @@ fn run_bench(
         group(planned_chunks as i64),
         embed_total / 1000.0
     ));
-    let after_embed = counts_line(&conn, opts, "after embed")?;
+    let after_embed = counts_line(&db, opts, "after embed")?;
     let (hwm_embed, _) = memory();
 
     // --- search ----------------------------------------------------------
@@ -1156,7 +1162,16 @@ fn run_bench(
         .map_err(|e| anyhow::anyhow!("bad benchmark query {:?}: {e}", query.text))?;
 
         let started = Instant::now();
-        let response = search::run(&conn, store::DEFAULT_USER_ID, &request, Some(&qvec))
+        let response = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(search::run(
+                &SqliteStore::new(db.clone()),
+                store::DEFAULT_USER_ID,
+                &request,
+                Some(&qvec),
+            ))
             .with_context(|| format!("searching {:?}", query.text))?;
         search_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         hits_total += response.results.len();
@@ -1192,11 +1207,11 @@ fn run_bench(
     let embed = timing(&embed_ms);
     let quant = timing(&quant_ms);
 
-    let db_bytes = migrate::approx_bytes(&conn)?;
+    let db_bytes = with_db(&db, |conn| migrate::approx_bytes(conn))?;
     let wal_bytes = wal_bytes(path);
     let (hwm_final, rss_final) = memory();
-    migrate::checkpoint(&conn)?;
-    let db_bytes_after = migrate::approx_bytes(&conn)?;
+    with_db(&db, |conn| migrate::checkpoint(conn))?;
+    let db_bytes_after = with_db(&db, |conn| migrate::approx_bytes(conn))?;
 
     let documents = corpus.len();
     let bytes_per_doc = db_bytes_after as f64 / documents as f64;
@@ -1281,8 +1296,16 @@ fn run_bench(
     Ok(())
 }
 
-fn counts_line(conn: &Connection, opts: &Options, label: &str) -> Result<store::Counts> {
-    let c = store::counts(conn)?;
+/// Runs one synchronous database operation under the connection mutex. The
+/// benchmark is single-threaded, so this is just the borrow bookkeeping that
+/// `with_conn` does for the async code paths.
+fn with_db<T>(db: &Shared, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    let mut conn = db.lock().unwrap();
+    f(&mut conn)
+}
+
+fn counts_line(db: &Shared, opts: &Options, label: &str) -> Result<store::Counts> {
+    let c = with_db(db, |conn| store::counts(conn))?;
     if !opts.quiet {
         println!(
             "{label:<12} {} documents · {} chunks · {} pending · {} embedded",

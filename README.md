@@ -5,10 +5,12 @@ A private, searchable second memory.
 mem2 gives you a second memory for the pages you read and the videos you watch,
 so you can find them again from a half-remembered phrase, a rough topic, or the
 original source. Capture happens through collectors you install and configure,
-not an always-on screen recorder: no desktop OCR, no crawler, no separate
-database server. Your archive is one SQLite file you own.
+not an always-on screen recorder: no desktop OCR, no crawler, and no separate
+database service by default. Your archive is one SQLite file you own.
 
-Under the hood it is one Rust process, no Postgres, no daemon.
+Under the hood it is one Rust process. SQLite with FTS5 + `sqlite-vec` is the
+default; an optional Postgres backend (`pgvector` + `pg_trgm`) is available when
+you already run a database server, including a one-time `mem2 migrate-db` copy.
 
 ## Why
 

@@ -23,11 +23,11 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 3. Abstract DB operations + Postgres
 
-- [ ] Add a `Store` trait for documents, chunks, tags, idempotency and the queues; `SqliteStore` wraps current `store.rs`, `PostgresStore` uses `sqlx`.
-- [ ] Add `TextIndex` (FTS5 vs `tsvector`/`pg_trgm`) and `VectorIndex` (`vec0` vs `pgvector` halfvec/HNSW) traits; both return the same hits, hybrid merge stays in `search.rs`.
-- [ ] Keep queue claims atomic on both backends (`FOR UPDATE SKIP LOCKED` on Postgres) and keep the `body_hash` guard in `finish_tags`.
-- [ ] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both; `mem2 migrate-db` one-time copy with count/hash verification.
-- [ ] Run the same conformance tests and `scripts/e2e.sh` against both backends.
+- [x] Add a `Store` trait for documents, chunks, tags, idempotency and the queues; `SqliteStore` wraps current `store.rs`, `PostgresStore` uses `sqlx`.
+- [x] Add `TextIndex` (FTS5 vs `tsvector`/`pg_trgm`) and `VectorIndex` (`vec0` vs `pgvector` halfvec/HNSW) traits; both return the same hits, hybrid merge stays in `search.rs`.
+- [x] Keep queue claims atomic on both backends (`FOR UPDATE SKIP LOCKED` on Postgres) and keep the `body_hash` guard in `finish_tags`.
+- [x] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both; `mem2 migrate-db` one-time copy with count/hash verification.
+- [x] Run the same conformance tests and `tests/e2e.rs` against both backends.
 
 ## 4. Svelte SPA: keys and tags
 
@@ -51,14 +51,14 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [ ] Add Vite + TypeScript in `extension/src/` with strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
 - [ ] Migrate in order: shared types and messages → settings → queue → policy/decision/quality → adapters → background → popup/options.
 - [ ] Optional: Svelte for popup/options only; keep the service worker framework-free.
-- [ ] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; point `scripts/e2e.sh` at `dist/`.
+- [ ] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; cover the built `extension/dist/` in the e2e test.
 - [ ] `npm run typecheck && npm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
 
 ## 7. CI setup
 
 - [ ] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.
 - [ ] Add frontend checks (`npm run check`, `npm run build` in `web/`) and extension checks (`npm run typecheck`, `npm run build`, Vitest in `extension/`).
-- [ ] Run `scripts/e2e.sh` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
+- [ ] Run `tests/e2e.rs` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
 - [ ] Build and smoke-test the Docker image; cache Cargo and npm dependencies between runs.
 
 ## 8. Releases

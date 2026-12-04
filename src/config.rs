@@ -132,10 +132,42 @@ impl AuthMode {
     }
 }
 
+/// Where documents, chunks and vectors live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbBackend {
+    /// The original single SQLite file. Default, and the only mode that needs no
+    /// additional service.
+    Sqlite,
+    /// A Postgres server with `pg_trgm` and `pgvector` (0.7+ for `halfvec`).
+    Postgres,
+}
+
+impl DbBackend {
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.map(|v| v.trim().to_ascii_lowercase()) {
+            None => Ok(Self::Sqlite),
+            Some(v) if v == "sqlite" => Ok(Self::Sqlite),
+            Some(v) if v == "postgres" || v == "postgresql" => Ok(Self::Postgres),
+            Some(v) => bail!("MEM2_DB_BACKEND must be sqlite or postgres (got {v:?})"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: String,
+    pub db_backend: DbBackend,
+    /// SQLite path. Ignored when `db_backend` is `Postgres`.
     pub db_path: String,
+    /// Postgres connection string. Required when `db_backend` is `Postgres`.
+    pub database_url: Option<String>,
 
     pub auth_mode: AuthMode,
     token: String,
@@ -231,7 +263,9 @@ impl Config {
 
         let mut cfg = Config {
             addr: var("MEM2_ADDR").unwrap_or_else(|| DEFAULT_ADDR.to_string()),
+            db_backend: DbBackend::parse(var("MEM2_DB_BACKEND").as_deref())?,
             db_path: var("MEM2_DB").unwrap_or_else(|| DEFAULT_DB.to_string()),
+            database_url: var("MEM2_DATABASE_URL"),
             auth_mode: AuthMode::parse(var("MEM2_AUTH_MODE").as_deref())?,
             token: var("MEM2_TOKEN").unwrap_or_default(),
             oidc_issuer: var("MEM2_OIDC_ISSUER"),
@@ -284,6 +318,21 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.db_backend == DbBackend::Postgres {
+            let url = self
+                .database_url
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .context("MEM2_DATABASE_URL is required when MEM2_DB_BACKEND=postgres")?;
+            let parsed = url::Url::parse(url).with_context(|| {
+                format!("MEM2_DATABASE_URL must be a postgres:// URL (got {url:?})")
+            })?;
+            if !matches!(parsed.scheme(), "postgres" | "postgresql") {
+                bail!(
+                    "MEM2_DATABASE_URL must start with postgres:// or postgresql:// (got {url:?})"
+                );
+            }
+        }
         match self.auth_mode {
             AuthMode::Static if self.token.is_empty() => {
                 bail!(
@@ -400,6 +449,32 @@ impl Config {
         crate::migrate::Expect::new(self.model.clone(), self.dim as i64)
     }
 
+    /// The database destination for a startup log line, with any credentials
+    /// stripped. A connection string is allowed to carry a password, and the log is
+    /// not.
+    pub fn database_label(&self) -> String {
+        match self.db_backend {
+            DbBackend::Sqlite => self.db_path.clone(),
+            DbBackend::Postgres => {
+                let Some(raw) = self.database_url.as_deref() else {
+                    return "postgres (unconfigured)".to_string();
+                };
+                match url::Url::parse(raw) {
+                    Ok(mut parsed) => {
+                        if !parsed.username().is_empty() {
+                            let _ = parsed.set_username("<user>");
+                        }
+                        if parsed.password().is_some() {
+                            let _ = parsed.set_password(Some("<redacted>"));
+                        }
+                        parsed.to_string()
+                    }
+                    Err(_) => "postgres (unparseable URL)".to_string(),
+                }
+            }
+        }
+    }
+
     /// Whether embeddings can be produced at all. When false, the service still
     /// answers full-text queries and marks semantic results as degraded.
     pub fn embeddings_available(&self) -> bool {
@@ -438,7 +513,9 @@ impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("addr", &self.addr)
+            .field("db_backend", &self.db_backend)
             .field("db_path", &self.db_path)
+            .field("database_url", &redacted(self.database_url.as_deref()))
             .field("auth_mode", &self.auth_mode)
             .field("token", &redacted(Some(&self.token)))
             .field("oidc_issuer", &self.oidc_issuer)

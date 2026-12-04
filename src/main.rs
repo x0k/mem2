@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use mem2::Shared;
-use mem2::config::{CaptureDecisions, Config};
+use mem2::config::{CaptureDecisions, Config, DbBackend};
 use mem2::discover::{self, HttpSearch, SearchSource};
 use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
-use mem2::migrate::{self, with_conn};
-use mem2::store;
+use mem2::migrate;
+use mem2::persistence::{SqliteStore, Store};
+use mem2::postgres::PostgresStore;
 use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
 
@@ -35,11 +36,37 @@ async fn main() -> Result<()> {
 
     init_tracing();
 
+    // The migration subcommand runs before configuration validation: it only
+    // needs the source file, the target URL and the embedding shape, and it must
+    // stay usable while the service's token/OIDC settings are incomplete.
+    if args.first().is_some_and(|arg| arg == "migrate-db") {
+        let opts = mem2::migrate_db::Options::from_args(&args[1..], |key| std::env::var(key).ok())
+            .context("parse migrate-db arguments")?;
+        let report = mem2::migrate_db::run(&opts)
+            .await
+            .context("migrate SQLite to Postgres")?;
+        println!(
+            "copied {} documents, {} chunks, {} vectors, {} tags, {} users, {} API keys, \
+             {} idempotency keys to {} (digest {})",
+            report.documents,
+            report.chunks,
+            report.vectors,
+            report.tags,
+            report.users,
+            report.api_keys,
+            report.idempotency,
+            opts.to,
+            report.digest
+        );
+        return Ok(());
+    }
+
     let cfg = Arc::new(Config::load().context("load configuration")?);
     tracing::info!(
         version = mem2::VERSION,
         addr = %cfg.addr,
-        db = %cfg.db_path,
+        db_backend = cfg.db_backend.as_str(),
+        db = %cfg.database_label(),
         model = %cfg.model,
         dim = cfg.dim,
         batch = cfg.batch,
@@ -48,13 +75,12 @@ async fn main() -> Result<()> {
         "starting mem2"
     );
 
-    let db: Shared = migrate::open(&cfg.db_path, &cfg.expect())
-        .map(migrate::shared)
-        .context("open database")?;
+    let store = open_database(&cfg).await?;
 
     // A chunk left `running` by the previous process would otherwise never be
     // picked up again: `claim_chunks` only takes `pending` and `failed`.
-    let requeued = with_conn(&db, |conn| store::reset_running(conn))
+    let requeued = store
+        .reset_running()
         .await
         .context("requeue interrupted chunks")?;
     if requeued > 0 {
@@ -66,7 +92,8 @@ async fn main() -> Result<()> {
 
     // Same reasoning for tags: a document claimed before a crash would otherwise
     // stay `running` and never be picked up again.
-    let requeued_tags = with_conn(&db, |conn| store::reset_running_tags(conn))
+    let requeued_tags = store
+        .reset_running_tags()
         .await
         .context("requeue interrupted tags")?;
     if requeued_tags > 0 {
@@ -76,8 +103,13 @@ async fn main() -> Result<()> {
         );
     }
 
-    let (documents, chunks, pending) = with_conn(&db, |conn| migrate::counts(conn)).await?;
-    tracing::info!(documents, chunks, pending, "database ready");
+    let counts = store.counts().await?;
+    tracing::info!(
+        documents = counts.documents,
+        chunks = counts.chunks,
+        pending = counts.queued(),
+        "database ready"
+    );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let wake = Arc::new(Notify::new());
@@ -89,7 +121,7 @@ async fn main() -> Result<()> {
             // whole corpus `dead` for nothing.
             let worker = Worker::new(
                 embedder.clone(),
-                db.clone(),
+                store.clone(),
                 cfg.batch,
                 shutdown_rx.clone(),
                 wake.clone(),
@@ -152,7 +184,7 @@ async fn main() -> Result<()> {
         match DecisionsClient::new(&cfg) {
             Ok(decisions) => {
                 let worker =
-                    TagWorker::new(decisions, db.clone(), cfg.clone(), shutdown_rx.clone());
+                    TagWorker::new(decisions, store.clone(), cfg.clone(), shutdown_rx.clone());
                 tokio::spawn(worker.run());
                 tracing::info!(topics = cfg.topics.len(), "tagging worker started");
             }
@@ -166,7 +198,8 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
     }
 
-    let mut state = AppState::new(db.clone(), cfg.clone(), embedder, wake).with_discover(discover);
+    let mut state =
+        AppState::new(store.clone(), cfg.clone(), embedder, wake).with_discover(discover);
     if let Some(decide) = decide {
         state = state.with_decide(decide);
     }
@@ -183,8 +216,8 @@ async fn main() -> Result<()> {
     // the WAL so the next start does not have to replay it.
     let _ = shutdown_tx.send(true);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    if let Err(e) = with_conn(&db, |conn| migrate::checkpoint(conn)).await {
-        tracing::warn!(error = %e, "wal checkpoint failed");
+    if let Err(e) = store.checkpoint().await {
+        tracing::warn!(error = %e, "database checkpoint failed");
     }
     tracing::info!("stopped");
     Ok(())
@@ -208,6 +241,29 @@ impl EmbedSource for Embedder {
             Embedder::Unavailable => Err(anyhow::anyhow!(
                 "no OPENAI_API_KEY is configured, so no embeddings can be produced"
             )),
+        }
+    }
+}
+
+/// Opens the configured backend and returns the port plus, for SQLite, the shared
+/// connection the process keeps alive until shutdown.
+async fn open_database(cfg: &Config) -> Result<Arc<dyn Store>> {
+    match cfg.db_backend {
+        DbBackend::Sqlite => {
+            let db: Shared = migrate::open(&cfg.db_path, &cfg.expect())
+                .map(migrate::shared)
+                .context("open SQLite database")?;
+            Ok(Arc::new(SqliteStore::new(db)))
+        }
+        DbBackend::Postgres => {
+            let url = cfg
+                .database_url
+                .as_deref()
+                .context("MEM2_DATABASE_URL is required for the Postgres backend")?;
+            let store = PostgresStore::connect(url, &cfg.expect())
+                .await
+                .context("open Postgres database")?;
+            Ok(Arc::new(store))
         }
     }
 }

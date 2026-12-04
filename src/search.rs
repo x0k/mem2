@@ -19,9 +19,9 @@
 //! common, and 60 is the conventional smoothing constant that keeps a strong
 //! single-leg hit from being erased by a weak second opinion.
 
+use crate::persistence::Store;
 use crate::time;
 use crate::url;
-use crate::vec;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ pub const TEXT_CANDIDATES: usize = 100;
 pub const MAX_QUERY_CHARS: usize = 2000;
 
 /// A term shorter than this cannot match anything in a trigram index.
-const MIN_TERM_CHARS: usize = 3;
+pub(crate) const MIN_TERM_CHARS: usize = 3;
 
 /// Snippet budget, in tokens, around the matched text.
 ///
@@ -323,13 +323,13 @@ pub enum SearchError {
     Db(#[source] anyhow::Error),
 }
 
-/// Runs one search.
+/// Runs one search against a persistence backend.
 ///
 /// `query_vector` is the quantised embedding of the query, or `None` when it could
 /// not be obtained. `None` on a semantic or hybrid search is not an error: the text
 /// leg still answers, and the caller marks the response degraded.
-pub fn run(
-    conn: &Connection,
+pub async fn run(
+    store: &dyn Store,
     user_id: i64,
     req: &SearchRequest,
     query_vector: Option<&[i8]>,
@@ -343,7 +343,7 @@ pub fn run(
     let mut fused: HashMap<i64, Candidate> = HashMap::new();
 
     if req.mode != Mode::Semantic {
-        match text_leg(conn, user_id, req)? {
+        match store.text_search(user_id, req.clone()).await? {
             Some(rows) => {
                 for (rank, row) in rows.into_iter().enumerate() {
                     let entry = fused.entry(row.seq).or_default();
@@ -362,7 +362,9 @@ pub fn run(
     if req.mode != Mode::Text {
         match query_vector {
             Some(vector) => {
-                let hits = vec::search(conn, user_id, vector, SEMANTIC_CANDIDATES, None)?;
+                let hits = store
+                    .vector_search(user_id, vector.to_vec(), SEMANTIC_CANDIDATES, None)
+                    .await?;
                 for (rank, hit) in hits.into_iter().enumerate() {
                     let entry = fused.entry(hit.document_seq).or_default();
                     // vec::search returns the closest first, so the first hit for a
@@ -387,16 +389,17 @@ pub fn run(
     // Both legs only know integers. Everything the result list needs — id, title,
     // URL, and the filters the vector leg could not apply — comes from `document`.
     let seqs: Vec<i64> = fused.keys().copied().collect();
-    let mut docs = documents(conn, user_id, &seqs)?;
+    let mut docs = store.documents_by_seq(user_id, seqs).await?;
     // Tags are loaded in one query for the whole candidate set: the vector leg
     // cannot filter on them, so the filter is applied after this point.
     let ids: Vec<String> = docs.values().map(|d| d.id.clone()).collect();
-    let mut doc_tags = crate::store::tags_for(conn, user_id, &ids)?;
+    let mut doc_tags = store.tags_for(user_id, ids).await?;
     for doc in docs.values_mut() {
         let id = doc.id.clone();
         doc.tags = doc_tags.remove(&id).unwrap_or_default();
     }
-    let chunks = chunk_matches(conn, &fused)?;
+    let chunk_ids: Vec<i64> = fused.values().filter_map(|c| c.chunk_id).collect();
+    let chunks = store.chunks_by_id(chunk_ids).await?;
 
     let mut hits: Vec<Hit> = Vec::new();
     for (seq, candidate) in fused {
@@ -489,22 +492,26 @@ struct Candidate {
 }
 
 #[derive(Debug, Clone)]
-struct DocMeta {
-    id: String,
-    seq: i64,
-    title: Option<String>,
-    url: Option<String>,
-    domain: Option<String>,
-    source_type: String,
-    captured_at: String,
-    tags: Vec<crate::store::Tag>,
+pub struct DocMeta {
+    pub(crate) id: String,
+    pub(crate) seq: i64,
+    pub(crate) title: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) domain: Option<String>,
+    pub(crate) source_type: String,
+    pub(crate) captured_at: String,
+    pub(crate) tags: Vec<crate::store::Tag>,
 }
 
 /// Full text leg.
 ///
 /// `Ok(None)` means the query is unusable against a trigram index (all terms under
 /// 3 characters) rather than that nothing matched.
-fn text_leg(conn: &Connection, user_id: i64, req: &SearchRequest) -> Result<Option<Vec<TextRow>>> {
+pub(crate) fn text_leg(
+    conn: &Connection,
+    user_id: i64,
+    req: &SearchRequest,
+) -> Result<Option<Vec<TextRow>>> {
     let Some(expression) = fts_expression(&req.q) else {
         return Ok(None);
     };
@@ -653,9 +660,9 @@ fn keeps_the_match(original: &str, trimmed: &str, terms: &[String]) -> bool {
         .all(|term| !before.contains(term) || after.contains(term))
 }
 
-struct TextRow {
-    seq: i64,
-    snippet: String,
+pub struct TextRow {
+    pub seq: i64,
+    pub snippet: String,
 }
 
 /// Builds the FTS5 MATCH expression.
@@ -677,8 +684,24 @@ pub fn fts_expression(query: &str) -> Option<String> {
     Some(quoted.join(" AND "))
 }
 
+/// Query terms a trigram index can use, lowercased and deduplicated. A backend
+/// that is not FTS5 still shares this notion of "what counts as a term".
+pub(crate) fn terms(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for term in split_terms(query) {
+        if term.chars().count() < MIN_TERM_CHARS {
+            continue;
+        }
+        let term = term.to_lowercase();
+        if !out.contains(&term) {
+            out.push(term);
+        }
+    }
+    out
+}
+
 /// Splits on whitespace, keeping double-quoted runs intact.
-fn split_terms(query: &str) -> Vec<String> {
+pub(crate) fn split_terms(query: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
@@ -700,7 +723,11 @@ fn split_terms(query: &str) -> Vec<String> {
 }
 
 /// Loads the metadata of the candidate documents in one query.
-fn documents(conn: &Connection, user_id: i64, seqs: &[i64]) -> Result<HashMap<i64, DocMeta>> {
+pub(crate) fn documents(
+    conn: &Connection,
+    user_id: i64,
+    seqs: &[i64],
+) -> Result<HashMap<i64, DocMeta>> {
     let placeholders = seqs
         .iter()
         .enumerate()
@@ -740,21 +767,18 @@ fn documents(conn: &Connection, user_id: i64, seqs: &[i64]) -> Result<HashMap<i6
 
 /// Which chunk matched, and what it says.
 #[derive(Debug, Clone)]
-struct ChunkMatch {
-    ordinal: i64,
-    text: String,
+pub struct ChunkMatch {
+    pub(crate) ordinal: i64,
+    pub(crate) text: String,
 }
 
-/// Reads the chunk behind each semantic candidate.
+/// Reads the chunks behind the semantic candidates.
 ///
 /// The text leg already produced a snippet, so this only runs for documents the
 /// vector leg found on its own — but the ordinal is needed for both, because the UI
-/// wants to know which part of a long document matched.
-fn chunk_matches(
-    conn: &Connection,
-    fused: &HashMap<i64, Candidate>,
-) -> Result<HashMap<i64, ChunkMatch>> {
-    let ids: Vec<i64> = fused.values().filter_map(|c| c.chunk_id).collect();
+/// wants to know which part of a long document matched. The result is keyed by
+/// `document_seq` so it joins directly with the fused candidate map.
+pub(crate) fn chunks_by_id(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64, ChunkMatch>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -787,17 +811,15 @@ fn chunk_matches(
         .collect();
 
     let mut out = HashMap::new();
-    for (seq, candidate) in fused {
-        if let Some(id) = candidate.chunk_id {
-            if let Some((_, ordinal, text)) = by_id.get(&id) {
-                out.insert(
-                    *seq,
-                    ChunkMatch {
-                        ordinal: *ordinal,
-                        text: text.clone(),
-                    },
-                );
-            }
+    for id in ids {
+        if let Some((seq, ordinal, text)) = by_id.get(id) {
+            out.insert(
+                *seq,
+                ChunkMatch {
+                    ordinal: *ordinal,
+                    text: text.clone(),
+                },
+            );
         }
     }
     Ok(out)
@@ -826,20 +848,45 @@ fn trunc_for_log(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Shared;
     use crate::chunk::Chunk;
-    use crate::migrate::{Expect, open_in_memory};
+    use crate::migrate::{Expect, open_in_memory, shared};
+    use crate::persistence::SqliteStore;
     use crate::store::{self, CaptureInput, DEFAULT_USER_ID};
+    use crate::vec;
     use rusqlite::params;
     use std::collections::HashSet;
 
-    fn db() -> Connection {
-        open_in_memory(&Expect::new("test-model", 4)).unwrap()
+    fn db() -> Shared {
+        shared(open_in_memory(&Expect::new("test-model", 4)).unwrap())
+    }
+
+    /// Runs the async search on a current-thread runtime. The tests are plain
+    /// `#[test]` functions and the SQLite backend blocks internally, so this is
+    /// the whole concurrency story they need.
+    fn search(
+        db: &Shared,
+        user_id: i64,
+        req: &SearchRequest,
+        query_vector: Option<&Vec<i8>>,
+    ) -> Result<SearchResponse> {
+        let store = SqliteStore::new(db.clone());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run(
+                &store,
+                user_id,
+                req,
+                query_vector.map(|vector| vector.as_slice()),
+            ))
     }
 
     /// Stores a document directly, bypassing capture, so a search test controls the
     /// `seq` it wants.
     fn add(
-        conn: &mut Connection,
+        conn: &Shared,
         seq: i64,
         title: &str,
         body: &str,
@@ -847,22 +894,23 @@ mod tests {
         source_type: &str,
         captured_at: &str,
     ) -> String {
+        let db = conn.lock().unwrap();
         let id = format!("doc-{seq}");
         let domain = url::domain_of(url).unwrap().to_string();
-        conn.execute(
+        db.execute(
             "INSERT INTO document (id, seq, body, body_hash, title, url, domain, source_type,
                                     captured_at, updated_at, word_count, chunk_count, embedded_count)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 10, 1, 0)",
             params![id, seq, body, format!("hash-{seq}"), title, url, domain, source_type, captured_at],
         )
         .unwrap();
-        conn.execute(
+        db.execute(
             "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![seq, body, title, id, domain, source_type, captured_at],
         )
         .unwrap();
-        conn.execute(
+        db.execute(
             "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
              VALUES (?1, ?2, 0, ?3, 0, ?4, 'embedded')",
             params![id, seq, body, body.len() as i64],
@@ -924,9 +972,9 @@ mod tests {
 
     #[test]
     fn text_search_finds_a_substring_and_snippets_it() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Brushless motors",
             "A brushless DC motor has no brushes: the rotor is a permanent magnet.",
@@ -935,7 +983,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
 
-        let out = run(&conn, DEFAULT_USER_ID, &req("permanent magnet"), None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &req("permanent magnet"), None).unwrap();
         assert_eq!(out.mode, Mode::Hybrid);
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].document_id, "doc-1");
@@ -959,9 +1007,9 @@ mod tests {
             .repeat(3);
         let body = format!("{filler} the sensorless commutation depends upon timing {filler}");
 
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Sensorless timing",
             &body,
@@ -970,7 +1018,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
 
-        let out = run(&conn, DEFAULT_USER_ID, &req("commutation"), None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &req("commutation"), None).unwrap();
         assert_eq!(out.total, 1);
         let snippet = &out.results[0].snippet;
         assert!(
@@ -1034,9 +1082,9 @@ mod tests {
 
     #[test]
     fn a_query_that_matches_nothing_returns_an_empty_list() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Notes",
             "Something entirely unrelated about sourdough.",
@@ -1044,7 +1092,7 @@ mod tests {
             "note",
             "2026-11-01T00:00:00.000Z",
         );
-        let out = run(&conn, DEFAULT_USER_ID, &req("hydraulic turbines"), None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &req("hydraulic turbines"), None).unwrap();
         assert_eq!(out.total, 0);
         assert!(out.results.is_empty());
     }
@@ -1052,7 +1100,7 @@ mod tests {
     #[test]
     fn a_query_of_only_short_terms_says_why_it_found_nothing() {
         let conn = db();
-        let out = run(&conn, DEFAULT_USER_ID, &req("ab cd"), None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &req("ab cd"), None).unwrap();
         assert_eq!(out.total, 0);
         assert!(
             out.notes.iter().any(|n| n.contains("3 characters")),
@@ -1063,9 +1111,9 @@ mod tests {
 
     #[test]
     fn domain_and_source_type_filters_apply_to_text_search() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "One",
             "shared phrase here",
@@ -1074,7 +1122,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
         add(
-            &mut conn,
+            &conn,
             2,
             "Two",
             "shared phrase here",
@@ -1089,23 +1137,23 @@ mod tests {
             ..SearchQuery::default()
         };
         let request = SearchRequest::parse(query.clone(), MAX_QUERY_CHARS).unwrap();
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1, "only a.example");
         assert_eq!(out.results[0].seq, 1);
 
         query.domain = None;
         query.source_type = Some("NOTE".into());
         let request = SearchRequest::parse(query, MAX_QUERY_CHARS).unwrap();
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 2);
     }
 
     #[test]
     fn tag_filter_matches_any_kind_and_is_case_insensitive() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "One",
             "shared phrase here",
@@ -1114,7 +1162,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
         add(
-            &mut conn,
+            &conn,
             2,
             "Two",
             "shared phrase here",
@@ -1122,12 +1170,14 @@ mod tests {
             "note",
             "2026-11-02T00:00:00.000Z",
         );
-        conn.execute(
-            "INSERT INTO document_tag (document_id, kind, label, created_at)
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO document_tag (document_id, kind, label, created_at)
              VALUES ('doc-1', 'topic', 'technology', '2026-11-01T00:00:00.000Z')",
-            [],
-        )
-        .unwrap();
+                [],
+            )
+            .unwrap();
 
         let request = SearchRequest::parse(
             SearchQuery {
@@ -1138,7 +1188,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 1);
         assert_eq!(out.results[0].tags.len(), 1);
@@ -1155,16 +1205,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            run(&conn, DEFAULT_USER_ID, &request, None).unwrap().total,
+            search(&conn, DEFAULT_USER_ID, &request, None)
+                .unwrap()
+                .total,
             0
         );
     }
 
     #[test]
     fn a_bare_until_includes_the_whole_day() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Late on 1 November",
             "recorded at 23:30 on the last day of the filter",
@@ -1185,15 +1237,15 @@ mod tests {
             request.filters.until.as_deref(),
             Some("2026-11-01T23:59:59.999Z")
         );
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1, "the end of the day must be inside the filter");
     }
 
     #[test]
     fn since_excludes_older_captures() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Old",
             "shared phrase old",
@@ -1202,7 +1254,7 @@ mod tests {
             "2026-01-01T00:00:00.000Z",
         );
         add(
-            &mut conn,
+            &conn,
             2,
             "New",
             "shared phrase new",
@@ -1220,7 +1272,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 2);
     }
@@ -1230,22 +1282,43 @@ mod tests {
         let conn = db();
         // Two chunks of one document, and one chunk of another.
         for (seq, id) in [(1i64, "doc-1"), (2, "doc-2")] {
-            conn.execute(
+            conn.lock().unwrap().execute(
                 "INSERT INTO document (id, seq, body, body_hash, source_type, captured_at, updated_at, chunk_count)
                  VALUES (?1, ?2, ?3, ?4, 'note', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1)",
                 params![id, seq, format!("body {seq}"), format!("hash-{seq}")],
             )
             .unwrap();
-            conn.execute(
+            conn.lock().unwrap().execute(
                 "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
                  VALUES (?1, ?2, 0, ?3, 0, 8, 'embedded')",
                 params![id, seq, format!("chunk text {seq}")],
             )
             .unwrap();
         }
-        vec::upsert(&conn, DEFAULT_USER_ID, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, DEFAULT_USER_ID, 2, 2, &unit([0.9, 0.1, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, DEFAULT_USER_ID, 3, 1, &unit([0.8, 0.2, 0.0, 0.0])).unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            1,
+            1,
+            &unit([1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            2,
+            2,
+            &unit([0.9, 0.1, 0.0, 0.0]),
+        )
+        .unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            3,
+            1,
+            &unit([0.8, 0.2, 0.0, 0.0]),
+        )
+        .unwrap();
 
         let request = SearchRequest::parse(
             SearchQuery {
@@ -1256,7 +1329,7 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(
+        let out = search(
             &conn,
             DEFAULT_USER_ID,
             &request,
@@ -1280,9 +1353,9 @@ mod tests {
 
     #[test]
     fn hybrid_scores_a_document_found_by_both_legs_higher() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Motors",
             "a brushless motor with a permanent magnet",
@@ -1291,7 +1364,7 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
         add(
-            &mut conn,
+            &conn,
             2,
             "Bread",
             "a sourdough with a long ferment",
@@ -1299,10 +1372,24 @@ mod tests {
             "note",
             "2026-11-02T00:00:00.000Z",
         );
-        vec::upsert(&conn, DEFAULT_USER_ID, 1, 1, &unit([1.0, 0.0, 0.0, 0.0])).unwrap();
-        vec::upsert(&conn, DEFAULT_USER_ID, 2, 2, &unit([0.0, 1.0, 0.0, 0.0])).unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            1,
+            1,
+            &unit([1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            2,
+            2,
+            &unit([0.0, 1.0, 0.0, 0.0]),
+        )
+        .unwrap();
 
-        let out = run(
+        let out = search(
             &conn,
             DEFAULT_USER_ID,
             &req("brushless motor"),
@@ -1319,9 +1406,9 @@ mod tests {
 
     #[test]
     fn hybrid_without_a_query_vector_still_answers_and_says_so() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Motors",
             "a brushless motor",
@@ -1329,16 +1416,16 @@ mod tests {
             "web",
             "2026-11-01T00:00:00.000Z",
         );
-        let out = run(&conn, DEFAULT_USER_ID, &req("brushless"), None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &req("brushless"), None).unwrap();
         assert_eq!(out.total, 1);
         assert!(!out.notes.is_empty(), "the missing leg must be reported");
     }
 
     #[test]
     fn semantic_search_without_a_query_vector_returns_nothing() {
-        let mut conn = db();
+        let conn = db();
         add(
-            &mut conn,
+            &conn,
             1,
             "Motors",
             "a brushless motor",
@@ -1355,16 +1442,16 @@ mod tests {
             MAX_QUERY_CHARS,
         )
         .unwrap();
-        let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 0);
     }
 
     #[test]
     fn offset_pages_through_results() {
-        let mut conn = db();
+        let conn = db();
         for seq in 1..=5 {
             add(
-                &mut conn,
+                &conn,
                 seq,
                 "Note",
                 "shared searchable phrase",
@@ -1385,7 +1472,7 @@ mod tests {
                 MAX_QUERY_CHARS,
             )
             .unwrap();
-            let out = run(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+            let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
             assert_eq!(out.total, 5, "total is the answer set, not the page");
             assert_eq!(out.offset as u32, offset);
             out.results.iter().map(|h| h.seq).collect::<Vec<_>>()
@@ -1412,9 +1499,9 @@ mod tests {
 
     #[test]
     fn a_deleted_document_disappears_from_search() {
-        let mut conn = db();
+        let conn = db();
         let id = add(
-            &mut conn,
+            &conn,
             1,
             "Gone",
             "an searchable phrase",
@@ -1423,14 +1510,14 @@ mod tests {
             "2026-11-01T00:00:00.000Z",
         );
         assert_eq!(
-            run(&conn, DEFAULT_USER_ID, &req("searchable"), None)
+            search(&conn, DEFAULT_USER_ID, &req("searchable"), None)
                 .unwrap()
                 .total,
             1
         );
-        store::delete_document(&conn, DEFAULT_USER_ID, &id).unwrap();
+        store::delete_document(&conn.lock().unwrap(), DEFAULT_USER_ID, &id).unwrap();
         assert_eq!(
-            run(&conn, DEFAULT_USER_ID, &req("searchable"), None)
+            search(&conn, DEFAULT_USER_ID, &req("searchable"), None)
                 .unwrap()
                 .total,
             0
