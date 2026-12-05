@@ -114,7 +114,11 @@ fn placeholder() -> &'static str {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="mem2-token-required" content="__TOKEN_REQUIRED__" />
     <title>mem2 — SPA not built</title>
+    <script>
+      window.MEM2_TOKEN_REQUIRED = "__TOKEN_REQUIRED__" === "true";
+    </script>
     <style>
       :root { color-scheme: dark; }
       body { margin: 0; background: #101014; color: #e6e6ec;
