@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 // The production build is embedded into the Rust binary from `web/dist/`.
 // `fallback` turns the app into an SPA: the Rust server answers unknown
 // client-side routes with this shell, and SvelteKit's router takes over.
-// `npm run dev` proxies the API to a locally running `cargo run`, so the SPA can
+// `pnpm run dev` proxies the API to a locally running `cargo run`, so the SPA can
 // be developed against the real backend without CORS.
 export default defineConfig({
   plugins: [

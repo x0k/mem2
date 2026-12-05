@@ -19,10 +19,10 @@ c: fmt lint test
     echo "check: fmt, clippy and tests passed"
 
 w:
-    cd web && npm run verify
+    pnpm --filter mem2-web run verify
 
 wd:
-    cd web && npm run dev
+    pnpm --filter mem2-web run dev
 
 e:
     cargo test --release --test e2e -- --nocapture

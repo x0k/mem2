@@ -4,7 +4,8 @@ data/
 *.db
 *.db-wal
 *.db-shm
-web/node_modules/
+node_modules/
+.pnpm-store/
 web/dist/
 web/.svelte-kit/
 web/.vite/

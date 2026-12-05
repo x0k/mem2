@@ -1,15 +1,17 @@
 # syntax=docker/dockerfile:1
 
 # The SPA is built with Node and then embedded into the Rust binary by build.rs.
-# Keeping it in its own stage means npm dependencies are cached separately from
+# Keeping it in its own stage means pnpm dependencies are cached separately from
 # Cargo's, and the runtime image still contains one process and no assets.
 FROM node:22-bookworm-slim AS web
 
-WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
-COPY web ./
-RUN npm run check && npm run build
+WORKDIR /src
+RUN npm install -g pnpm@12.9.0
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY web/package.json ./web/
+RUN pnpm install --frozen-lockfile
+COPY web ./web
+RUN pnpm --filter mem2-web run check && pnpm --filter mem2-web run build
 
 # Build a release binary against Debian bookworm's glibc. The runtime is the
 # matching distroless image: glibc and libgcc_s are present, but there is no
@@ -37,7 +39,7 @@ COPY build.rs ./
 COPY src ./src
 # build.rs embeds this directory with include_bytes!, so the SPA must exist
 # before the real (non-stub) Cargo build below.
-COPY --from=web /web/dist ./web/dist
+COPY --from=web /src/web/dist ./web/dist
 RUN cargo build --release --locked --bin mem2 \
     && mkdir -p /data \
     && chown 10001:10001 /data

@@ -20,30 +20,51 @@
       pkgs = import nixpkgs { inherit system; };
       lib = pkgs.lib;
 
-      # The SPA is a separate npm project. Build it in the sandbox, then copy the
-      # result into the Rust tree where `build.rs` embeds it.
+      # The SPA is a pnpm workspace package. Build it in the sandbox, then copy
+      # the result into the Rust tree where `build.rs` embeds it.
       webSrc = lib.fileset.toSource {
-        root = ./web;
+        root = ./.;
         fileset = lib.fileset.unions [
+          ./package.json
+          ./pnpm-lock.yaml
+          ./pnpm-workspace.yaml
           ./web/package.json
-          ./web/package-lock.json
           ./web/tsconfig.json
           ./web/vite.config.ts
           ./web/src
         ];
       };
 
-      web = pkgs.buildNpmPackage {
+      web = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "mem2-web";
         version = "0.1.0";
         src = webSrc;
-        npmDepsHash = "sha256-trqETnF0j8PcP7dY45sYikY80H3JWtLbKjuc8CKZAx4=";
+
+        pnpmDeps = pkgs.fetchPnpmDeps {
+          inherit (finalAttrs) pname version src;
+          pnpm = pkgs.pnpm_12;
+          fetcherVersion = 5;
+          hash = "sha256-8f5ugK19vuyqkfskEOdPl3hyYqh8RF8qm2I0IfNr2CA=";
+        };
+
+        nativeBuildInputs = [
+          pkgs.nodejs
+          pkgs.pnpmConfigHook
+          pkgs.pnpm_12
+        ];
+
+        buildPhase = ''
+          runHook preBuild
+          pnpm --filter mem2-web run build
+          runHook postBuild
+        '';
+
         installPhase = ''
           runHook preInstall
-          cp -r dist $out
+          cp -r web/dist $out
           runHook postInstall
         '';
-      };
+      });
 
       # Only the Rust crate belongs in the build source: data/ holds local
       # databases and target/ is build output. The SPA arrives through `web`.
@@ -83,6 +104,7 @@
       packages.${system} = {
         default = mem2;
         mem2 = mem2;
+        web = web;
       };
 
       # `meta.mainProgram` already makes `nix run path:.` work; the explicit app is
@@ -116,7 +138,8 @@
           pkgs.curl # the capture/search smoke test
           pkgs.jq
           pkgs.git
-          pkgs.nodejs # `npm run dev/check/build` in web/
+          pkgs.nodejs # `pnpm --filter mem2-web run dev/check/build`
+          pkgs.pnpm_12
           mk.packages.${system}.default
         ];
 

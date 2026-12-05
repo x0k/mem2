@@ -14,7 +14,7 @@
     "lint": "eslint . --max-warnings=0",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "verify": "npm run format:check && npm run check && npm run lint && npm run build"
+    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

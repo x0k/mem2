@@ -12,15 +12,17 @@ mk e2e      # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real
 mk bench    # offline 20 000-document benchmark
 ```
 
-The `mkfile` is just a list of those cargo and npm commands.
+The `mkfile` is just a list of those cargo and pnpm commands.
 
-The frontend is a separate SvelteKit (static adapter) + TypeScript project in `web/`,
-styled with Tailwind CSS. `oxfmt` formats it and ESLint checks it; `npm run verify`
-runs the formatter check, `svelte-check`, ESLint and the production build.
-`npm run build` writes `web/dist/`; `build.rs` embeds that directory into the
-Rust binary. A plain `cargo test` without Node still compiles and serves a small
-placeholder page that names the missing build step, so the Rust tests do not
-depend on npm.
+The frontend is a SvelteKit (static adapter) + TypeScript workspace package in
+`web/`, styled with Tailwind CSS. `oxfmt` formats it and ESLint checks it;
+`pnpm --filter mem2-web run verify` runs the formatter check, `svelte-check`,
+ESLint and the production build. `pnpm --filter mem2-web run build` writes
+`web/dist/`; `build.rs` embeds that directory into the Rust binary. A plain
+`cargo test` without Node still compiles and serves a small placeholder page
+that names the missing build step, so the Rust tests do not depend on Node. The
+package manager is pnpm 12 (the root `package.json` pins the exact version); run
+`pnpm install` at the repository root after changing `pnpm-lock.yaml`.
 
 The SPA keeps the session in an `HttpOnly; Secure` cookie, so open the dev
 server at `http://localhost:5173` (localhost is treated as a secure context).

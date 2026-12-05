@@ -1,11 +1,11 @@
 //! The bundled SvelteKit SPA.
 //!
-//! `web/` holds the source and `npm run build` writes `web/dist/`. `build.rs`
-//! embeds every file in that directory into the binary, so production still
-//! deploys as one executable: no asset directory to install, no nginx to
-//! configure, no path to get wrong on a VPS. A checkout that has not run the
-//! frontend build gets a small placeholder instead, which keeps `cargo test`
-//! useful without Node while making the missing step obvious in a browser.
+//! `web/` holds the source and `pnpm --filter mem2-web run build` writes
+//! `web/dist/`. `build.rs` embeds every file in that directory into the binary,
+//! so production still deploys as one executable: no asset directory to install,
+//! no nginx to configure, no path to get wrong on a VPS. A checkout that has not
+//! run the frontend build gets a small placeholder instead, which keeps `cargo
+//! test` useful without Node while making the missing step obvious in a browser.
 //!
 //! `INDEX_HTML` contains one placeholder, `__TOKEN_REQUIRED__`, replaced per
 //! request because whether a token is needed changes what the page must tell the
@@ -70,7 +70,7 @@ mod tests {
             "no absolute http links in the placeholder"
         );
         assert!(!html.contains("cdn."), "no CDN dependencies");
-        assert!(html.contains("npm run build"), "{html}");
+        assert!(html.contains("pnpm --filter mem2-web run build"), "{html}");
     }
 
     #[test]

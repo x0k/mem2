@@ -36,7 +36,8 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [x] Key endpoints: `GET/POST/DELETE /api/keys`; create returns the secret once; revoke takes effect immediately.
 - [x] Tag endpoints: `GET /tags` with counts, rename, delete-label-from-all, optional per-document manual tags.
 - [x] Change `finish_tags` to preserve `kind = 'user'` rows so manual tags survive a recapture.
-- [x] `npm run format:check`, `npm run check`, `npm run lint`, and `npm run build` in CI; Docker build stage emits `dist/`.
+- [x] `pnpm --filter mem2-web run format:check`, `pnpm --filter mem2-web run check`, `pnpm --filter mem2-web run lint`, and `pnpm --filter mem2-web run build` in CI; Docker build stage emits `dist/`.
+- [x] Use a pnpm 12 workspace at the repository root (`package.json`, `pnpm-workspace.yaml`, one `pnpm-lock.yaml`); pin the version and use it in CI, Docker and Nix.
 
 ## 5. API key in the browser extension
 
@@ -48,18 +49,18 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 6. Extension migration to TypeScript
 
-- [ ] Add Vite + TypeScript in `extension/src/` with strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
+- [ ] Add the extension as a pnpm workspace package with Vite + TypeScript in `extension/src/` and a strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
 - [ ] Migrate in order: shared types and messages → settings → queue → policy/decision/quality → adapters → background → popup/options.
 - [ ] Optional: Svelte for popup/options only; keep the service worker framework-free.
 - [ ] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; cover the built `extension/dist/` in the e2e test.
-- [ ] `npm run typecheck && npm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
+- [ ] `pnpm run typecheck && pnpm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
 
 ## 7. CI setup
 
 - [ ] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.
-- [ ] Add frontend checks (`npm run check`, `npm run build` in `web/`) and extension checks (`npm run typecheck`, `npm run build`, Vitest in `extension/`).
+- [ ] Add frontend checks (`pnpm --filter mem2-web run check`, `pnpm --filter mem2-web run build`) and extension checks (`pnpm run typecheck`, `pnpm run build`, Vitest in `extension/`).
 - [ ] Run `tests/e2e.rs` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
-- [ ] Build and smoke-test the Docker image; cache Cargo and npm dependencies between runs.
+- [ ] Build and smoke-test the Docker image; cache Cargo and pnpm dependencies between runs.
 
 ## 8. Releases
 

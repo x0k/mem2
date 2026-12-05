@@ -1,21 +1,23 @@
 //! Embeds the built SvelteKit SPA (`web/dist`) into the Rust binary.
 //!
-//! The frontend is a separate SvelteKit project. `npm run build` (or the
-//! Docker/CI stage) writes the SPA shell and hashed files under `web/dist/`; this
-//! script turns that directory into `include_bytes!` constants so the server
-//! keeps shipping as one executable. When the directory is absent — a fresh
-//! checkout or a plain `cargo test` without Node — it writes a small placeholder
-//! page instead, so the crate still compiles and the missing step is visible at
-//! `/`.
+//! The frontend is a pnpm workspace package. `pnpm --filter mem2-web run build`
+//! (or the Docker/CI stage) writes the SPA shell and hashed files under
+//! `web/dist/`; this script turns that directory into `include_bytes!` constants
+//! so the server keeps shipping as one executable. When the directory is absent
+//! — a fresh checkout or a plain `cargo test` without Node — it writes a small
+//! placeholder page instead, so the crate still compiles and the missing step is
+//! visible at `/`.
 
 use std::path::{Path, PathBuf};
 
 fn main() {
     for path in [
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
         "web/dist",
         "web/src",
         "web/package.json",
-        "web/package-lock.json",
         "web/tsconfig.json",
         "web/vite.config.ts",
     ] {
@@ -128,8 +130,8 @@ fn placeholder() -> &'static str {
       <h1>mem2</h1>
       <p>The API is running, but this binary was built without the Svelte app.</p>
       <p>Build it once and rebuild the server:</p>
-      <pre><code>npm --prefix web install
-npm --prefix web run build
+      <pre><code>pnpm install
+pnpm --filter mem2-web run build
 cargo build --release</code></pre>
       <p>The Docker image and the Nix package do this automatically.</p>
       <p><a href="/health">/health</a> shows the active backend and auth mode.</p>
