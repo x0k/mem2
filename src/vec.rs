@@ -87,7 +87,7 @@ pub fn upsert(
             chunk_id,
             document_seq,
             user_id,
-            crate::migrate::i8_slice_to_blob(vector)
+            crate::sqlite::i8_slice_to_blob(vector)
         ],
     )
     .with_context(|| format!("vec0 insert for chunk {chunk_id}"))?;
@@ -131,7 +131,7 @@ pub fn search(
     let rows = if let Some(max) = min_distance {
         stmt.query_map(
             params![
-                crate::migrate::i8_slice_to_blob(query),
+                crate::sqlite::i8_slice_to_blob(query),
                 k as i64,
                 user_id,
                 max
@@ -140,7 +140,7 @@ pub fn search(
         )
     } else {
         stmt.query_map(
-            params![crate::migrate::i8_slice_to_blob(query), k as i64, user_id],
+            params![crate::sqlite::i8_slice_to_blob(query), k as i64, user_id],
             read_match,
         )
     }
@@ -160,7 +160,8 @@ fn read_match(r: &rusqlite::Row<'_>) -> rusqlite::Result<Match> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::{Expect, i8_slice_to_blob, open_in_memory};
+    use crate::schema::Expect;
+    use crate::sqlite::{i8_slice_to_blob, open_in_memory};
     use crate::store::DEFAULT_USER_ID;
 
     fn db(dim: i64) -> Connection {

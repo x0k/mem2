@@ -263,7 +263,7 @@ cannot be scripted and are never captured.
 | --- | --- |
 | `src/manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
 | `src/types.ts` | shared settings, pipeline, queue, registry, capture and message types. |
-| `src/settings.ts` | defaults, pattern matching, pipeline validation/migration, seen/skip/last storage. |
+| `src/settings.ts` | defaults, pattern matching, pipeline validation, seen/skip/last storage. |
 | `src/pipeline.ts` | DAG execution, page-dependent nodes, quick site rules. |
 | `src/pipeline-ui.ts` | pipeline ↔ SvelteFlow conversion and node labels for the options editor. |
 | `src/queue.ts` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |

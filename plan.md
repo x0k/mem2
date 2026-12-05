@@ -26,7 +26,7 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [x] Add a `Store` trait for documents, chunks, tags, idempotency and the queues; `SqliteStore` wraps current `store.rs`, `PostgresStore` uses `sqlx`.
 - [x] Add `TextIndex` (FTS5 vs `tsvector`/`pg_trgm`) and `VectorIndex` (`vec0` vs `pgvector` halfvec/HNSW) traits; both return the same hits, hybrid merge stays in `search.rs`.
 - [x] Keep queue claims atomic on both backends (`FOR UPDATE SKIP LOCKED` on Postgres) and keep the `body_hash` guard in `finish_tags`.
-- [x] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both; `mem2 migrate-db` one-time copy with count/hash verification.
+- [x] Config: `MEM2_DB_BACKEND=sqlite|postgres`, `MEM2_DATABASE_URL`; versioned migrations for both.
 - [x] Run the same conformance tests and `tests/e2e.rs` against both backends.
 
 ## 4. SvelteKit SPA: keys and tags
@@ -57,11 +57,11 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ### Capture pipeline editor
 
-- [x] Store a per-browser DAG in `chrome.storage.local`; migrate the old `mode`/`allowlist`/`blocklist`/`minChars`/`decisions` fields into an equivalent default graph.
+- [x] Store a per-browser DAG in `chrome.storage.local` with an equivalent default graph.
 - [x] Execute the graph from one entry node with named filter outputs (`pass`/`fail`, `keep`/`skip`/`unsure`) and terminal capture/skip nodes; keep private/local/server guards outside the graph.
 - [x] Add SvelteFlow to the options page only, with node configuration, validation and import checks; keep the MV3 worker framework-free and single-file.
 - [x] Route automatic capture, popup previews and quick site rules through the pipeline; manual capture still bypasses it.
-- [x] Add Vitest coverage for default migration, branching, decisions, page-dependent nodes and quick rules; update README.
+- [x] Add Vitest coverage for the default graph, branching, decisions, page-dependent nodes and quick rules; update README.
 
 ## 7. CI setup
 
@@ -75,5 +75,5 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [ ] Define a version scheme (semver) and keep the version in `Cargo.toml`, `extension/manifest.json` and the SPA in sync.
 - [ ] Tag-triggered workflow: build release binaries for Linux (and any other supported target), publish a Docker image, and attach artifacts with checksums to a GitHub Release.
 - [ ] Package the built extension (`extension/dist/`) as a zip for each release; document the load-unpacked path for development.
-- [ ] Generate a changelog from merged PRs, mark breaking changes and config/env changes explicitly, and document the SQLite → Postgres and static-auth → OIDC upgrade paths.
+- [ ] Generate a changelog from merged PRs, mark breaking changes and config/env changes explicitly, and document backend and auth changes explicitly.
 - [ ] Publish release notes that state which backend/auth/tag migrations run at startup and how to back up before upgrading.

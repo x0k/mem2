@@ -80,7 +80,7 @@ Rough scaling for planning: **24 KiB per document**, so 100 000 documents is ~2.
 of file and ~250 MB of vectors. `bench --estimate` predicts the chunk count (and thus
 the vector bytes) without touching SQLite.
 
-## The capture-latency fix (migration 3)
+## The capture-latency fix
 
 The first 20 000-document run, on schema v2, looked like this:
 
@@ -97,10 +97,11 @@ re-captured page is a refresh or a new document — ran
 SELECT id, seq FROM document WHERE url = ?1 ORDER BY seq DESC LIMIT 1
 ```
 
-with no index on `url`, so the 19 999th capture scanned 19 999 rows. Migration 3 adds
+with no index on `url`, so the 19 999th capture scanned 19 999 rows. The fix is an index on the lookup the capture path performs:
 
 ```sql
-CREATE INDEX IF NOT EXISTS document_url ON document (url, seq DESC) WHERE url IS NOT NULL;
+CREATE INDEX document_url ON document (user_id, url, seq DESC)
+  WHERE url IS NOT NULL;
 ```
 
 and the same run becomes mean 2.14 ms / p50 0.60 ms: 5.5× faster on average, 19× at the

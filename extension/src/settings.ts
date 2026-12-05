@@ -48,14 +48,6 @@ const FILTER_HANDLES: Partial<Record<PipelineNodeKind, string[]>> = {
   entry: ["out"],
 };
 
-interface LegacySettings {
-  mode?: unknown;
-  allowlist?: unknown;
-  blocklist?: unknown;
-  minChars?: unknown;
-  decisions?: unknown;
-}
-
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.map((entry) => String(entry).trim()).filter(Boolean);
@@ -74,19 +66,12 @@ function clampInt(
 }
 
 /**
- * A fresh pipeline equivalent to the old allow/block/min-chars form.
- *
- * `allowlist` entries are also stored on the registry node as overrides, which
- * preserves the old rule that an explicit allowlist entry beats a site
- * registry even in "everything except the blocklist" mode.
+ * The initial graph: a readable page passes through the blocklist, site
+ * registry, YouTube check, recapture window, readability gate and decision
+ * model before it reaches Capture. Every branch that rejects a page ends at
+ * the Skip terminal.
  */
-export function defaultPipeline(legacy: LegacySettings = {}): Pipeline {
-  const mode = legacy.mode === "allowlist" ? "allowlist" : "all";
-  const allowlist = stringList(legacy.allowlist);
-  const blocklist = stringList(legacy.blocklist);
-  const minChars = clampInt(legacy.minChars, DEFAULT_MIN_CHARS, 0, 1_000_000);
-  const decisions = legacy.decisions !== false;
-
+export function defaultPipeline(): Pipeline {
   const nodes: PipelineNode[] = [];
   const edges: PipelineEdge[] = [];
   const skipId = "skip";
@@ -109,29 +94,14 @@ export function defaultPipeline(legacy: LegacySettings = {}): Pipeline {
     position: place(),
     label: "Blocklist",
     action: "block",
-    patterns: blocklist,
+    patterns: [],
   };
-  nodes.push(entry, block);
-
-  let allow: PipelineNode | null = null;
-  if (mode === "allowlist") {
-    allow = {
-      id: "allow",
-      kind: "url",
-      position: place(),
-      label: "Allowlist",
-      action: "allow",
-      patterns: allowlist,
-    };
-    nodes.push(allow);
-  }
-
   const registry: PipelineNode = {
     id: "registry",
     kind: "registry",
     position: place(),
     label: "Site registry",
-    allowPatterns: allowlist,
+    allowPatterns: [],
   };
   const youtube: PipelineNode = {
     id: "youtube",
@@ -150,34 +120,27 @@ export function defaultPipeline(legacy: LegacySettings = {}): Pipeline {
     kind: "quality",
     position: place(),
     label: "Readability",
-    minChars,
+    minChars: DEFAULT_MIN_CHARS,
   };
-  nodes.push(registry, youtube, seen, quality);
-
-  let decision: PipelineNode | null = null;
-  if (decisions) {
-    decision = {
-      id: "decision",
-      kind: "decision",
-      position: place(),
-      label: "Decision model",
-    };
-    nodes.push(decision);
-  }
-
+  const decision: PipelineNode = {
+    id: "decision",
+    kind: "decision",
+    position: place(),
+    label: "Decision model",
+  };
   const capture: PipelineNode = {
     id: "capture",
     kind: "capture",
     position: place(),
     label: "Capture",
   };
-  nodes.push(capture);
-  nodes.push({
+  const skip: PipelineNode = {
     id: skipId,
     kind: "skip",
     position: { x: capture.position.x, y: capture.position.y + 200 },
     label: "Skip",
-  });
+  };
+  nodes.push(entry, block, registry, youtube, seen, quality, decision, capture, skip);
 
   const connect = (
     source: string,
@@ -196,12 +159,11 @@ export function defaultPipeline(legacy: LegacySettings = {}): Pipeline {
   let previousHandle = "out";
   const chain: PipelineNode[] = [
     block,
-    ...(allow ? [allow] : []),
     registry,
     youtube,
     seen,
     quality,
-    ...(decision ? [decision] : []),
+    decision,
   ];
   for (const node of chain) {
     connect(previous, node.id, previousHandle);
@@ -448,11 +410,10 @@ export async function getSettings(): Promise<Settings> {
 
   let pipeline: Pipeline;
   try {
-    pipeline = parsePipeline(raw.pipeline ?? defaultPipeline(raw));
+    pipeline = parsePipeline(raw.pipeline ?? defaultPipeline());
   } catch (_) {
-    // A corrupt stored graph must not break capture. Fall back to the
-    // equivalent of the old form, using whatever legacy fields are present.
-    pipeline = defaultPipeline(raw);
+    // A corrupt stored graph must not break capture.
+    pipeline = defaultPipeline();
   }
 
   return {

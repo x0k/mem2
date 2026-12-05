@@ -56,24 +56,14 @@ uses FTS5 with a trigram tokenizer for text and `sqlite-vec` for vectors.
 
 `postgres` keeps the same API, queues and search results but stores them in a
 server. It needs a database where `pgvector` and `pg_trgm` can be created; the
-binary runs `CREATE EXTENSION IF NOT EXISTS pgvector, pg_trgm` during its own
+binary runs `CREATE EXTENSION IF NOT EXISTS vector, pg_trgm` during its own
 versioned migrations, so the connecting role must be allowed to do that. Text
 search uses GIN indexes (`tsvector` ranking for words, `pg_trgm` for
 half-remembered substrings) and vectors are `halfvec` with an HNSW cosine index.
 
-Both backends migrate on startup. To move an existing archive once:
-
-```sh
-MEM2_DATABASE_URL=postgres://mem2:secret@127.0.0.1:5432/mem2 \
-  mem2 migrate-db --from data/mem2.db
-```
-
-`migrate-db` refuses a target that already has documents unless `--force` is
-passed, copies in one transaction, and verifies row counts and a SHA-256 digest
-of every copied row before reporting success. Vectors are copied as the same
-int8 values, not re-embedded. Point the service at Postgres only after the copy
-succeeds, and keep the SQLite file as the rollback until you have checked
-search and a fresh capture.
+Both backends create their schema and apply migrations on startup. An archive
+belongs to the backend that wrote it; there is no cross-backend copy or import
+command, so choose the backend before capturing.
 
 `/health` reports the active backend in `db_backend`.
 

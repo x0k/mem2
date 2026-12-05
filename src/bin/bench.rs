@@ -26,9 +26,9 @@ use anyhow::{Context as _, Result, bail};
 use mem2::Shared;
 use mem2::capture::{self, Request};
 use mem2::config::Config;
-use mem2::migrate::{self, Expect};
-use mem2::persistence::SqliteStore;
+use mem2::schema::Expect;
 use mem2::search::{self, SearchQuery, SearchRequest};
+use mem2::sqlite::{self, SqliteStore};
 use mem2::store::{self, PendingChunk};
 use mem2::vec;
 use rusqlite::Connection;
@@ -1029,8 +1029,8 @@ fn run_bench(
     ));
 
     let opened = Instant::now();
-    let db = migrate::shared(
-        migrate::open(
+    let db = sqlite::shared(
+        sqlite::open(
             path.to_str().unwrap(),
             &Expect::new(cfg.model.clone(), dim as i64),
         )
@@ -1207,11 +1207,11 @@ fn run_bench(
     let embed = timing(&embed_ms);
     let quant = timing(&quant_ms);
 
-    let db_bytes = with_db(&db, |conn| migrate::approx_bytes(conn))?;
+    let db_bytes = with_db(&db, |conn| sqlite::approx_bytes(conn))?;
     let wal_bytes = wal_bytes(path);
     let (hwm_final, rss_final) = memory();
-    with_db(&db, |conn| migrate::checkpoint(conn))?;
-    let db_bytes_after = with_db(&db, |conn| migrate::approx_bytes(conn))?;
+    with_db(&db, |conn| sqlite::checkpoint(conn))?;
+    let db_bytes_after = with_db(&db, |conn| sqlite::approx_bytes(conn))?;
 
     let documents = corpus.len();
     let bytes_per_doc = db_bytes_after as f64 / documents as f64;

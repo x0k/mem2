@@ -8,7 +8,7 @@
 //! do not match the model's own geometry.
 //!
 //! The worker is one task on the same current-thread runtime as the HTTP server:
-//! it `.await`s the API call and reaches SQLite through [`crate::migrate::with_conn`],
+//! it `.await`s the API call and reaches SQLite through [`crate::sqlite::with_conn`],
 //! which blocks briefly on the blocking pool. Two threads total, which is what a
 //! 1 vCPU / 1 GB host can actually use.
 
@@ -382,8 +382,8 @@ impl<E: EmbedSource> Worker<E> {
 mod tests {
     use super::*;
     use crate::Shared;
-    use crate::migrate::{Expect, open_in_memory, shared, with_conn};
-    use crate::persistence::sqlite_store;
+    use crate::schema::Expect;
+    use crate::sqlite::{open_in_memory, shared, sqlite_store, with_conn};
     use crate::store;
     use std::sync::Mutex;
 
@@ -455,7 +455,7 @@ mod tests {
             .collect()
     }
 
-    /// A migrated database containing `n` documents, one pending chunk each.
+    /// A database containing `n` documents, one pending chunk each.
     ///
     /// `document.seq` comes from [`store::next_seq`], exactly as a capture allocates
     /// it, so the `sequence` counter agrees with the rows in the table: tests that
@@ -467,8 +467,8 @@ mod tests {
             let seq = store::next_seq(&conn).unwrap();
             conn
                 .execute(
-                    "INSERT INTO document (id, seq, body, body_hash, captured_at, updated_at, chunk_count)
-                     VALUES (?1, ?2, 'body text here', ?3, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
+                    "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at, chunk_count)
+                     VALUES (?1, ?2, 1, 'body text here', ?3, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
                     rusqlite::params![id, seq, format!("hash-{i}")],
                 )
                 .unwrap();

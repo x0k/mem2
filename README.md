@@ -10,7 +10,7 @@ database service by default. Your archive is one SQLite file you own.
 
 Under the hood it is one Rust process. SQLite with FTS5 + `sqlite-vec` is the
 default; an optional Postgres backend (`pgvector` + `pg_trgm`) is available when
-you already run a database server, including a one-time `mem2 migrate-db` copy.
+you already run a database server.
 
 ## Why
 

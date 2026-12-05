@@ -3,10 +3,10 @@
 //! The layout is deliberately flat and the dependency direction is one-way:
 //!
 //! ```text
-//! main  ->  http, embed, migrate, config
+//! main  ->  http, embed, sqlite, config
 //! http  ->  capture, search, store, ui, error, auth
 //! capture, search, embed  ->  store, vec, chunk, url, time
-//! store, vec, migrate     ->  rusqlite / sqlite-vec
+//! store, vec, sqlite      ->  rusqlite / sqlite-vec
 //! ```
 //!
 //! Nothing in the leaf modules knows HTTP exists, which is why every storage and
@@ -14,7 +14,8 @@
 //! drive the same code the API does.
 //!
 //! One process, one SQLite file:
-//! - [`migrate`] owns the schema and the single shared connection;
+//! - [`schema`] defines the current schema contract;
+//! - [`sqlite`] owns the SQLite schema and the single shared connection;
 //! - [`store`] is the only place that writes document/chunk rows;
 //! - [`vec`] is the only place that touches the vector index;
 //! - [`embed`] talks to the embeddings endpoint and drains the chunk queue;
@@ -30,11 +31,11 @@ pub mod discover;
 pub mod embed;
 pub mod error;
 pub mod http;
-pub mod migrate;
-pub mod migrate_db;
 pub mod persistence;
 pub mod postgres;
+pub mod schema;
 pub mod search;
+pub mod sqlite;
 pub mod store;
 pub mod tag;
 pub mod time;
@@ -42,7 +43,7 @@ pub mod ui;
 pub mod url;
 pub mod vec;
 
-pub use migrate::Shared;
+pub use sqlite::Shared;
 
 /// Crate version, from `Cargo.toml`, reported by `/health` and the CLI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

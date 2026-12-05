@@ -11,10 +11,11 @@ use std::time::Duration;
 use anyhow::Result;
 use mem2::capture::{self, Request};
 use mem2::config::Config;
-use mem2::migrate::{self, Expect};
-use mem2::persistence::{SqliteStore, Store};
+use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
+use mem2::schema::Expect;
 use mem2::search::{SearchQuery, SearchRequest};
+use mem2::sqlite::{self, SqliteStore, open_in_memory};
 use mem2::store::{MatchedBy, Tag};
 use mem2::vec;
 
@@ -457,7 +458,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
 #[tokio::test(flavor = "current_thread")]
 async fn sqlite_satisfies_the_store_contract() {
     let expect = Expect::new(MODEL, DIM as i64);
-    let db = migrate::shared(migrate::open_in_memory(&expect).unwrap());
+    let db = sqlite::shared(open_in_memory(&expect).unwrap());
     conformance(Arc::new(SqliteStore::new(db)))
         .await
         .expect("sqlite conformance");

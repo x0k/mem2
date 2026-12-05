@@ -1,0 +1,1011 @@
+//! SQLite storage: schema migrations, connection setup and the shared connection.
+//!
+//! A new database applies the current schema; an existing one applies only the
+//! migrations it has not recorded yet. The migration list contains the current
+//! shape rather than the history of old iterations.
+//!
+//! `vec0` is a virtual table, so [`open`] registers the sqlite-vec extension as
+//! an automatic extension before any SQL runs; that also covers the connections
+//! SQLite opens internally for `VACUUM` and `backup()`.
+
+use anyhow::{Context as _, Result, bail};
+use async_trait::async_trait;
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::capture::{CaptureOutcome, Prepared};
+use crate::config::Config;
+use crate::persistence::{Store, TextIndex, VectorIndex};
+use crate::schema::{
+    Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
+};
+use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
+use crate::store::{
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
+    Tag, TagCount, User,
+};
+use crate::vec;
+use crate::vec::Match as VectorMatch;
+
+/// The complete SQLite schema. `document.seq` is the join key that ties a row to
+/// its FTS rowid and to its vec0 metadata, so keep it monotonic and never reused.
+const SCHEMA: &str = r#"
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE user (
+  id           INTEGER PRIMARY KEY,
+  issuer       TEXT NOT NULL,
+  subject      TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (issuer, subject)
+);
+
+-- The identity static-token requests map to. OIDC and forward-auth users are
+-- inserted on first login.
+INSERT INTO user (id, issuer, subject, display_name, created_at)
+VALUES (1, 'static', 'default', 'default', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+CREATE TABLE document (
+  id             TEXT    NOT NULL PRIMARY KEY,
+  seq            INTEGER NOT NULL,
+  user_id        INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  body           TEXT    NOT NULL,
+  body_hash      TEXT    NOT NULL,
+  title          TEXT,
+  url            TEXT,
+  domain         TEXT,
+  source_type    TEXT    NOT NULL DEFAULT 'note',
+  captured_at    TEXT    NOT NULL,
+  updated_at     TEXT    NOT NULL,
+  word_count     INTEGER NOT NULL DEFAULT 0,
+  chunk_count    INTEGER NOT NULL DEFAULT 0,
+  embedded_count INTEGER NOT NULL DEFAULT 0,
+  tag_state      TEXT    NOT NULL DEFAULT 'pending',
+  tag_attempts   INTEGER NOT NULL DEFAULT 0,
+  tag_after      TEXT,
+  tag_error      TEXT
+);
+
+CREATE UNIQUE INDEX document_seq      ON document (seq);
+CREATE INDEX        document_hash     ON document (user_id, body_hash);
+CREATE INDEX        document_time     ON document (user_id, captured_at);
+CREATE INDEX        document_domain   ON document (user_id, domain);
+CREATE INDEX        document_user_seq ON document (user_id, seq DESC);
+CREATE INDEX        document_url      ON document (user_id, url, seq DESC) WHERE url IS NOT NULL;
+CREATE INDEX        document_tag_state ON document (tag_state, tag_after);
+
+-- One row per chunk. `status` doubles as the embedding queue:
+--   pending -> running -> embedded
+--                   \-> failed -> dead (attempts exhausted)
+-- Keeping the queue beside the text avoids a second copy of every chunk, and
+-- makes "which chunks still need work" a single indexed scan.
+CREATE TABLE chunk (
+  id           INTEGER NOT NULL PRIMARY KEY,
+  document_id  TEXT    NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+  document_seq INTEGER NOT NULL,
+  ordinal      INTEGER NOT NULL,
+  text         TEXT    NOT NULL,
+  start        INTEGER NOT NULL,
+  length       INTEGER NOT NULL,
+  status       TEXT    NOT NULL DEFAULT 'pending',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  next_attempt TEXT,
+  error        TEXT,
+  UNIQUE (document_id, ordinal)
+);
+
+CREATE INDEX chunk_status ON chunk (status, next_attempt);
+CREATE INDEX chunk_doc    ON chunk (document_seq, id);
+
+-- Monotonic counter for document.seq. A table (not sqlite_sequence) because it
+-- must survive FTS and vec0 churn and be bumpable inside the capture
+-- transaction with one UPDATE ... RETURNING.
+CREATE TABLE sequence (
+  name  TEXT    NOT NULL PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+INSERT INTO sequence (name, value) VALUES ('doc', 0);
+
+-- Captures are expensive (embeddings cost API calls), so a retried POST must not
+-- create a second document. The key is the client's, the response is replayed
+-- verbatim. [`crate::store::prune`] ages the table out.
+CREATE TABLE idempotency (
+  user_id     INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  key         TEXT    NOT NULL,
+  document_id TEXT    NOT NULL,
+  created_at  TEXT    NOT NULL,
+  response    TEXT    NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
+CREATE INDEX idempotency_time ON idempotency (created_at);
+CREATE INDEX idempotency_doc  ON idempotency (document_id);
+
+CREATE TABLE document_tag (
+  document_id TEXT    NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL,
+  label       TEXT    NOT NULL,
+  created_at  TEXT    NOT NULL,
+  PRIMARY KEY (document_id, kind, label)
+);
+
+CREATE INDEX document_tag_label ON document_tag (label, document_id);
+
+CREATE TABLE api_key (
+  id           TEXT    NOT NULL PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  name         TEXT    NOT NULL,
+  key_hash     TEXT    NOT NULL UNIQUE,
+  prefix       TEXT    NOT NULL,
+  created_at   TEXT    NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT
+);
+CREATE INDEX api_key_user ON api_key (user_id, created_at);
+
+-- Browser sessions. The primary key is the SHA-256 of the cookie value, so a
+-- database leak does not hand out working sessions. `csrf_hash` is the SHA-256
+-- of the CSRF token the SPA keeps in memory; the plaintext is never stored.
+CREATE TABLE web_session (
+  id               TEXT    NOT NULL PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  csrf_hash        TEXT    NOT NULL,
+  auth_fingerprint TEXT    NOT NULL DEFAULT '',
+  created_at       TEXT    NOT NULL,
+  last_seen_at     TEXT    NOT NULL,
+  expires_at       TEXT    NOT NULL
+);
+CREATE INDEX web_session_user   ON web_session (user_id, created_at);
+CREATE INDEX web_session_expiry ON web_session (expires_at);
+
+-- trigram tokenizer: no stemmer, no language configuration, and it matches
+-- substrings, which is what you actually want when searching a personal archive
+-- of pages and notes you half-remember. Only body and title are indexed; the
+-- rest is UNINDEXED payload so a query can filter and project without a join.
+-- The rowid is document.seq, set explicitly on INSERT.
+CREATE VIRTUAL TABLE document_fts USING fts5(
+  body,
+  title,
+  document_id UNINDEXED,
+  domain UNINDEXED,
+  source_type UNINDEXED,
+  captured_at UNINDEXED,
+  tokenize = 'trigram'
+);
+"#;
+
+type Migration = fn(&Connection, &Expect) -> Result<()>;
+
+/// Ordered schema migrations. Version 1 is the initial schema; a future change
+/// appends a new entry instead of editing this one, so existing databases keep
+/// a real upgrade path.
+const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1)];
+
+fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
+    conn.execute_batch(SCHEMA).context("create sqlite schema")?;
+    conn.execute_batch(&create_vec_table(expect.dim))
+        .context("create chunk_vec")?;
+    set_meta(conn, KEY_EMBEDDING_MODEL, &expect.model)?;
+    set_meta(conn, KEY_EMBEDDING_DIM, &expect.dim.to_string())?;
+    Ok(())
+}
+
+/// Registers sqlite-vec as an automatic extension: every new connection gets it,
+/// including SQLite's internal ones. Process-wide, idempotent, runs once.
+///
+/// `sqlite_vec` declares its initialiser as a zero-argument `extern "C"` function
+/// (C tolerates the difference) while rusqlite wants the three-argument
+/// `sqlite3_extension_init` signature, hence the cast. It is the same cast the
+/// sqlite-vec crate itself uses in its tests; spelling the target type out keeps
+/// the intent readable and clippy's `missing_transmute_annotations` honest.
+pub fn register_extension() -> Result<()> {
+    // `anyhow::Error` is not `Clone`, so the outcome is cached as an optional
+    // message: `None` means the extension is registered, and every later call
+    // reports the same failure without retrying it.
+    static OUTCOME: OnceLock<Option<String>> = OnceLock::new();
+    let failure = OUTCOME.get_or_init(|| {
+        let init: rusqlite::auto_extension::RawAutoExtension =
+            unsafe { std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ()) };
+        // SAFETY: `init` is sqlite-vec's `sqlite3_extension_init`, which is what
+        // `sqlite3_auto_extension` calls for every connection opened afterwards.
+        match unsafe { rusqlite::auto_extension::register_auto_extension(init) } {
+            Ok(()) => None,
+            Err(e) => Some(e.to_string()),
+        }
+    });
+    match failure {
+        Some(e) => bail!("register the sqlite-vec extension: {e}"),
+        None => Ok(()),
+    }
+}
+
+/// Opens (creating if needed), validates and returns the database at `path`.
+pub fn open(path: &str, expect: &Expect) -> Result<Connection> {
+    register_extension()?;
+    let conn = Connection::open(path).with_context(|| format!("open sqlite database at {path}"))?;
+    init(conn, expect)
+}
+
+/// Same as [`open`] against a private in-memory database (tests).
+pub fn open_in_memory(expect: &Expect) -> Result<Connection> {
+    register_extension()?;
+    let conn = Connection::open_in_memory().context("open in-memory sqlite")?;
+    init(conn, expect)
+}
+
+fn init(conn: Connection, expect: &Expect) -> Result<Connection> {
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .context("set busy_timeout")?;
+
+    // WAL: the embedder's writes stop blocking search queries. NORMAL sync costs
+    // one fsync per WAL checkpoint instead of one per commit, and stays
+    // crash-consistent (at worst the last few transactions roll back).
+    conn.execute_batch(
+        r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+"#,
+    )
+    .context("apply pragmas")?;
+
+    migrate(&conn, expect)?;
+    verify_meta(&conn, expect)?;
+    verify_vec(&conn, expect)?;
+    Ok(conn)
+}
+
+/// Applies every migration newer than the database's recorded version.
+pub fn migrate(conn: &Connection, expect: &Expect) -> Result<()> {
+    let from = version(conn)?;
+    if from > SCHEMA_VERSION {
+        bail!(
+            "database is at schema version {from}, this binary understands {SCHEMA_VERSION}; \
+             upgrade mem2 instead of downgrading the database"
+        );
+    }
+    if from == SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin migration transaction")?;
+    for (target, migration) in MIGRATIONS {
+        if from < *target {
+            migration(&tx, expect).with_context(|| format!("apply migration {target}"))?;
+            set_meta(&tx, KEY_SCHEMA_VERSION, &target.to_string())?;
+            tx.pragma_update(None, "user_version", target.to_string())
+                .with_context(|| format!("record migration {target}"))?;
+        }
+    }
+    tx.commit().context("commit migrations")?;
+    Ok(())
+}
+
+pub fn version(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)
+}
+
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?)
+}
+
+fn verify_meta(conn: &Connection, expect: &Expect) -> Result<()> {
+    let version = get_meta(conn, KEY_SCHEMA_VERSION)?
+        .context("database is missing meta.schema_version; start with a fresh MEM2_DB")?;
+    if version != SCHEMA_VERSION.to_string() {
+        bail!(
+            "database schema marker is {version}, expected {SCHEMA_VERSION}; \
+             upgrade mem2 or start with a fresh MEM2_DB"
+        );
+    }
+
+    let model = get_meta(conn, KEY_EMBEDDING_MODEL)?
+        .context("database is missing meta.embedding_model; start with a fresh MEM2_DB")?;
+    if model != expect.model {
+        bail!(
+            "stored embeddings were made with {model:?} but EMBED_MODEL is {:?}. \
+             Start with a fresh MEM2_DB and capture again: there is no re-embedding \
+             command.",
+            expect.model
+        );
+    }
+
+    let dim = get_meta(conn, KEY_EMBEDDING_DIM)?
+        .context("database is missing meta.embedding_dim; start with a fresh MEM2_DB")?;
+    let stored: i64 = dim
+        .parse()
+        .with_context(|| format!("meta.embedding_dim = {dim:?} is not an integer"))?;
+    if stored != expect.dim {
+        bail!(
+            "stored vectors are {stored}-dimensional but EMBED_DIM is {}; refusing to \
+             start because every similarity score would be meaningless. Start with a \
+             fresh MEM2_DB.",
+            expect.dim
+        );
+    }
+    Ok(())
+}
+
+/// Proves the extension actually loaded and the int8 round-trips, before serving
+/// traffic: a `vec0` table can exist while the extension is unavailable, in which
+/// case every query against it errors in a much less legible way.
+fn verify_vec(conn: &Connection, expect: &Expect) -> Result<()> {
+    let declared: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'chunk_vec'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .context("inspect chunk_vec")?;
+
+    let Some(declared) = declared else {
+        bail!(
+            "chunk_vec is missing; the database schema is incomplete. Start with a fresh MEM2_DB"
+        );
+    };
+
+    if !declared.contains(&format!("int8[{}]", expect.dim)) {
+        bail!(
+            "chunk_vec was built for a different vector size than EMBED_DIM={}; \
+             start with a fresh MEM2_DB",
+            expect.dim
+        );
+    }
+    verify_vec_roundtrip(conn, expect)
+}
+
+fn verify_vec_roundtrip(conn: &Connection, expect: &Expect) -> Result<()> {
+    let probe = vec![7i8; expect.dim as usize];
+    let blob: Vec<u8> = i8_slice_to_blob(&probe).to_vec();
+    conn.execute(
+        "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+         VALUES (?1, ?2, ?3, vec_int8(?4))",
+        rusqlite::params![i64::MAX, 0i64, crate::store::DEFAULT_USER_ID, blob],
+    )
+    .context("vec0 int8 insert probe")?;
+
+    let read: Vec<u8> = conn
+        .query_row(
+            "SELECT embedding FROM chunk_vec WHERE chunk_id = ?1",
+            [i64::MAX],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .context("vec0 int8 read probe")?;
+
+    conn.execute("DELETE FROM chunk_vec WHERE chunk_id = ?1", [i64::MAX])
+        .context("vec0 probe cleanup")?;
+
+    if read.iter().map(|b| *b as i8).ne(probe.iter().copied()) {
+        bail!("sqlite-vec did not return the int8 vector it was given");
+    }
+    Ok(())
+}
+
+/// The `vec0` table for a given dimensionality.
+///
+/// sqlite-vec 0.1.9's own parsers (`vec0_parse_primary_key_definition`,
+/// `vec0_parse_metadata_column_definition`) only accept the type spellings
+/// `integer` / `int` / `text`, so `bigint` silently fails to parse and the
+/// CREATE errors — hence `integer` everywhere here.
+///
+/// `distance_metric=cosine` is deliberate: the stored vectors are int8
+/// quantisations of unit-length embeddings, and rounding to integers nudges the
+/// norm away from 1.0. Cosine ignores magnitude, so ranking stays correct where
+/// raw L2 would drift with quantisation error.
+pub fn create_vec_table(dim: i64) -> String {
+    format!(
+        r#"CREATE VIRTUAL TABLE chunk_vec USING vec0(
+  chunk_id INTEGER PRIMARY KEY,
+  document_seq integer,
+  user_id integer,
+  embedding int8[{dim}] distance_metric=cosine
+)"#
+    )
+}
+
+/// Borrows an int8 vector as the byte slice layout sqlite-vec expects.
+pub fn i8_slice_to_blob(v: &[i8]) -> &[u8] {
+    bytemuck::cast_slice(v)
+}
+
+/// The one connection, shared across blocking tasks.
+pub type Shared = Arc<Mutex<Connection>>;
+
+pub fn shared(conn: Connection) -> Shared {
+    Arc::new(Mutex::new(conn))
+}
+
+/// Runs `f` on the shared connection on the blocking pool.
+///
+/// The mutex is only ever held for SQL: never call this while holding a guard
+/// across an `.await`, and never do HTTP inside `f`, or the request path
+/// serialises behind the embedder's database work.
+pub async fn with_conn<F, T>(db: &Shared, f: F) -> Result<T>
+where
+    F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let db = Arc::clone(db);
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.lock().expect("sqlite connection poisoned");
+        f(&mut conn)
+    })
+    .await
+    .context("database task panicked or was cancelled")?
+}
+
+pub fn checkpoint(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .context("wal checkpoint")?;
+    Ok(())
+}
+
+/// On-disk size of the main database, in bytes, from SQLite's own accounting.
+pub fn approx_bytes(conn: &Connection) -> Result<i64> {
+    let pages: i64 = conn
+        .query_row("SELECT page_count FROM pragma_page_count()", [], |r| {
+            r.get(0)
+        })
+        .context("pragma_page_count")?;
+    let size: i64 = conn
+        .query_row("SELECT page_size FROM pragma_page_size()", [], |r| r.get(0))
+        .context("pragma_page_size")?;
+    Ok(pages * size)
+}
+
+pub fn counts(conn: &Connection) -> Result<(i64, i64, i64)> {
+    let docs: i64 = conn.query_row("SELECT count(*) FROM document", [], |r| r.get(0))?;
+    let chunks: i64 = conn.query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))?;
+    let pending: i64 = conn.query_row(
+        "SELECT count(*) FROM chunk WHERE status IN ('pending', 'failed', 'running')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((docs, chunks, pending))
+}
+
+/// The SQLite implementation of the backend ports. Every operation runs on the
+/// shared connection through [`with_conn`], so the mutex is never held by an
+/// async task.
+#[derive(Clone)]
+pub struct SqliteStore {
+    db: Shared,
+}
+
+impl SqliteStore {
+    pub fn new(db: Shared) -> Self {
+        Self { db }
+    }
+
+    /// The underlying connection. Tests use it for direct fixtures; production
+    /// code should not need it once it has a `Store`.
+    pub fn shared(&self) -> Shared {
+        self.db.clone()
+    }
+}
+
+/// Wraps a SQLite connection as a [`Store`] trait object. Tests and the SQLite
+/// startup path both use this so the type is written once.
+pub fn sqlite_store(db: Shared) -> Arc<dyn Store> {
+    Arc::new(SqliteStore::new(db))
+}
+
+/// Runs a SQLite closure on the shared connection.
+async fn sqlite<T, F>(db: &Shared, f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+{
+    with_conn(db, f).await
+}
+
+#[async_trait]
+impl TextIndex for SqliteStore {
+    async fn text_search(&self, user_id: i64, req: SearchRequest) -> Result<Option<Vec<TextRow>>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            crate::search::text_leg(conn, user_id, &req)
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl VectorIndex for SqliteStore {
+    async fn vector_search(
+        &self,
+        user_id: i64,
+        query: Vec<i8>,
+        k: usize,
+        min_distance: Option<f64>,
+    ) -> Result<Vec<VectorMatch>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            vec::search(conn, user_id, &query, k, min_distance)
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl Store for SqliteStore {
+    async fn ensure_user(
+        &self,
+        issuer: String,
+        subject: String,
+        display_name: String,
+    ) -> Result<User> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::ensure_user(conn, &issuer, &subject, &display_name)
+        })
+        .await
+    }
+
+    async fn create_api_key(&self, user_id: i64, name: String) -> Result<NewApiKey> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::create_api_key(conn, user_id, &name)).await
+    }
+
+    async fn api_key_user(&self, secret: String) -> Result<Option<User>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::api_key_user(conn, &secret)).await
+    }
+
+    async fn list_api_keys(&self, user_id: i64) -> Result<Vec<ApiKey>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::list_api_keys(conn, user_id)).await
+    }
+
+    async fn revoke_api_key(&self, user_id: i64, id: String) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::revoke_api_key(conn, user_id, &id)).await
+    }
+
+    async fn create_session(
+        &self,
+        user_id: i64,
+        idle: Duration,
+        max: Duration,
+        auth_fingerprint: String,
+    ) -> Result<NewSession> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::create_session(conn, user_id, idle, max, &auth_fingerprint)
+        })
+        .await
+    }
+
+    async fn session_record(&self, id: String, idle: Duration) -> Result<Option<Session>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::session_record(conn, &id, idle)).await
+    }
+
+    async fn rotate_session_csrf(&self, id: String) -> Result<Option<String>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::rotate_session_csrf(conn, &id)).await
+    }
+
+    async fn delete_session(&self, id: String) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::delete_session(conn, &id)).await
+    }
+
+    async fn capture(
+        &self,
+        cfg: Arc<Config>,
+        user_id: i64,
+        prepared: Prepared,
+    ) -> Result<CaptureOutcome> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            crate::capture::capture(conn, &cfg, user_id, &prepared)
+        })
+        .await
+    }
+
+    async fn list_documents(
+        &self,
+        user_id: i64,
+        limit: i64,
+        offset: i64,
+        domain: Option<String>,
+        source_type: Option<String>,
+    ) -> Result<Vec<Doc>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::list_documents(
+                conn,
+                user_id,
+                limit,
+                offset,
+                domain.as_deref(),
+                source_type.as_deref(),
+            )
+        })
+        .await
+    }
+
+    async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::get_document(conn, user_id, &id)).await
+    }
+
+    async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::delete_document(conn, user_id, &id)).await
+    }
+
+    async fn requeue_user(&self, user_id: i64) -> Result<usize> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::requeue_user(conn, user_id)).await
+    }
+
+    async fn counts(&self) -> Result<Counts> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::counts(conn)).await
+    }
+
+    async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::list_tags(conn, user_id)).await
+    }
+
+    async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::tags_for(conn, user_id, &ids)).await
+    }
+
+    async fn rename_tag(
+        &self,
+        user_id: i64,
+        kind: String,
+        from: String,
+        to: String,
+    ) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::rename_tag(conn, user_id, &kind, &from, &to)
+        })
+        .await
+    }
+
+    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::delete_tag(conn, user_id, &kind, &label)
+        })
+        .await
+    }
+
+    async fn add_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::add_document_tag(conn, user_id, &document_id, &kind, &label)
+        })
+        .await
+    }
+
+    async fn remove_document_tag(
+        &self,
+        user_id: i64,
+        document_id: String,
+        kind: String,
+        label: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::remove_document_tag(conn, user_id, &document_id, &kind, &label)
+        })
+        .await
+    }
+
+    async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::claim_tags(conn, limit)).await
+    }
+
+    async fn finish_tags(
+        &self,
+        document_id: String,
+        body_hash: String,
+        tags: Vec<Tag>,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::finish_tags(conn, &document_id, &body_hash, &tags)
+        })
+        .await
+    }
+
+    async fn fail_tags(
+        &self,
+        document_id: String,
+        body_hash: String,
+        attempts: i64,
+        error: String,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::fail_tags(conn, &document_id, &body_hash, attempts, &error)
+        })
+        .await
+    }
+
+    async fn reset_running_tags(&self) -> Result<usize> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::reset_running_tags(conn)).await
+    }
+
+    async fn claim_chunks(&self, limit: usize) -> Result<Vec<PendingChunk>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::claim_chunks(conn, limit)).await
+    }
+
+    async fn mark_running(&self, chunks: Vec<PendingChunk>) -> Result<usize> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::mark_running(conn, &chunks)).await
+    }
+
+    async fn finish_chunk(&self, chunk: PendingChunk, vector: Vec<i8>) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::finish_chunk(conn, &chunk, &vector)).await
+    }
+
+    async fn fail_chunk(
+        &self,
+        chunk: PendingChunk,
+        reason: String,
+        max_attempts: i64,
+        delay: Duration,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::fail_chunk(conn, &chunk, &reason, max_attempts, delay)
+        })
+        .await
+    }
+
+    async fn reset_running(&self) -> Result<usize> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::reset_running(conn)).await
+    }
+
+    async fn documents_by_seq(
+        &self,
+        user_id: i64,
+        seqs: Vec<i64>,
+    ) -> Result<HashMap<i64, DocMeta>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            crate::search::documents(conn, user_id, &seqs)
+        })
+        .await
+    }
+
+    async fn chunks_by_id(&self, ids: Vec<i64>) -> Result<HashMap<i64, ChunkMatch>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| crate::search::chunks_by_id(conn, &ids)).await
+    }
+
+    fn backend(&self) -> &'static str {
+        "sqlite"
+    }
+
+    async fn checkpoint(&self) -> Result<()> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| crate::sqlite::checkpoint(conn)).await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expect(dim: i64) -> Expect {
+        Expect::new("test-model", dim)
+    }
+
+    #[test]
+    fn creates_schema_and_reports_counts() {
+        let conn = open_in_memory(&expect(8)).unwrap();
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(counts(&conn).unwrap(), (0, 0, 0));
+        assert_eq!(
+            get_meta(&conn, KEY_EMBEDDING_MODEL).unwrap().as_deref(),
+            Some("test-model")
+        );
+        assert_eq!(
+            get_meta(&conn, KEY_EMBEDDING_DIM).unwrap().as_deref(),
+            Some("8")
+        );
+    }
+
+    #[test]
+    fn reopening_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("mem2-schema-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.db");
+        {
+            let conn = open(path.to_str().unwrap(), &expect(8)).unwrap();
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at)
+                 VALUES ('d1', 1, 1, 'x', 'h', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(path.to_str().unwrap(), &expect(8)).unwrap();
+        assert_eq!(counts(&conn).unwrap().0, 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn refuses_a_database_from_another_schema_version() {
+        let dir = std::env::temp_dir().join(format!("mem2-old-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.db");
+        {
+            register_extension().unwrap();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+                .unwrap();
+            conn.pragma_update(None, "user_version", "6").unwrap();
+        }
+        let err = open(path.to_str().unwrap(), &expect(8)).unwrap_err();
+        assert!(err.to_string().contains("upgrade mem2"), "{err}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn refuses_a_different_model() {
+        let dir = std::env::temp_dir().join(format!("mem2-model-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.db");
+        drop(open(path.to_str().unwrap(), &expect(8)).unwrap());
+        let err = open(path.to_str().unwrap(), &Expect::new("other", 8)).unwrap_err();
+        assert!(err.to_string().contains("stored embeddings"), "{err}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn refuses_a_different_dimension() {
+        let dir = std::env::temp_dir().join(format!("mem2-dim-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.db");
+        drop(open(path.to_str().unwrap(), &expect(8)).unwrap());
+        let err = open(path.to_str().unwrap(), &expect(16)).unwrap_err();
+        assert!(err.to_string().contains("dimensional"), "{err}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn int8_vectors_round_trip_and_rank_by_cosine() {
+        let conn = open_in_memory(&expect(4)).unwrap();
+        // Query axis, stored vectors: one aligned but tiny (magnitude must not
+        // matter under cosine), one half-aligned, one orthogonal.
+        for (id, seq, v) in [
+            (1i64, 1i64, vec![3i8, 0, 0, 0]),
+            (2, 2, vec![0, 127, 0, 0]),
+            (3, 3, vec![90, 90, 0, 0]),
+        ] {
+            conn.execute(
+                "INSERT INTO chunk_vec (chunk_id, document_seq, user_id, embedding)
+                 VALUES (?1, ?2, 1, vec_int8(?3))",
+                rusqlite::params![id, seq, i8_slice_to_blob(&v)],
+            )
+            .unwrap();
+        }
+        let q = vec![127i8, 0, 0, 0];
+        let mut stmt = conn
+            .prepare(
+                "SELECT chunk_id, document_seq, distance FROM chunk_vec
+                 WHERE embedding MATCH vec_int8(?1) AND k = 3 ORDER BY distance",
+            )
+            .unwrap();
+        let rows: Vec<(i64, i64, f64)> = stmt
+            .query_map(rusqlite::params![i8_slice_to_blob(&q)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+
+        assert_eq!(rows.len(), 3);
+        // Nearest first, and the metadata column comes back on the KNN row.
+        assert_eq!(rows[0].0, 1);
+        assert_eq!(rows[0].1, 1);
+        assert!(rows[0].2 < 1e-6, "aligned vector: {}", rows[0].2);
+        assert!(rows[1].0 == 3, "half-aligned next: {rows:?}");
+        // Orthogonal vector is the worst cosine match: distance 1 - 0 = 1.
+        assert!((rows[2].2 - 1.0).abs() < 1e-6, "orthogonal: {}", rows[2].2);
+    }
+
+    #[test]
+    fn fts_rowid_is_document_seq() {
+        let conn = open_in_memory(&expect(4)).unwrap();
+        conn.execute(
+            "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
+             VALUES (42, 'the quick brown fox jumps', 'fox', 'doc-a', 'example.com', 'web', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let (rowid, doc): (i64, String) = conn
+            .query_row(
+                "SELECT rowid, document_id FROM document_fts WHERE document_fts MATCH 'quick brown' LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rowid, 42);
+        assert_eq!(doc, "doc-a");
+    }
+
+    #[test]
+    fn trigram_matches_substrings() {
+        let conn = open_in_memory(&expect(4)).unwrap();
+        conn.execute(
+            "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
+             VALUES (1, 'sensorfusion calibration notes', NULL, 'd', 'x.com', 'note', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let hits: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM document_fts WHERE document_fts MATCH 'nsorfus'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1, "trigram should match inside a long token");
+    }
+
+    #[test]
+    fn deleting_a_document_cascades_chunks() {
+        let conn = open_in_memory(&expect(4)).unwrap();
+        conn.execute(
+            "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at)
+             VALUES ('d', 1, 1, 'b', 'h', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length)
+             VALUES ('d', 1, 0, 'b', 0, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM document WHERE id = 'd'", [])
+            .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+}

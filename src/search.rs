@@ -850,8 +850,8 @@ mod tests {
     use super::*;
     use crate::Shared;
     use crate::chunk::Chunk;
-    use crate::migrate::{Expect, open_in_memory, shared};
-    use crate::persistence::SqliteStore;
+    use crate::schema::Expect;
+    use crate::sqlite::{SqliteStore, open_in_memory, shared};
     use crate::store::{self, CaptureInput, DEFAULT_USER_ID};
     use crate::vec;
     use rusqlite::params;
@@ -898,9 +898,9 @@ mod tests {
         let id = format!("doc-{seq}");
         let domain = url::domain_of(url).unwrap().to_string();
         db.execute(
-            "INSERT INTO document (id, seq, body, body_hash, title, url, domain, source_type,
+            "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain, source_type,
                                     captured_at, updated_at, word_count, chunk_count, embedded_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 10, 1, 0)",
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 10, 1, 0)",
             params![id, seq, body, format!("hash-{seq}"), title, url, domain, source_type, captured_at],
         )
         .unwrap();
@@ -1283,8 +1283,8 @@ mod tests {
         // Two chunks of one document, and one chunk of another.
         for (seq, id) in [(1i64, "doc-1"), (2, "doc-2")] {
             conn.lock().unwrap().execute(
-                "INSERT INTO document (id, seq, body, body_hash, source_type, captured_at, updated_at, chunk_count)
-                 VALUES (?1, ?2, ?3, ?4, 'note', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1)",
+                "INSERT INTO document (id, seq, user_id, body, body_hash, source_type, captured_at, updated_at, chunk_count)
+                 VALUES (?1, ?2, 1, ?3, ?4, 'note', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1)",
                 params![id, seq, format!("body {seq}"), format!("hash-{seq}")],
             )
             .unwrap();

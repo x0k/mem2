@@ -37,11 +37,9 @@ docker run -d --rm --name mem2-pg \
   -e POSTGRES_PASSWORD=mem2 -e POSTGRES_DB=mem2 \
   -p 55432:5432 pgvector/pgvector:pg16
 
-docker exec mem2-pg createdb -U postgres mem2_migrate
 docker exec mem2-pg createdb -U postgres mem2_e2e
 
 MEM2_TEST_POSTGRES=postgres://postgres:mem2@127.0.0.1:55432/mem2 \
-MEM2_TEST_POSTGRES_MIGRATE=postgres://postgres:mem2@127.0.0.1:55432/mem2_migrate \
 MEM2_E2E_DATABASE_URL=postgres://postgres:mem2@127.0.0.1:55432/mem2_e2e \
   cargo test --all-targets
 ```

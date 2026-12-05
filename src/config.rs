@@ -106,7 +106,7 @@ impl CaptureDecisions {
 /// How requests prove who they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
-    /// The original `MEM2_TOKEN`, compared in constant time.
+    /// One bearer token in `MEM2_TOKEN`, compared in constant time.
     Static,
     /// A JWT verified against the issuer's JWKS.
     Oidc,
@@ -447,8 +447,8 @@ impl Config {
         Ok(())
     }
 
-    /// The old token field is still what "Log in with a token" asks for, but only
-    /// in `static` mode. OIDC and forward-auth installations have no token prompt.
+    /// Whether the browser UI asks for a bearer token. Only `static` mode needs
+    /// one; OIDC and forward-auth installations have no token prompt.
     pub fn token_required(&self) -> bool {
         self.auth_mode == AuthMode::Static
     }
@@ -463,9 +463,9 @@ impl Config {
         }
     }
 
-    /// What stored vectors must look like, for [`crate::migrate::open`].
-    pub fn expect(&self) -> crate::migrate::Expect {
-        crate::migrate::Expect::new(self.model.clone(), self.dim as i64)
+    /// What stored vectors must look like, for [`crate::sqlite::open`].
+    pub fn expect(&self) -> crate::schema::Expect {
+        crate::schema::Expect::new(self.model.clone(), self.dim as i64)
     }
 
     /// The database destination for a startup log line, with any credentials

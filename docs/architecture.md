@@ -54,11 +54,11 @@ server and without a network.
 | --- | --- |
 | `main` | config → database → worker → listener → signal handling |
 | `config` | every environment variable, its default and its bounds; `Debug` redacts secrets |
-| `migrate` | SQLite schema ladder, `PRAGMA` setup, vec0 extension registration, the shared connection, `with_conn` |
+| `schema` | the schema version and embedding contract shared by both backends |
+| `sqlite` | SQLite migrations, `PRAGMA` setup, vec0 extension registration, the shared connection, and `SqliteStore` |
 | `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping |
-| `persistence` | `Store`, `TextIndex` and `VectorIndex` traits; `SqliteStore` adapts `store`/`search`/`vec` |
-| `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migration ladder, `tsvector`/`pg_trgm` and `pgvector` |
-| `migrate_db` | one-time SQLite → Postgres copy with count and digest verification |
+| `persistence` | the `Store`, `TextIndex` and `VectorIndex` ports every backend implements |
+| `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
 | `capture` | validate → normalise → dedupe → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
 | `url` | canonicalisation (the reason re-capturing a page updates instead of duplicating) |
@@ -74,13 +74,12 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 6`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 1`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
-migration runs in one transaction; a fresh database applies the whole ladder, so the
-upgrade path is exercised by the same code that builds a new file. Migration 3 added
-the `document_url` partial index after measurement showed capture cost growing with
-corpus size (see [`benchmark.md`](benchmark.md)); migration 4 added tagging;
-migration 6 added the `web_session` table.
+migration runs in one transaction. The migration list describes the schema the
+current build creates; it is not a record of every historical iteration. The
+`document_url` partial index exists because measurement showed capture cost
+growing with corpus size (see [`benchmark.md`](benchmark.md)).
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -88,9 +87,9 @@ Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = O
 Storage sits behind the traits in `persistence.rs`, so HTTP handlers, the
 workers and `capture` are written once against `Arc<dyn Store>`. The traits are
 `async_trait` rather than native `async fn` because they are used as trait
-objects. `SqliteStore` keeps the existing synchronous SQLite code on the shared
+objects. `SqliteStore` runs the synchronous SQLite code on the shared
 connection; `PostgresStore` mirrors the same tables and methods on a `sqlx` pool,
-with its own `__mem2_migrations` ladder. Postgres text search combines `tsvector`
+with its own migration table. Postgres text search combines `tsvector`
 ranking with `pg_trgm` substring matching, and vectors live in a `halfvec` column
 with an HNSW cosine index. Queue claims take `FOR UPDATE SKIP LOCKED` there; the
 `document_seq` and `body_hash` guards that protect a worker from writing over a
@@ -138,12 +137,12 @@ recapture are identical on both backends.
   `OnceLock`, before any SQL runs. That also covers the connections SQLite opens
   internally for `VACUUM` and `backup()`. The Nix `sqlite3` CLI has no `vec0`
   module, so vec0 behaviour can only be probed from Rust — which is what
-  `migrate::verify_vec` does at every start (insert, read back, delete a probe
+  `sqlite::verify_vec` does at every start (insert, read back, delete a probe
   vector) before the service accepts traffic.
 
 ### Model pinning
 
-`meta` stores `embedding_model` and `embedding_dim`. At startup `migrate::open`
+`meta` stores `embedding_model` and `embedding_dim`. At startup `sqlite::open`
 refuses a database whose stored values differ from the running configuration: a
 different model or width makes every stored similarity score meaningless, and the
 failure mode people would otherwise see is silently bad search results. There is no
@@ -482,8 +481,9 @@ using an index SQLite already ships.
 
 ## Deliberate limits
 
-- No user accounts, no workspaces, no multi-tenancy: one token, one archive.
+- No workspaces or multi-tenant isolation beyond the user rows in one archive.
 - No server-side fetching, ever.
 - No re-embedding command: changing model or dimension means a new database.
 - No prune command for `idempotency` (it is one small row per retried capture).
-- No migrations beyond the ladder in `migrate.rs`; nothing is auto-destructive.
+- No destructive migrations: a schema change either upgrades in place or refuses
+  to start.

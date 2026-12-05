@@ -366,7 +366,8 @@ pub enum CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::{Expect, open_in_memory};
+    use crate::schema::Expect;
+    use crate::sqlite::open_in_memory;
     use crate::store::DEFAULT_USER_ID;
 
     fn cfg() -> Config {

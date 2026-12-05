@@ -17,8 +17,10 @@ use sqlx::{PgPool, Row};
 
 use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::Config;
-use crate::migrate::{Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, SCHEMA_VERSION};
 use crate::persistence::{Store, TextIndex, VectorIndex};
+use crate::schema::{
+    Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
+};
 use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
 use crate::store::{
     self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
@@ -58,7 +60,7 @@ pub async fn connect(url: &str, expect: &Expect) -> Result<PostgresStore> {
     Ok(PostgresStore::new(pool))
 }
 
-/// Total row counts, used by `/health` and by `migrate-db` verification.
+/// Total row counts, used by `/health`.
 pub async fn counts(pool: &PgPool) -> Result<Counts> {
     let mut c = Counts::default();
     let rows = sqlx::query("SELECT status, count(*)::bigint AS n FROM chunk GROUP BY status")
@@ -85,13 +87,22 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
     Ok(c)
 }
 
-/// Applies the schema ladder. Version 6 is the current shape; a fresh database
-/// runs 1 through 6 in one transaction so the upgrade path is exercised too.
+/// Ordered schema migrations. Version 1 is the initial schema; a future change
+/// appends a new version instead of editing this one.
+const MIGRATIONS: &[i64] = &[1];
+
+/// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
-    sqlx::query("CREATE TABLE IF NOT EXISTS __mem2_migrations (version bigint PRIMARY KEY, applied_at text NOT NULL)")
-        .execute(pool)
-        .await
-        .context("create migration table")?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS __mem2_migrations (
+           version bigint PRIMARY KEY,
+           applied_at text NOT NULL
+         )",
+    )
+    .execute(pool)
+    .await
+    .context("create migration table")?;
+
     let current: i64 =
         sqlx::query_scalar("SELECT COALESCE(max(version), 0)::bigint FROM __mem2_migrations")
             .fetch_one(pool)
@@ -114,38 +125,38 @@ pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
             .await
             .context("enable pgvector (extension creation needs a privileged role)")?;
 
-        let mut tx = pool.begin().await.context("begin migration")?;
-        if current < 1 {
-            sqlx::raw_sql(MIGRATION_1).execute(&mut *tx).await?;
-            record(&mut tx, 1).await?;
+        let mut tx = pool.begin().await.context("begin migration transaction")?;
+        for &target in MIGRATIONS {
+            if current < target {
+                apply_migration(&mut tx, target, expect).await?;
+                set_meta_tx(&mut tx, KEY_SCHEMA_VERSION, &target.to_string()).await?;
+                record(&mut tx, target).await?;
+            }
         }
-        if current < 2 {
-            sqlx::raw_sql(&migration_2(expect.dim))
-                .execute(&mut *tx)
-                .await?;
-            record(&mut tx, 2).await?;
-        }
-        if current < 3 {
-            sqlx::raw_sql(MIGRATION_3).execute(&mut *tx).await?;
-            record(&mut tx, 3).await?;
-        }
-        if current < 4 {
-            sqlx::raw_sql(MIGRATION_4).execute(&mut *tx).await?;
-            record(&mut tx, 4).await?;
-        }
-        if current < 5 {
-            sqlx::raw_sql(MIGRATION_5).execute(&mut *tx).await?;
-            record(&mut tx, 5).await?;
-        }
-        if current < 6 {
-            sqlx::raw_sql(MIGRATION_6).execute(&mut *tx).await?;
-            record(&mut tx, 6).await?;
-        }
-        tx.commit().await.context("commit migration")?;
+        tx.commit().await.context("commit migrations")?;
     }
 
     verify_meta(pool, expect).await?;
     verify_vec(pool, expect).await?;
+    Ok(())
+}
+
+async fn apply_migration(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    version: i64,
+    expect: &Expect,
+) -> Result<()> {
+    match version {
+        1 => {
+            sqlx::raw_sql(&schema_sql(expect.dim))
+                .execute(&mut **tx)
+                .await
+                .context("create postgres schema")?;
+            set_meta_tx(tx, KEY_EMBEDDING_MODEL, &expect.model).await?;
+            set_meta_tx(tx, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
+        }
+        other => bail!("unknown migration {other}"),
+    }
     Ok(())
 }
 
@@ -159,61 +170,66 @@ async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, version: i64) ->
     Ok(())
 }
 
-async fn verify_meta(pool: &PgPool, expect: &Expect) -> Result<()> {
-    let model: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = $1")
-        .bind(KEY_EMBEDDING_MODEL)
-        .fetch_optional(pool)
-        .await?;
-    match model {
-        None => {
-            set_meta(pool, KEY_EMBEDDING_MODEL, &expect.model).await?;
-            set_meta(pool, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
-            set_meta(
-                pool,
-                crate::migrate::KEY_SCHEMA_VERSION,
-                &SCHEMA_VERSION.to_string(),
-            )
-            .await?;
-        }
-        Some(model) if model != expect.model => bail!(
-            "stored embeddings were made with {model:?} but EMBED_MODEL is {:?}. \
-             Start with a fresh database and capture again.",
-            expect.model
-        ),
-        Some(_) => {
-            if let Some(dim) =
-                sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = $1")
-                    .bind(KEY_EMBEDDING_DIM)
-                    .fetch_optional(pool)
-                    .await?
-            {
-                let stored: i64 = dim
-                    .parse()
-                    .with_context(|| format!("meta.embedding_dim = {dim:?} is not an integer"))?;
-                if stored != expect.dim {
-                    bail!(
-                        "stored vectors are {stored}-dimensional but EMBED_DIM is {}; refusing to start",
-                        expect.dim
-                    );
-                }
-            } else {
-                set_meta(pool, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn set_meta(pool: &PgPool, key: &str, value: &str) -> Result<()> {
+async fn set_meta_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+    value: &str,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO meta (key, value) VALUES ($1, $2)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
     )
     .bind(key)
     .bind(value)
-    .execute(pool)
-    .await?;
+    .execute(&mut **tx)
+    .await
+    .with_context(|| format!("write meta.{key}"))?;
     Ok(())
+}
+
+async fn verify_meta(pool: &PgPool, expect: &Expect) -> Result<()> {
+    let version = meta_value(pool, KEY_SCHEMA_VERSION)
+        .await?
+        .context("database is missing meta.schema_version; start with a fresh database")?;
+    if version != SCHEMA_VERSION.to_string() {
+        bail!(
+            "database schema marker is {version}, expected {SCHEMA_VERSION}; \
+             upgrade mem2 or start with a fresh database"
+        );
+    }
+
+    let model = meta_value(pool, KEY_EMBEDDING_MODEL)
+        .await?
+        .context("database is missing meta.embedding_model; start with a fresh database")?;
+    if model != expect.model {
+        bail!(
+            "stored embeddings were made with {model:?} but EMBED_MODEL is {:?}. \
+             Start with a fresh database and capture again.",
+            expect.model
+        );
+    }
+
+    let dim = meta_value(pool, KEY_EMBEDDING_DIM)
+        .await?
+        .context("database is missing meta.embedding_dim; start with a fresh database")?;
+    let stored: i64 = dim
+        .parse()
+        .with_context(|| format!("meta.embedding_dim = {dim:?} is not an integer"))?;
+    if stored != expect.dim {
+        bail!(
+            "stored vectors are {stored}-dimensional but EMBED_DIM is {}; refusing to start",
+            expect.dim
+        );
+    }
+    Ok(())
+}
+
+async fn meta_value(pool: &PgPool, key: &str) -> Result<Option<String>> {
+    sqlx::query_scalar("SELECT value FROM meta WHERE key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .with_context(|| format!("read meta.{key}"))
 }
 
 /// Proves the extension can actually do a halfvec cosine KNN round trip.
@@ -236,29 +252,31 @@ async fn verify_vec(pool: &PgPool, expect: &Expect) -> Result<()> {
     Ok(())
 }
 
-/// The halfvec table and its HNSW index, for a given dimensionality.
-fn migration_2(dim: i64) -> String {
+/// The complete Postgres schema for a given vector width.
+fn schema_sql(dim: i64) -> String {
     format!(
         r#"
-        CREATE TABLE chunk_vec (
-          chunk_id     bigint PRIMARY KEY REFERENCES chunk (id) ON DELETE CASCADE,
-          document_seq bigint NOT NULL,
-          embedding    halfvec({dim}) NOT NULL
-        );
-        CREATE INDEX chunk_vec_embedding ON chunk_vec USING hnsw (embedding halfvec_cosine_ops);
-        "#
-    )
-}
-
-const MIGRATION_1: &str = r#"
 CREATE TABLE meta (
   key   text PRIMARY KEY,
   value text NOT NULL
 );
 
+CREATE TABLE "user" (
+  id           bigserial PRIMARY KEY,
+  issuer       text NOT NULL,
+  subject      text NOT NULL,
+  display_name text NOT NULL,
+  created_at   text NOT NULL,
+  UNIQUE (issuer, subject)
+);
+INSERT INTO "user" (id, issuer, subject, display_name, created_at)
+VALUES (1, 'static', 'default', 'default', '2026-01-01T00:00:00.000Z');
+SELECT setval(pg_get_serial_sequence('"user"', 'id'), 1);
+
 CREATE TABLE document (
   id             text    NOT NULL PRIMARY KEY,
   seq            bigint  NOT NULL,
+  user_id        bigint  NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
   body           text    NOT NULL,
   body_hash      text    NOT NULL,
   title          text,
@@ -269,10 +287,25 @@ CREATE TABLE document (
   updated_at     text    NOT NULL,
   word_count     bigint  NOT NULL DEFAULT 0,
   chunk_count    bigint  NOT NULL DEFAULT 0,
-  embedded_count bigint  NOT NULL DEFAULT 0
+  embedded_count bigint  NOT NULL DEFAULT 0,
+  tag_state      text    NOT NULL DEFAULT 'pending',
+  tag_attempts   integer NOT NULL DEFAULT 0,
+  tag_after      text,
+  tag_error      text,
+  search         tsvector
+    GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title, '') || ' ' || body)) STORED
 );
 
 CREATE UNIQUE INDEX document_seq ON document (seq);
+CREATE INDEX document_search ON document USING gin (search);
+CREATE INDEX document_text_trgm ON document
+  USING gin ((body || ' ' || coalesce(title, '')) gin_trgm_ops);
+CREATE INDEX document_hash_user ON document (user_id, body_hash);
+CREATE INDEX document_time_user ON document (user_id, captured_at);
+CREATE INDEX document_domain_user ON document (user_id, domain);
+CREATE INDEX document_user_seq ON document (user_id, seq DESC);
+CREATE INDEX document_url_user ON document (user_id, url, seq DESC) WHERE url IS NOT NULL;
+CREATE INDEX document_tag_state ON document (tag_state, tag_after);
 
 CREATE TABLE chunk (
   id           bigserial PRIMARY KEY,
@@ -296,38 +329,18 @@ CREATE TABLE "sequence" (
   name  text   NOT NULL PRIMARY KEY,
   value bigint NOT NULL
 );
-INSERT INTO "sequence" (name, value) VALUES ('doc', 0) ON CONFLICT DO NOTHING;
+INSERT INTO "sequence" (name, value) VALUES ('doc', 0);
 
 CREATE TABLE idempotency (
-  key         text NOT NULL PRIMARY KEY,
-  document_id text NOT NULL,
-  created_at  text NOT NULL,
-  response    text NOT NULL
+  user_id     bigint NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+  key         text   NOT NULL,
+  document_id text   NOT NULL,
+  created_at  text   NOT NULL,
+  response    text   NOT NULL,
+  PRIMARY KEY (user_id, key)
 );
 CREATE INDEX idempotency_time ON idempotency (created_at);
 CREATE INDEX idempotency_doc ON idempotency (document_id);
-
-INSERT INTO meta (key, value) VALUES ('schema_version', '1') ON CONFLICT DO NOTHING;
-"#;
-
-const MIGRATION_3: &str = r#"
-ALTER TABLE document ADD COLUMN search tsvector
-  GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title, '') || ' ' || body)) STORED;
-CREATE INDEX document_search ON document USING gin (search);
-CREATE INDEX document_text_trgm ON document
-  USING gin ((body || ' ' || coalesce(title, '')) gin_trgm_ops);
-CREATE INDEX document_url ON document (url, seq DESC) WHERE url IS NOT NULL;
-CREATE INDEX document_hash ON document (body_hash);
-CREATE INDEX document_time ON document (captured_at);
-CREATE INDEX document_domain ON document (domain);
-"#;
-
-const MIGRATION_4: &str = r#"
-ALTER TABLE document ADD COLUMN tag_state    text NOT NULL DEFAULT 'pending';
-ALTER TABLE document ADD COLUMN tag_attempts integer NOT NULL DEFAULT 0;
-ALTER TABLE document ADD COLUMN tag_after    text;
-ALTER TABLE document ADD COLUMN tag_error    text;
-CREATE INDEX document_tag_state ON document (tag_state, tag_after);
 
 CREATE TABLE document_tag (
   document_id text NOT NULL REFERENCES document (id) ON DELETE CASCADE,
@@ -337,39 +350,6 @@ CREATE TABLE document_tag (
   PRIMARY KEY (document_id, kind, label)
 );
 CREATE INDEX document_tag_label ON document_tag (label, document_id);
-"#;
-
-const MIGRATION_5: &str = r#"
-CREATE TABLE "user" (
-  id           bigserial PRIMARY KEY,
-  issuer       text NOT NULL,
-  subject      text NOT NULL,
-  display_name text NOT NULL,
-  created_at   text NOT NULL,
-  UNIQUE (issuer, subject)
-);
-INSERT INTO "user" (id, issuer, subject, display_name, created_at)
-VALUES (1, 'static', 'default', 'default', '2026-01-01T00:00:00.000Z')
-ON CONFLICT (id) DO NOTHING;
-SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST((SELECT max(id) FROM "user"), 1));
-
-ALTER TABLE document ADD COLUMN user_id bigint NOT NULL DEFAULT 1
-  REFERENCES "user" (id) ON DELETE CASCADE;
-CREATE INDEX document_user_seq ON document (user_id, seq DESC);
-CREATE INDEX document_hash_user ON document (user_id, body_hash);
-CREATE INDEX document_time_user ON document (user_id, captured_at);
-CREATE INDEX document_domain_user ON document (user_id, domain);
-CREATE INDEX document_url_user ON document (user_id, url, seq DESC) WHERE url IS NOT NULL;
-
-ALTER TABLE idempotency ADD COLUMN user_id bigint NOT NULL DEFAULT 1
-  REFERENCES "user" (id) ON DELETE CASCADE;
-ALTER TABLE idempotency DROP CONSTRAINT idempotency_pkey;
-ALTER TABLE idempotency ADD PRIMARY KEY (user_id, key);
-CREATE INDEX idempotency_time_user ON idempotency (user_id, created_at);
-
-ALTER TABLE chunk_vec ADD COLUMN user_id bigint NOT NULL DEFAULT 1;
-UPDATE chunk_vec v SET user_id = d.user_id FROM document d WHERE d.seq = v.document_seq;
-CREATE INDEX chunk_vec_user ON chunk_vec (user_id);
 
 CREATE TABLE api_key (
   id           text NOT NULL PRIMARY KEY,
@@ -383,10 +363,6 @@ CREATE TABLE api_key (
 );
 CREATE INDEX api_key_user ON api_key (user_id, created_at);
 
-UPDATE meta SET value = '5' WHERE key = 'schema_version';
-"#;
-
-const MIGRATION_6: &str = r#"
 CREATE TABLE web_session (
   id               text NOT NULL PRIMARY KEY,
   user_id          bigint NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
@@ -399,8 +375,17 @@ CREATE TABLE web_session (
 CREATE INDEX web_session_user   ON web_session (user_id, created_at);
 CREATE INDEX web_session_expiry ON web_session (expires_at);
 
-UPDATE meta SET value = '6' WHERE key = 'schema_version';
-"#;
+CREATE TABLE chunk_vec (
+  chunk_id     bigint PRIMARY KEY REFERENCES chunk (id) ON DELETE CASCADE,
+  document_seq bigint NOT NULL,
+  user_id      bigint NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+  embedding    halfvec({dim}) NOT NULL
+);
+CREATE INDEX chunk_vec_embedding ON chunk_vec USING hnsw (embedding halfvec_cosine_ops);
+CREATE INDEX chunk_vec_user ON chunk_vec (user_id);
+"#
+    )
+}
 
 #[async_trait]
 impl TextIndex for PostgresStore {

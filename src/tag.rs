@@ -366,8 +366,8 @@ impl<D: DecisionSource> Worker<D> {
 mod tests {
     use super::*;
     use crate::Shared;
-    use crate::migrate::{Expect, open_in_memory, shared, with_conn};
-    use crate::persistence::sqlite_store;
+    use crate::schema::Expect;
+    use crate::sqlite::{open_in_memory, shared, sqlite_store, with_conn};
     use crate::store;
     use std::sync::Mutex;
 
@@ -415,8 +415,8 @@ mod tests {
         let conn = open_in_memory(&Expect::new("test-model", 4)).unwrap();
         let id = "doc-1".to_string();
         conn.execute(
-            "INSERT INTO document (id, seq, body, body_hash, title, captured_at, updated_at, chunk_count)
-             VALUES (?1, 1, ?2, 'hash-1', 'Title', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
+            "INSERT INTO document (id, seq, user_id, body, body_hash, title, captured_at, updated_at, chunk_count)
+             VALUES (?1, 1, 1, ?2, 'hash-1', 'Title', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
             rusqlite::params![id, text],
         )
         .unwrap();

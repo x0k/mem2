@@ -13,9 +13,9 @@ use mem2::config::{CaptureDecisions, Config, DbBackend};
 use mem2::discover::{self, HttpSearch, SearchSource};
 use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
-use mem2::migrate;
-use mem2::persistence::{SqliteStore, Store};
+use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
+use mem2::sqlite::{self, SqliteStore};
 use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
 
@@ -35,31 +35,6 @@ async fn main() -> Result<()> {
     }
 
     init_tracing();
-
-    // The migration subcommand runs before configuration validation: it only
-    // needs the source file, the target URL and the embedding shape, and it must
-    // stay usable while the service's token/OIDC settings are incomplete.
-    if args.first().is_some_and(|arg| arg == "migrate-db") {
-        let opts = mem2::migrate_db::Options::from_args(&args[1..], |key| std::env::var(key).ok())
-            .context("parse migrate-db arguments")?;
-        let report = mem2::migrate_db::run(&opts)
-            .await
-            .context("migrate SQLite to Postgres")?;
-        println!(
-            "copied {} documents, {} chunks, {} vectors, {} tags, {} users, {} API keys, \
-             {} idempotency keys to {} (digest {})",
-            report.documents,
-            report.chunks,
-            report.vectors,
-            report.tags,
-            report.users,
-            report.api_keys,
-            report.idempotency,
-            opts.to,
-            report.digest
-        );
-        return Ok(());
-    }
 
     let cfg = Arc::new(Config::load().context("load configuration")?);
     tracing::info!(
@@ -250,8 +225,8 @@ impl EmbedSource for Embedder {
 async fn open_database(cfg: &Config) -> Result<Arc<dyn Store>> {
     match cfg.db_backend {
         DbBackend::Sqlite => {
-            let db: Shared = migrate::open(&cfg.db_path, &cfg.expect())
-                .map(migrate::shared)
+            let db: Shared = sqlite::open(&cfg.db_path, &cfg.expect())
+                .map(sqlite::shared)
                 .context("open SQLite database")?;
             Ok(Arc::new(SqliteStore::new(db)))
         }

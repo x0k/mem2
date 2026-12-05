@@ -58,7 +58,7 @@ function page(overrides: Partial<PageDocument> = {}): PageDocument {
 }
 
 describe("defaultPipeline", () => {
-  it("is a valid graph and keeps the old decision branches", () => {
+  it("is a valid graph with three decision branches", () => {
     const pipeline = defaultPipeline();
     expect(validatePipeline(pipeline)).toEqual([]);
     const decision = pipeline.nodes.find((entry) => entry.kind === "decision");
@@ -66,28 +66,6 @@ describe("defaultPipeline", () => {
     expect(
       pipeline.edges.filter((entry) => entry.source === decision?.id),
     ).toHaveLength(3);
-  });
-
-  it("migrates legacy allow/block fields into URL nodes", () => {
-    const pipeline = defaultPipeline({
-      mode: "allowlist",
-      allowlist: ["*://example.com/*"],
-      blocklist: ["*://bank.example/*"],
-      minChars: 900,
-      decisions: false,
-    });
-    expect(validatePipeline(pipeline)).toEqual([]);
-    expect(pipeline.nodes.some((entry) => entry.kind === "decision")).toBe(false);
-    const block = pipeline.nodes.find(
-      (entry) => entry.kind === "url" && entry.action === "block",
-    );
-    expect(block?.patterns).toEqual(["*://bank.example/*"]);
-    const allow = pipeline.nodes.find(
-      (entry) => entry.kind === "url" && entry.action === "allow",
-    );
-    expect(allow?.patterns).toEqual(["*://example.com/*"]);
-    const quality = pipeline.nodes.find((entry) => entry.kind === "quality");
-    expect(quality?.minChars).toBe(900);
   });
 
   it("round-trips through parsePipeline", () => {

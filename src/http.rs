@@ -503,7 +503,7 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
     let cfg = &state.cfg;
     Json(serde_json::json!({
         "ok": true,
-        "schema_version": crate::migrate::SCHEMA_VERSION,
+        "schema_version": crate::schema::SCHEMA_VERSION,
         "db_backend": state.store.backend(),
         "embedding_model": cfg.model,
         "embedding_dim": cfg.dim,
@@ -1173,8 +1173,7 @@ pub async fn serve<E: EmbedSource>(
 mod tests {
     use super::*;
     use crate::embed::Embedding;
-    use crate::migrate::{open_in_memory, shared};
-    use crate::persistence::SqliteStore;
+    use crate::sqlite::{SqliteStore, open_in_memory, shared};
     use crate::store;
     use anyhow::{Result as AnyResult, bail};
     use axum::body::Body;
@@ -2091,7 +2090,7 @@ mod tests {
         assert_eq!(body["token_required"], true);
         assert_eq!(body["embedding_model"], "test-model");
         assert_eq!(body["embedding_dim"], 4);
-        assert_eq!(body["schema_version"], crate::migrate::SCHEMA_VERSION);
+        assert_eq!(body["schema_version"], crate::schema::SCHEMA_VERSION);
 
         let page = call(
             &app,

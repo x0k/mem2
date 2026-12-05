@@ -3,7 +3,7 @@
 // The graph is deliberately small and deterministic. Nodes that only need the
 // URL run before the page is read, so a blocked page is never extracted. A node
 // that needs the page calls the supplied `loadPage` callback once; the worker
-// can therefore keep the old lazy privacy behaviour while the editor is free to
+// only reads a page once a URL-only node allows it, while the editor is free to
 // put filters in any order.
 
 import { assessQuality } from "./quality";
@@ -244,7 +244,7 @@ async function evaluateNode(
 /**
  * Runs one path through the graph. A conditional node follows the edge for its
  * outcome; a missing edge is a skip with the node's reason, except an unconnected
- * decision `unsure` output, which keeps the page (the old fail-open behaviour).
+ * decision `unsure` output, which keeps the page (fail-open).
  */
 export async function runPipeline(
   pipeline: Pipeline,
@@ -336,7 +336,7 @@ export async function runPipeline(
     handle = outcome.handle || "";
     let edge = edgeFor(pipeline, current.id, handle);
     if (!edge && current.kind === "decision" && handle === "unsure") {
-      // Old behaviour: an unsure decision is not a reason to drop the page.
+      // An unsure decision is not a reason to drop the page.
       edge = edgeFor(pipeline, current.id, "keep");
     }
     if (!edge) {

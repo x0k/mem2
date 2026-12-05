@@ -1,13 +1,13 @@
 //! Document and chunk storage.
 //!
 //! Everything here is synchronous SQL over one connection; concurrency comes from
-//! [`crate::migrate::with_conn`], which keeps the mutex off the async runtime.
+//! [`crate::sqlite::with_conn`], which keeps the mutex off the async runtime.
 //! No HTTP happens in this module.
 
 use crate::chunk::Chunk;
 use crate::time;
 use crate::vec;
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -41,8 +41,8 @@ pub const TAG_MAX_ATTEMPTS: i64 = 5;
 /// not consume the small box's request budget all afternoon.
 pub const TAG_BACKOFF_SECS: [i64; 4] = [30, 120, 600, 1_800];
 
-/// The user every pre-multi-user row is backfilled to, and the identity static
-/// mode maps to. The migration inserts this row explicitly, so the id is stable.
+/// The identity static-token requests map to. The schema inserts this row
+/// explicitly, so the id is stable.
 pub const DEFAULT_USER_ID: i64 = 1;
 pub const DEFAULT_ISSUER: &str = "static";
 pub const DEFAULT_SUBJECT: &str = "default";
@@ -1450,18 +1450,11 @@ pub fn reset_running_tags(conn: &Connection) -> Result<usize> {
     .context("requeue interrupted tags")
 }
 
-pub fn require_schema(conn: &Connection, expected: i64) -> Result<()> {
-    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if v != expected {
-        bail!("database is at schema version {v}, expected {expected}");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::{Expect, open_in_memory};
+    use crate::schema::Expect;
+    use crate::sqlite::open_in_memory;
 
     #[test]
     fn api_keys_store_only_a_hash_and_the_prefix() {

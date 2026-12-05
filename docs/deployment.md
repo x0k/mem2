@@ -53,8 +53,8 @@ docker run -d --name mem2 \
 ```
 
 The `/data` volume is not needed for the database in that mode, though the image
-still declares it. Move an existing archive with `mem2 migrate-db` from a host
-that can reach both the SQLite file and the database; see
+still declares it. An archive cannot be moved between SQLite and Postgres; pick
+the backend before capturing. See
 [`configuration.md`](configuration.md#database-backend).
 
 In the default `static` auth mode `MEM2_TOKEN` is required; with

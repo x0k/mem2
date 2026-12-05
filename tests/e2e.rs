@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use mem2::config::{DEFAULT_DIM, DEFAULT_MODEL};
-use mem2::migrate::Expect;
 use mem2::postgres::PostgresStore;
+use mem2::schema::Expect;
 
 const TITLE: &str = "How brushless motors control commutation";
 const SOURCE_URL: &str = "https://example.org/brushless-motor-commutation";

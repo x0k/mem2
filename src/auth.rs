@@ -2,7 +2,7 @@
 //!
 //! Three modes share one entry point, [`Authenticator::authenticate`]:
 //!
-//! - `static` keeps the original single bearer token (`MEM2_TOKEN`);
+//! - `static` compares one bearer token (`MEM2_TOKEN`);
 //! - `oidc` verifies an Authelia/Keycloak-style JWT against the issuer's JWKS;
 //! - `forward-auth` trusts Authelia's `Remote-User` header, but only when the
 //!   request comes from a configured proxy address.
@@ -29,8 +29,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{AuthMode, Config};
 
-/// The identity every static-token request maps to. Tasks that add per-user rows
-/// use this as the default user, so an old single-user database keeps working.
+/// The identity every static-token request maps to.
 pub const DEFAULT_USER_ID: &str = "default";
 
 /// Bounds a principal id before it reaches a database column or a log line.

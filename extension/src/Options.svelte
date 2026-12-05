@@ -363,24 +363,17 @@
     ) {
       throw new Error("That file does not contain settings.");
     }
-    if (incoming.pipeline !== undefined) {
-      try {
-        incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
-      } catch (error) {
-        throw new Error(
-          `The imported pipeline is not valid: ${
-            (error as Error).message || error
-          }`,
-        );
-      }
-    } else if (
-      ["mode", "allowlist", "blocklist", "minChars", "decisions"].some(
-        (key) => key in incoming,
-      )
-    ) {
-      // Backups from the pre-pipeline extension carry the old filter fields.
-      // Convert them instead of silently keeping the current graph.
-      incoming.pipeline = defaultPipeline(incoming);
+    if (incoming.pipeline === undefined) {
+      throw new Error("The imported settings have no pipeline.");
+    }
+    try {
+      incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
+    } catch (error) {
+      throw new Error(
+        `The imported pipeline is not valid: ${
+          (error as Error).message || error
+        }`,
+      );
     }
     let importedRegistries: Registry[] | null = null;
     if (data && data.registries !== undefined) {
@@ -398,11 +391,17 @@
     }
 
     const current = await getSettings();
-    // An API key is profile-specific; never replace the working one with a blank
-    // or exported placeholder. Drop the legacy `token` name from old exports.
-    const merged: any = { ...current, ...incoming, apiKey: current.apiKey };
-    delete merged.token;
-    await saveSettings(merged as Settings);
+    // An API key is profile-specific; never replace the working one with the
+    // blank placeholder an export contains.
+    const merged: Settings = {
+      serverUrl: incoming.serverUrl ?? current.serverUrl,
+      apiKey: current.apiKey,
+      autoCapture: incoming.autoCapture ?? current.autoCapture,
+      delaySeconds: incoming.delaySeconds ?? current.delaySeconds,
+      recaptureMinutes: incoming.recaptureMinutes ?? current.recaptureMinutes,
+      pipeline: incoming.pipeline,
+    };
+    await saveSettings(merged);
     if (importedRegistries) {
       await saveRegistries(importedRegistries);
       await renderRegistries();
