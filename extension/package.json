@@ -16,6 +16,7 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/chrome": "^0.3.10",
     "@types/node": "^24.0.0",
+    "@xyflow/svelte": "^2.0.3",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",

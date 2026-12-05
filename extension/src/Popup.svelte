@@ -139,18 +139,6 @@
     if (!entry.auto.allowed) {
       return [`Automatic capture skips this page: ${entry.auto.reason}.`, "off"];
     }
-    if (entry.seen) {
-      return ["Already captured in the current recapture window.", "ok"];
-    }
-    if (entry.quality && !entry.quality.ok) {
-      return [`Automatic capture skips this page: ${entry.quality.reason}.`, "off"];
-    }
-    if (entry.skip) {
-      return [
-        `Automatic capture skipped this page: ${entry.skip.reason}.`,
-        "off",
-      ];
-    }
     return ["Automatic capture is on and this page qualifies.", "ok"];
   }
 
@@ -180,8 +168,6 @@
       text = `allowed by “${rule.allowedBy}”`;
     } else if (entry.policy && entry.policy.action === "manual") {
       text = `skipped by the “${entry.policy.registry}” site registry`;
-    } else if (rule.mode === "allowlist") {
-      text = "not on the allowlist";
     } else {
       text = "eligible for automatic capture";
     }

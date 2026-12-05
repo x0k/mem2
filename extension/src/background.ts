@@ -11,13 +11,12 @@
 import {
   authBlocked,
   blockAuth,
-  evaluate,
   getSettings,
   markSeen,
   markSkipped,
-  matchingPattern,
   normalizedUrl,
   parseUrl,
+  pipelineMinChars,
   readLast,
   readSkipped,
   recordLast,
@@ -32,11 +31,12 @@ import {
 } from "./policy";
 import { assessQuality } from "./quality";
 import { decideCapture } from "./decision";
+import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { readDocument, readSelection } from "./adapters";
 import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
 import { startHighlighter } from "./highlighter";
-import { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "./youtube";
+import { youtubeVideoId } from "./youtube";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -55,7 +55,6 @@ import type {
   CapturePayload,
   CaptureResult,
   CompiledRegistry,
-  Decision,
   Message,
   PageDocument,
   Preview,
@@ -111,33 +110,28 @@ async function hasServerAccess(serverUrl: string): Promise<boolean> {
   }
 }
 
-/// The local capture policy: user filters first, then the user's site registries,
-/// then the YouTube video-only rule. A manual capture bypasses all of it.
-function autoVerdict(
+/// A URL-only preview of the pipeline. Page-dependent nodes are treated as a
+/// pass so later URL rules still apply; the real capture path loads the page.
+/// The popup uses the page-aware preview instead, and the quick site-rule
+/// buttons only need the URL rules.
+async function autoVerdict(
   settings: Settings,
   url: string,
   registries: CompiledRegistry[],
-): Verdict {
-  const verdict = evaluate(settings, url);
-  if (!verdict.allowed) return verdict;
-
-  if (isYouTubeUrl(url) && !youtubeVideoId(url)) {
-    return { allowed: false, reason: "not a YouTube video page" };
+): Promise<Verdict> {
+  if (!settings.autoCapture) {
+    return { allowed: false, reason: "auto-capture is off" };
   }
-
-  const policy = policyFor(url, registries);
-  // An explicit allowlist entry is the user's override of a registry rule, even
-  // in "everything except the blocklist" mode. The blocklist still wins because
-  // `evaluate` runs first.
-  const allowlisted = Boolean(matchingPattern(settings.allowlist, url));
-  if (policy.action === "manual" && !allowlisted) {
-    return {
-      allowed: false,
-      reason: `skipped by the site registry “${policy.registry}” — capture manually if needed`,
-      policy,
-    };
-  }
-  return { ...verdict, policy };
+  const outcome = await runPipeline(settings.pipeline, {
+    settings,
+    url,
+    registries,
+  });
+  return {
+    allowed: outcome.action === "capture",
+    reason: outcome.reason,
+    policy: outcome.policy,
+  };
 }
 
 class CaptureRequestError extends Error {
@@ -452,56 +446,50 @@ async function autoCapture(
     // the user saves a new key, which clears the block.
     if (await authBlocked(settings.apiKey, settings.serverUrl)) return;
 
-    const verdict = autoVerdict(settings, key, registries);
-    if (!verdict.allowed) {
-      // User filters and site registries are cheap and deterministic; the popup
-      // can explain them without a model call.
-      if (verdict.policy) await markSkipped(key, verdict.reason);
-      return;
-    }
+    if (!settings.autoCapture) return;
+
     const expectedVideo = youtubeVideoId(key);
-    const canonical = expectedVideo ? canonicalWatchUrl(expectedVideo) : "";
-    if (
-      (await seenRecently(key, settings.recaptureMinutes)) ||
-      (canonical && (await seenRecently(canonical, settings.recaptureMinutes)))
-    ) {
+    let loadedPage: PageDocument | null = null;
+    let loadedText = "";
+
+    const outcome = await runPipeline(settings.pipeline, {
+      settings,
+      url: key,
+      registries,
+      loadPage: async () => {
+        // A history.pushState event gives no "complete" signal, so SPA
+        // navigations get a small settle delay on top of the configured one.
+        const delayMs = Math.max(
+          settings.delaySeconds * 1000,
+          extraDelayMs || 0,
+        );
+        const page = await readDocument(tabId, delayMs, key);
+
+        // The tab may have navigated while the page settled. YouTube redirects
+        // (youtu.be, /shorts/) are compared through the video id, not the URL.
+        if (expectedVideo) {
+          if (page.youtube?.videoId !== expectedVideo) return null;
+        } else if (
+          normalizedUrl(page.url) !== key &&
+          normalizedUrl(page.canonicalUrl) !== key
+        ) {
+          return null;
+        }
+
+        const text = cleanText(page.text);
+        loadedPage = page;
+        loadedText = text;
+        return { page, text };
+      },
+      decide: (page, text) => decideCapture(settings, page, text),
+    });
+    if (outcome.action === "skip") {
+      if (!outcome.silent) await markSkipped(key, outcome.reason);
       return;
     }
-
-    // A history.pushState event gives no "complete" signal, so SPA navigations
-    // get a small settle delay on top of the configured one.
-    const delayMs = Math.max(settings.delaySeconds * 1000, extraDelayMs || 0);
-    const page = await readDocument(tabId, delayMs, key);
-
-    // The tab may have navigated while the page settled. YouTube redirects
-    // (youtu.be, /shorts/) are compared through the video id, not the URL.
-    if (expectedVideo) {
-      if (page.youtube?.videoId !== expectedVideo) return;
-    } else if (
-      normalizedUrl(page.url) !== key &&
-      normalizedUrl(page.canonicalUrl) !== key
-    ) {
-      return;
-    }
-
-    const text = cleanText(page.text);
-    const quality = assessQuality(settings, page, text);
-    if (!quality.ok) {
-      await markSkipped(key, quality.reason);
-      return;
-    }
-
-    // The server owns off/ambiguous/all. Sending every plausible candidate keeps
-    // the server's `all` mode honest; in `ambiguous` mode it answers confidently
-    // classified pages without calling the model.
-    let decision: Decision = { decision: "keep", degraded: true };
-    if (settings.decisions) {
-      decision = await decideCapture(settings, page, text);
-    }
-    if (decision.decision === "skip") {
-      await markSkipped(key, "the server's decision model skipped it");
-      return;
-    }
+    if (!loadedPage) return;
+    const page: PageDocument = loadedPage;
+    const text = loadedText;
 
     const { payload, truncated } = payloadFor(page, "page", text);
     let delivery: Delivery;
@@ -638,21 +626,10 @@ function hostRulesFor(host: string): string[] {
   return [`*://${host}/*`, `*://*.${host}/*`];
 }
 
-/// True for a quick-rule pattern for `host`. Broader parent domains and other
-/// globs are deliberately not considered equal: clicking "Always allow" on a
-/// subdomain must not silently unblock every sibling or an entire site.
-function isHostRule(pattern: string, host: string): boolean {
-  const value = String(pattern || "")
-    .trim()
-    .toLowerCase();
-  return hostRulesFor(host).includes(value);
-}
-
-/// Adds or removes a user rule for the current tab. "Allow" removes the
-/// host/subdomain blocklist entries first, because the blocklist always wins;
-/// "block" adds them and drops stale allowlist entries for the same host. A
-/// broader blocklist rule is left alone and the popup explains that it still
-/// wins.
+/// Adds or removes a host rule on every URL rule node in the pipeline. Block
+/// rules are written to block nodes; allow rules go to allow nodes and to the
+/// registry override list, which keeps "Always allow" useful in the default
+/// everything-except-the-blocklist graph where there is no allow node.
 async function setSiteRule(
   tabId: number,
   action: "allow" | "block",
@@ -675,33 +652,11 @@ async function setSiteRule(
   const rules = hostRulesFor(host);
 
   const settings = await getSettings();
-  if (action === "block") {
-    const blocked = matchingPattern(settings.blocklist, url);
-    if (!blocked) {
-      settings.blocklist = [
-        ...settings.blocklist,
-        ...rules.filter((rule) => !settings.blocklist.includes(rule)),
-      ];
-    }
-    settings.allowlist = settings.allowlist.filter(
-      (pattern) => !isHostRule(pattern, host),
-    );
-  } else {
-    settings.blocklist = settings.blocklist.filter(
-      (pattern) => !isHostRule(pattern, host),
-    );
-    const allowed = matchingPattern(settings.allowlist, url);
-    if (!allowed) {
-      settings.allowlist = [
-        ...settings.allowlist,
-        ...rules.filter((rule) => !settings.allowlist.includes(rule)),
-      ];
-    }
-  }
+  settings.pipeline = applySiteRule(settings.pipeline, action, rules);
   await saveSettings(settings);
 
   const registries = await getCompiledRegistries();
-  const verdict = autoVerdict(settings, url, registries);
+  const verdict = await autoVerdict(settings, url, registries);
   const policy = verdict.policy || policyFor(url, registries);
   return {
     host,
@@ -710,14 +665,8 @@ async function setSiteRule(
     policy,
     rule: {
       host,
-      mode: settings.mode,
-      blockedBy: matchingPattern(settings.blocklist, url),
-      allowedBy: matchingPattern(settings.allowlist, url),
-    },
-    settings: {
-      mode: settings.mode,
-      allowlist: settings.allowlist,
-      blocklist: settings.blocklist,
+      blockedBy: matchingSiteRule(settings.pipeline, url, "block"),
+      allowedBy: matchingSiteRule(settings.pipeline, url, "allow"),
     },
   };
 }
@@ -805,9 +754,29 @@ async function preview(tabId: number): Promise<Preview> {
   const text = cleanText(page.text);
   const fitted = fitUtf8(text, MAX_CAPTURE_BYTES);
   const selection = await readSelection(tabId);
-  const verdict = autoVerdict(settings, page.url, registries);
-  const policy = verdict.policy || policyFor(page.url, registries);
-  const quality = assessQuality(settings, page, text);
+  const outcome = await runPipeline(settings.pipeline, {
+    settings,
+    url: page.url,
+    registries,
+    page,
+    text,
+    // The popup shows whether local policy would let the page through; the
+    // decision model is consulted only by the real capture path.
+    decide: async () => ({ decision: "keep", degraded: true }),
+  });
+  const verdict = settings.autoCapture
+    ? {
+        allowed: outcome.action === "capture",
+        reason: outcome.reason,
+        policy: outcome.policy,
+      }
+    : { allowed: false, reason: "auto-capture is off" };
+  const policy = outcome.policy || policyFor(page.url, registries);
+  const quality = assessQuality(
+    { minChars: pipelineMinChars(settings.pipeline) },
+    page,
+    text,
+  );
   const seen = await seenRecently(
     normalizedUrl(page.url),
     settings.recaptureMinutes,
@@ -815,9 +784,8 @@ async function preview(tabId: number): Promise<Preview> {
   const skip = await readSkipped(normalizedUrl(page.url));
   const rule = {
     host: siteHostFor(page.url),
-    mode: settings.mode,
-    blockedBy: matchingPattern(settings.blocklist, page.url),
-    allowedBy: matchingPattern(settings.allowlist, page.url),
+    blockedBy: matchingSiteRule(settings.pipeline, page.url, "block"),
+    allowedBy: matchingSiteRule(settings.pipeline, page.url, "allow"),
   };
 
   return {
@@ -825,9 +793,6 @@ async function preview(tabId: number): Promise<Preview> {
     hasPermission: await hasServerAccess(settings.serverUrl),
     apiKeySet: Boolean(settings.apiKey),
     autoCapture: settings.autoCapture,
-    mode: settings.mode,
-    minChars: settings.minChars,
-    decisions: settings.decisions,
     serverUrl: settings.serverUrl,
     title: page.title || "",
     url: page.url || "",
@@ -861,8 +826,6 @@ async function handleMessage(
       hasPermission: await hasServerAccess(settings.serverUrl),
       apiKeySet: Boolean(settings.apiKey),
       autoCapture: settings.autoCapture,
-      mode: settings.mode,
-      decisions: settings.decisions,
       ...(await queueInfo()),
       last: await readLast(),
     };

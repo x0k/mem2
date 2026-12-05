@@ -7,11 +7,14 @@
 import type {
   AuthBlock,
   LastCapture,
+  Pipeline,
+  PipelineEdge,
+  PipelineNode,
+  PipelineNodeKind,
   Settings,
   SkipEntry,
   UrlPatternInput,
   UrlTest,
-  Verdict,
 } from "./types";
 
 export const SETTINGS_KEY = "mem2.settings";
@@ -20,74 +23,455 @@ export const SEEN_KEY = "mem2.seen";
 export const SKIP_KEY = "mem2.skips";
 export const AUTH_BLOCK_KEY = "mem2.auth-block";
 
+const DEFAULT_MIN_CHARS = 500;
+const PIPELINE_NODE_KINDS = new Set<PipelineNodeKind>([
+  "entry",
+  "url",
+  "registry",
+  "youtube",
+  "seen",
+  "min-chars",
+  "quality",
+  "decision",
+  "capture",
+  "skip",
+]);
+
+const FILTER_HANDLES: Partial<Record<PipelineNodeKind, string[]>> = {
+  url: ["pass", "fail"],
+  registry: ["pass", "fail"],
+  youtube: ["pass", "fail"],
+  seen: ["pass", "fail"],
+  "min-chars": ["pass", "fail"],
+  quality: ["pass", "fail"],
+  decision: ["keep", "skip", "unsure"],
+  entry: ["out"],
+};
+
+interface LegacySettings {
+  mode?: unknown;
+  allowlist?: unknown;
+  blocklist?: unknown;
+  minChars?: unknown;
+  decisions?: unknown;
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => String(entry).trim()).filter(Boolean);
+}
+
+function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const number = Number(value);
+  return Number.isFinite(number)
+    ? Math.min(max, Math.max(min, Math.round(number)))
+    : fallback;
+}
+
+/**
+ * A fresh pipeline equivalent to the old allow/block/min-chars form.
+ *
+ * `allowlist` entries are also stored on the registry node as overrides, which
+ * preserves the old rule that an explicit allowlist entry beats a site
+ * registry even in "everything except the blocklist" mode.
+ */
+export function defaultPipeline(legacy: LegacySettings = {}): Pipeline {
+  const mode = legacy.mode === "allowlist" ? "allowlist" : "all";
+  const allowlist = stringList(legacy.allowlist);
+  const blocklist = stringList(legacy.blocklist);
+  const minChars = clampInt(legacy.minChars, DEFAULT_MIN_CHARS, 0, 1_000_000);
+  const decisions = legacy.decisions !== false;
+
+  const nodes: PipelineNode[] = [];
+  const edges: PipelineEdge[] = [];
+  const skipId = "skip";
+  let column = 0;
+  const place = (y = 120): { x: number; y: number } => {
+    const position = { x: column, y };
+    column += 260;
+    return position;
+  };
+
+  const entry: PipelineNode = {
+    id: "entry",
+    kind: "entry",
+    position: place(120),
+    label: "Page loaded",
+  };
+  const block: PipelineNode = {
+    id: "block",
+    kind: "url",
+    position: place(),
+    label: "Blocklist",
+    action: "block",
+    patterns: blocklist,
+  };
+  nodes.push(entry, block);
+
+  let allow: PipelineNode | null = null;
+  if (mode === "allowlist") {
+    allow = {
+      id: "allow",
+      kind: "url",
+      position: place(),
+      label: "Allowlist",
+      action: "allow",
+      patterns: allowlist,
+    };
+    nodes.push(allow);
+  }
+
+  const registry: PipelineNode = {
+    id: "registry",
+    kind: "registry",
+    position: place(),
+    label: "Site registry",
+    allowPatterns: allowlist,
+  };
+  const youtube: PipelineNode = {
+    id: "youtube",
+    kind: "youtube",
+    position: place(),
+    label: "YouTube video",
+  };
+  const seen: PipelineNode = {
+    id: "seen",
+    kind: "seen",
+    position: place(),
+    label: "Recapture window",
+  };
+  const quality: PipelineNode = {
+    id: "quality",
+    kind: "quality",
+    position: place(),
+    label: "Readability",
+    minChars,
+  };
+  nodes.push(registry, youtube, seen, quality);
+
+  let decision: PipelineNode | null = null;
+  if (decisions) {
+    decision = {
+      id: "decision",
+      kind: "decision",
+      position: place(),
+      label: "Decision model",
+    };
+    nodes.push(decision);
+  }
+
+  const capture: PipelineNode = {
+    id: "capture",
+    kind: "capture",
+    position: place(),
+    label: "Capture",
+  };
+  nodes.push(capture);
+  nodes.push({
+    id: skipId,
+    kind: "skip",
+    position: { x: capture.position.x, y: capture.position.y + 200 },
+    label: "Skip",
+  });
+
+  const connect = (
+    source: string,
+    target: string,
+    sourceHandle: string,
+  ): void => {
+    edges.push({
+      id: `${source}-${sourceHandle}-${target}`,
+      source,
+      target,
+      sourceHandle,
+    });
+  };
+
+  let previous = entry.id;
+  let previousHandle = "out";
+  const chain: PipelineNode[] = [
+    block,
+    ...(allow ? [allow] : []),
+    registry,
+    youtube,
+    seen,
+    quality,
+    ...(decision ? [decision] : []),
+  ];
+  for (const node of chain) {
+    connect(previous, node.id, previousHandle);
+    previous = node.id;
+    if (node.kind === "decision") {
+      connect(node.id, capture.id, "keep");
+      connect(node.id, capture.id, "unsure");
+      connect(node.id, skipId, "skip");
+      previousHandle = "";
+    } else {
+      connect(node.id, skipId, "fail");
+      previousHandle = "pass";
+    }
+  }
+  if (previousHandle) connect(previous, capture.id, previousHandle);
+
+  return { version: 1, nodes, edges };
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   serverUrl: "http://127.0.0.1:8799",
   apiKey: "",
   // Automatic capture is the point of the collector. It stays idle until an API
-  // key is set, and a blocklist protects the obvious sensitive sites by default.
+  // key is set; the pipeline decides which pages qualify.
   autoCapture: true,
-  mode: "all", // "all" (everything except the blocklist) or "allowlist"
-  allowlist: [],
-  // No bundled site list. Registries are uploaded by the user (see policy.ts);
-  // the blocklist starts empty for the same reason.
-  blocklist: [],
-  // Pages shorter than this are not captured automatically. 0 disables the check.
-  minChars: 500,
-  // Ask the server's decision model about candidates that pass the local gates.
-  // The server's MEM2_CAPTURE_DECISIONS still controls off/ambiguous/all; this
-  // switch is the browser-side privacy opt-out.
-  decisions: true,
   // Give client-rendered pages a moment to settle before extracting.
   delaySeconds: 2,
   // Do not auto-capture the same URL again within this window. 0 means once per
   // browser session; the server also dedupes unchanged content.
   recaptureMinutes: 60,
+  pipeline: defaultPipeline(),
 };
+
+function parseNode(value: unknown): PipelineNode {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("A pipeline node must be an object.");
+  }
+  const raw = value as Record<string, unknown>;
+  const id = String(raw.id || "").trim();
+  if (!id) throw new Error("A pipeline node needs an id.");
+  const kind = String(raw.kind || "") as PipelineNodeKind;
+  if (!PIPELINE_NODE_KINDS.has(kind)) {
+    throw new Error(`Unknown pipeline node kind: ${kind}`);
+  }
+  const position = raw.position as Record<string, unknown> | undefined;
+  const x = Number(position && position.x);
+  const y = Number(position && position.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new Error(`Pipeline node ${id} needs a position.`);
+  }
+
+  const node: PipelineNode = {
+    id,
+    kind,
+    position: { x, y },
+    label: raw.label === undefined ? undefined : String(raw.label).slice(0, 80),
+  };
+  if (kind === "url") {
+    node.action = raw.action === "allow" ? "allow" : "block";
+    node.patterns = stringList(raw.patterns);
+  }
+  if (kind === "registry") {
+    node.allowPatterns = stringList(raw.allowPatterns);
+  }
+  if (kind === "min-chars" || kind === "quality") {
+    node.minChars = clampInt(raw.minChars, 0, 0, 1_000_000);
+  }
+  if (kind === "skip") {
+    const reason = String(raw.reason || "").trim().slice(0, 160);
+    if (reason) node.reason = reason;
+  }
+  return node;
+}
+
+function parseEdge(value: unknown, nodes: Map<string, PipelineNode>): PipelineEdge {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("A pipeline edge must be an object.");
+  }
+  const raw = value as Record<string, unknown>;
+  const id = String(raw.id || "").trim();
+  const source = String(raw.source || "").trim();
+  const target = String(raw.target || "").trim();
+  if (!id || !source || !target) {
+    throw new Error("A pipeline edge needs an id, source and target.");
+  }
+  if (!nodes.has(source) || !nodes.has(target)) {
+    throw new Error(`Pipeline edge ${id} points at a missing node.`);
+  }
+  const edge: PipelineEdge = { id, source, target };
+  if (raw.sourceHandle !== undefined && raw.sourceHandle !== null) {
+    edge.sourceHandle = String(raw.sourceHandle);
+  }
+  return edge;
+}
+
+/** Parses a stored pipeline and rejects malformed graphs. */
+export function parsePipeline(value: unknown): Pipeline {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("A pipeline must be an object.");
+  }
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
+    throw new Error("A pipeline needs nodes and edges arrays.");
+  }
+  const nodes = raw.nodes.map(parseNode);
+  const byId = new Map<string, PipelineNode>();
+  for (const node of nodes) {
+    if (byId.has(node.id)) {
+      throw new Error(`Duplicate pipeline node id: ${node.id}`);
+    }
+    byId.set(node.id, node);
+  }
+  const edges = raw.edges.map((edge) => parseEdge(edge, byId));
+  const pipeline: Pipeline = { version: 1, nodes, edges };
+  const errors = validatePipeline(pipeline);
+  if (errors.length) throw new Error(errors[0]);
+  return pipeline;
+}
+
+/** Human-readable problems, in the order the editor should show them. */
+export function validatePipeline(pipeline: Pipeline): string[] {
+  const errors: string[] = [];
+  const byId = new Map<string, PipelineNode>();
+  for (const node of pipeline.nodes) {
+    if (byId.has(node.id)) {
+      errors.push(`Duplicate node id: ${node.id}`);
+    }
+    byId.set(node.id, node);
+  }
+  const entries = pipeline.nodes.filter((node) => node.kind === "entry");
+  if (entries.length !== 1) {
+    errors.push(`The pipeline needs exactly one entry node (found ${entries.length}).`);
+  }
+  if (!pipeline.nodes.some((node) => node.kind === "capture")) {
+    errors.push("The pipeline needs a Capture terminal.");
+  }
+
+  const edgeIds = new Set<string>();
+  const usedHandles = new Set<string>();
+  for (const edge of pipeline.edges) {
+    if (edgeIds.has(edge.id)) errors.push(`Duplicate edge id: ${edge.id}`);
+    edgeIds.add(edge.id);
+    const source = byId.get(edge.source);
+    const target = byId.get(edge.target);
+    if (!source || !target) {
+      errors.push(`Edge ${edge.id} points at a missing node.`);
+      continue;
+    }
+    const handles = FILTER_HANDLES[source.kind];
+    if (!handles) {
+      errors.push(`${source.kind} node ${source.id} cannot have outgoing edges.`);
+    } else if (!handles.includes(edge.sourceHandle || "")) {
+      errors.push(
+        `${source.kind} node ${source.id} has no "${edge.sourceHandle || ""}" output.`,
+      );
+    }
+    const handleKey = `${source.id}:${edge.sourceHandle || ""}`;
+    if (usedHandles.has(handleKey)) {
+      errors.push(
+        `${source.kind} node ${source.id} has more than one "${edge.sourceHandle}" edge.`,
+      );
+    }
+    usedHandles.add(handleKey);
+    if (target.kind === "entry") {
+      errors.push("The entry node cannot be a target.");
+    }
+    if (source.kind === "url") {
+      for (const pattern of source.patterns || []) {
+        if (!compilePattern(pattern)) {
+          errors.push(`Not a usable URLPattern on ${source.label || source.id}: ${pattern}`);
+        }
+      }
+    }
+    if (source.kind === "registry") {
+      for (const pattern of source.allowPatterns || []) {
+        if (!compilePattern(pattern)) {
+          errors.push(`Not a usable URLPattern on ${source.label || source.id}: ${pattern}`);
+        }
+      }
+    }
+  }
+
+  for (const node of pipeline.nodes) {
+    const handles = FILTER_HANDLES[node.kind];
+    if (!handles) continue;
+    if (node.kind === "entry" && !usedHandles.has(`${node.id}:out`)) {
+      errors.push("The entry node needs an outgoing edge.");
+    }
+    if (node.kind === "decision") {
+      if (!usedHandles.has(`${node.id}:keep`)) {
+        errors.push("The decision node needs a Keep edge.");
+      }
+      if (!usedHandles.has(`${node.id}:skip`)) {
+        errors.push("The decision node needs a Skip edge.");
+      }
+    } else if (node.kind !== "entry" && !usedHandles.has(`${node.id}:pass`)) {
+      errors.push(`${node.kind} node ${node.label || node.id} needs a Pass edge.`);
+    }
+  }
+
+  // Cycles would make execution depend on an arbitrary step limit.
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const outgoing = new Map<string, PipelineEdge[]>();
+  for (const edge of pipeline.edges) {
+    const list = outgoing.get(edge.source) || [];
+    list.push(edge);
+    outgoing.set(edge.source, list);
+  }
+  const visit = (id: string): void => {
+    if (visiting.has(id)) {
+      errors.push(`The pipeline contains a cycle at ${id}.`);
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const edge of outgoing.get(id) || []) visit(edge.target);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const node of pipeline.nodes) visit(node.id);
+
+  return [...new Set(errors)];
+}
+
+/** The first character threshold in the graph, for the popup quality summary. */
+export function pipelineMinChars(pipeline: Pipeline): number {
+  const node = pipeline.nodes.find(
+    (entry) => entry.kind === "quality" || entry.kind === "min-chars",
+  );
+  return node ? node.minChars || 0 : 0;
+}
 
 export async function getSettings(): Promise<Settings> {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
   const raw = (stored[SETTINGS_KEY] || {}) as Record<string, unknown>;
-  const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS, ...raw };
-  const serverUrl = String(merged.serverUrl || "")
+  const serverUrl = String(raw.serverUrl || DEFAULT_SETTINGS.serverUrl)
     .trim()
     .replace(/\/+$/, "");
-  const apiKey = String(merged.apiKey || "").trim();
+  const apiKey = String(raw.apiKey || "").trim();
   // A changed key or server invalidates a stale "revoked" block, so the outbox
   // may retry against the new configuration.
   await clearAuthBlockIfChanged(apiKey, serverUrl);
 
-  const int = (
-    value: unknown,
-    fallback: number,
-    min: number,
-    max: number,
-  ): number => {
-    const number = Number(value);
-    return Number.isFinite(number)
-      ? Math.min(max, Math.max(min, Math.round(number)))
-      : fallback;
-  };
-  const list = (value: unknown): string[] =>
-    Array.isArray(value)
-      ? value.map((v) => String(v).trim()).filter(Boolean)
-      : [];
+  let pipeline: Pipeline;
+  try {
+    pipeline = parsePipeline(raw.pipeline ?? defaultPipeline(raw));
+  } catch (_) {
+    // A corrupt stored graph must not break capture. Fall back to the
+    // equivalent of the old form, using whatever legacy fields are present.
+    pipeline = defaultPipeline(raw);
+  }
 
   return {
     serverUrl,
     apiKey,
-    autoCapture: Boolean(merged.autoCapture),
-    mode: merged.mode === "allowlist" ? "allowlist" : "all",
-    allowlist: list(merged.allowlist),
-    blocklist: list(merged.blocklist),
-    minChars: int(merged.minChars, DEFAULT_SETTINGS.minChars, 0, 1_000_000),
-    decisions: merged.decisions !== false,
-    delaySeconds: int(merged.delaySeconds, DEFAULT_SETTINGS.delaySeconds, 0, 15),
-    recaptureMinutes: int(
-      merged.recaptureMinutes,
+    autoCapture: raw.autoCapture === undefined ? true : Boolean(raw.autoCapture),
+    delaySeconds: clampInt(
+      raw.delaySeconds,
+      DEFAULT_SETTINGS.delaySeconds,
+      0,
+      15,
+    ),
+    recaptureMinutes: clampInt(
+      raw.recaptureMinutes,
       DEFAULT_SETTINGS.recaptureMinutes,
       0,
       10_080,
     ),
+    pipeline,
   };
 }
 
@@ -264,43 +648,6 @@ export function matchingPattern(list: string[], url: string): string | null {
     if (test && test(url)) return pattern;
   }
   return null;
-}
-
-/// Decides whether a URL is eligible for automatic capture. The manual button
-/// bypasses this on purpose; filters govern the unattended path only.
-export function evaluate(settings: Settings, rawUrl: unknown): Verdict {
-  if (!settings.autoCapture) {
-    return { allowed: false, reason: "auto-capture is off" };
-  }
-  const url = parseUrl(rawUrl);
-  if (!url) {
-    return { allowed: false, reason: "not an http(s) page" };
-  }
-  if (isPrivateHost(url.hostname)) {
-    return { allowed: false, reason: "local or private address" };
-  }
-
-  const server = parseUrl(settings.serverUrl);
-  if (server && url.origin === server.origin) {
-    return { allowed: false, reason: "the mem2 server itself" };
-  }
-
-  const blocked = matchingPattern(settings.blocklist, url.href);
-  if (blocked) {
-    return { allowed: false, reason: `blocked by ${patternLabel(blocked)}` };
-  }
-
-  if (settings.mode === "allowlist") {
-    if (!settings.allowlist.length) {
-      return { allowed: false, reason: "the allowlist is empty" };
-    }
-    const allowed = matchingPattern(settings.allowlist, url.href);
-    if (!allowed) {
-      return { allowed: false, reason: "not on the allowlist" };
-    }
-  }
-
-  return { allowed: true, reason: "" };
 }
 
 // chrome.storage.session clears when the browser closes, which is exactly the

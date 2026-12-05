@@ -1,9 +1,12 @@
-// Builds the extension into `dist/`, one self-contained file per entry.
+// Builds the extension into `dist/`: one self-contained script per entry, plus
+// an extracted stylesheet for each page entry that imports CSS.
 //
 // Each entry is built separately so the MV3 service worker stays a single
 // bundled file (no shared chunks, no imports at runtime). The popup and options
 // entries are Svelte apps; the worker deliberately stays framework-free. The
-// HTML, CSS and manifest are copied unchanged; only the scripts are compiled.
+// HTML, shared CSS and manifest are copied unchanged; scripts are compiled into
+// `<entry>.js`, and any CSS imported by a page (Svelte component styles, library
+// styles) is extracted into `<entry>.css` next to it.
 
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -38,6 +41,10 @@ for (const entry of entries) {
         entry: resolve(root, "src", `${entry}.ts`),
         formats: ["es"],
         fileName: () => `${entry}.js`,
+        // Vite would otherwise name the emitted CSS after the package, so the
+        // popup and options builds would overwrite each other. Keep one
+        // stylesheet next to each page instead.
+        cssFileName: entry,
       },
     },
   });

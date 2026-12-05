@@ -55,6 +55,14 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 - [x] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; cover the built `extension/dist/` in the e2e test.
 - [x] `pnpm run typecheck && pnpm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
 
+### Capture pipeline editor
+
+- [x] Store a per-browser DAG in `chrome.storage.local`; migrate the old `mode`/`allowlist`/`blocklist`/`minChars`/`decisions` fields into an equivalent default graph.
+- [x] Execute the graph from one entry node with named filter outputs (`pass`/`fail`, `keep`/`skip`/`unsure`) and terminal capture/skip nodes; keep private/local/server guards outside the graph.
+- [x] Add SvelteFlow to the options page only, with node configuration, validation and import checks; keep the MV3 worker framework-free and single-file.
+- [x] Route automatic capture, popup previews and quick site rules through the pipeline; manual capture still bypasses it.
+- [x] Add Vitest coverage for default migration, branching, decisions, page-dependent nodes and quick rules; update README.
+
 ## 7. CI setup
 
 - [ ] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.

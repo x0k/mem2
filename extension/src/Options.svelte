@@ -2,9 +2,11 @@
   import { onMount } from "svelte";
   import {
     DEFAULT_SETTINGS,
-    compilePattern,
+    defaultPipeline,
     getSettings,
+    parsePipeline,
     saveSettings,
+    validatePipeline,
   } from "./settings";
   import {
     MAX_REGISTRY_BYTES,
@@ -13,7 +15,15 @@
     registryFromFile,
     saveRegistries,
   } from "./policy";
-  import type { AutoMode, Registry, Settings } from "./types";
+  import PipelineEditor from "./PipelineEditor.svelte";
+  import {
+    flowFromPipeline,
+    normalisePipeline,
+    pipelineFromFlow,
+    type FlowNode,
+  } from "./pipeline-ui";
+  import type { Edge } from "@xyflow/svelte";
+  import type { Registry, Settings } from "./types";
 
   let version = $state("");
   let statusText = $state("");
@@ -22,11 +32,16 @@
   let server = $state(DEFAULT_SETTINGS.serverUrl);
   let apiKey = $state("");
   let auto = $state(DEFAULT_SETTINGS.autoCapture);
-  let mode = $state<AutoMode>(DEFAULT_SETTINGS.mode);
-  let allowlist = $state(DEFAULT_SETTINGS.allowlist.join("\n"));
-  let blocklist = $state(DEFAULT_SETTINGS.blocklist.join("\n"));
-  let minChars = $state(String(DEFAULT_SETTINGS.minChars));
-  let decisions = $state(DEFAULT_SETTINGS.decisions);
+  // The graph is the source of truth while it is being edited: SvelteFlow
+  // updates the bound arrays in place, so the pipeline is a plain derivation.
+  // Only loading, importing or resetting replaces the arrays from outside.
+  const initialFlow = flowFromPipeline(defaultPipeline());
+  // SvelteFlow replaces the arrays instead of mutating them, and the docs
+  // recommend raw state for nodes and edges: deep proxies make large graphs
+  // slower and are unnecessary here.
+  let nodes = $state.raw<FlowNode[]>(initialFlow.nodes);
+  let edges = $state.raw<Edge[]>(initialFlow.edges);
+  let pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   let delaySeconds = $state(String(DEFAULT_SETTINGS.delaySeconds));
   let recaptureMinutes = $state(
     String(DEFAULT_SETTINGS.recaptureMinutes),
@@ -76,25 +91,6 @@
     return url.origin;
   }
 
-  /// One URLPattern per line; blank lines and # comments are ignored.
-  function parseList(value: string): string[] {
-    const seen = new Set<string>();
-    for (const line of String(value || "").split(/\r?\n/)) {
-      const pattern = line.trim();
-      if (!pattern || pattern.startsWith("#")) continue;
-      if (/\s/.test(pattern)) {
-        throw new Error(`Patterns cannot contain spaces: ${pattern}`);
-      }
-      if (!compilePattern(pattern)) {
-        throw new Error(
-          `Not a usable URLPattern: ${pattern}. Use a full pattern such as *://example.com/*.`,
-        );
-      }
-      seen.add(pattern);
-    }
-    return [...seen];
-  }
-
   function numberField(
     label: string,
     value: string,
@@ -112,21 +108,15 @@
   }
 
   function collect(): Settings {
+    const graph = pipeline;
+    const errors = validatePipeline(graph);
+    if (errors.length) {
+      throw new Error(`The pipeline is not valid: ${errors[0]}`);
+    }
     return {
       serverUrl: parseServer(),
       apiKey: apiKey.trim(),
       autoCapture: auto,
-      mode,
-      allowlist: parseList(allowlist),
-      blocklist: parseList(blocklist),
-      minChars: numberField(
-        "Minimum characters",
-        minChars,
-        0,
-        1_000_000,
-        DEFAULT_SETTINGS.minChars,
-      ),
-      decisions,
       delaySeconds: numberField(
         "Wait before reading",
         delaySeconds,
@@ -141,6 +131,7 @@
         10_080,
         DEFAULT_SETTINGS.recaptureMinutes,
       ),
+      pipeline: graph,
     };
   }
 
@@ -148,11 +139,9 @@
     server = settings.serverUrl || DEFAULT_SETTINGS.serverUrl;
     apiKey = settings.apiKey || "";
     auto = settings.autoCapture;
-    mode = settings.mode;
-    allowlist = (settings.allowlist || []).join("\n");
-    blocklist = (settings.blocklist || []).join("\n");
-    minChars = String(settings.minChars);
-    decisions = settings.decisions !== false;
+    const flow = flowFromPipeline(settings.pipeline);
+    nodes = flow.nodes;
+    edges = flow.edges;
     delaySeconds = String(settings.delaySeconds);
     recaptureMinutes = String(settings.recaptureMinutes);
   }
@@ -193,9 +182,17 @@
     if (!settings.apiKey) {
       notes.push("Automatic capture stays idle until an API key is set.");
     }
-    if (settings.mode === "allowlist" && !settings.allowlist.length) {
+    if (
+      settings.autoCapture &&
+      settings.pipeline.nodes.some(
+        (node) =>
+          node.kind === "url" &&
+          node.action === "allow" &&
+          !(node.patterns || []).length,
+      )
+    ) {
       notes.push(
-        "The allowlist is empty, so nothing will be captured automatically.",
+        "A URL allow node has no patterns, so pages that reach it are skipped.",
       );
     }
     if (!(await hostAccess())) {
@@ -271,14 +268,12 @@
 
   function resetFilters(): void {
     auto = DEFAULT_SETTINGS.autoCapture;
-    mode = DEFAULT_SETTINGS.mode;
-    allowlist = DEFAULT_SETTINGS.allowlist.join("\n");
-    blocklist = DEFAULT_SETTINGS.blocklist.join("\n");
-    minChars = String(DEFAULT_SETTINGS.minChars);
-    decisions = DEFAULT_SETTINGS.decisions !== false;
+    const flow = flowFromPipeline(defaultPipeline());
+    nodes = flow.nodes;
+    edges = flow.edges;
     delaySeconds = String(DEFAULT_SETTINGS.delaySeconds);
     recaptureMinutes = String(DEFAULT_SETTINGS.recaptureMinutes);
-    setStatus("Default filters restored; press Save to apply them.");
+    setStatus("Default pipeline restored; press Save to apply it.");
   }
 
   async function renderRegistries(): Promise<void> {
@@ -336,7 +331,7 @@
       readRegistries(),
     ]);
     const data = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       settings: { ...settings, apiKey: "" },
       registries: savedRegistries,
@@ -367,6 +362,25 @@
       Array.isArray(incoming)
     ) {
       throw new Error("That file does not contain settings.");
+    }
+    if (incoming.pipeline !== undefined) {
+      try {
+        incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
+      } catch (error) {
+        throw new Error(
+          `The imported pipeline is not valid: ${
+            (error as Error).message || error
+          }`,
+        );
+      }
+    } else if (
+      ["mode", "allowlist", "blocklist", "minChars", "decisions"].some(
+        (key) => key in incoming,
+      )
+    ) {
+      // Backups from the pre-pipeline extension carry the old filter fields.
+      // Convert them instead of silently keeping the current graph.
+      incoming.pipeline = defaultPipeline(incoming);
     }
     let importedRegistries: Registry[] | null = null;
     if (data && data.registries !== undefined) {
@@ -506,77 +520,7 @@
       </span>
     </label>
 
-    <label class="check">
-      <input type="checkbox" bind:checked={decisions} />
-      <span>
-        Ask the server's decision model about borderline pages
-        <span class="meta">
-          — sends only the page URL, title and readability numbers; the page
-          text stays in this browser unless it is captured.
-        </span>
-      </span>
-    </label>
-
-    <fieldset class="choice">
-      <legend>Which pages?</legend>
-
-      <label class="check">
-        <input type="radio" bind:group={mode} value="all" />
-        <span>
-          Everything except the blocklist
-          <span class="meta">— good for a personal browser.</span>
-        </span>
-      </label>
-
-      <label class="check">
-        <input type="radio" bind:group={mode} value="allowlist" />
-        <span>
-          Only the allowlist
-          <span class="meta">— quieter and more predictable.</span>
-        </span>
-      </label>
-    </fieldset>
-
-    <label>
-      Allowlist
-      <textarea
-        rows="4"
-        spellcheck="false"
-        placeholder="*://example.com/*&#10;*://*.example.com/*"
-        bind:value={allowlist}
-      ></textarea>
-    </label>
-
-    <label>
-      Blocklist
-      <textarea
-        rows="5"
-        spellcheck="false"
-        placeholder="*://mail.google.com/*&#10;*://*.bank.example/*"
-        bind:value={blocklist}
-      ></textarea>
-    </label>
-
-    <p class="hint">
-      One URLPattern per line, for example <code>*://example.com/*</code>. Add
-      <code>*://*.example.com/*</code> to cover subdomains. Blocklist entries win
-      over the allowlist. The mem2 server itself and private/local addresses are
-      always skipped.
-    </p>
-
     <div class="grid">
-      <label>
-        Minimum characters
-        <input
-          type="number"
-          min="0"
-          step="100"
-          value={minChars}
-          oninput={(event) => (minChars = event.currentTarget.value)}
-        />
-        <span class="hint">Shorter pages are skipped; 0 disables the check.</span>
-      </label>
-
       <label>
         Wait before reading
         <input
@@ -606,9 +550,21 @@
       </label>
     </div>
 
+    <h3>Capture pipeline</h3>
+    <p class="meta">
+      The graph decides whether an automatically loaded page is captured. It
+      starts at <strong>Page loaded</strong>, follows one output per node, and
+      ends at <strong>Capture</strong> or <strong>Skip</strong>. Add filters and
+      branches anywhere; every path needs an output for each result it can
+      produce. Manual captures bypass the graph. Local/private addresses and the
+      mem2 server itself are always skipped automatically.
+    </p>
+
+    <PipelineEditor bind:nodes bind:edges />
+
     <div class="actions">
-      <button onclick={() => guard(save)}>Save filters</button>
-      <button class="secondary" onclick={resetFilters}>Reset filters</button>
+      <button onclick={() => guard(save)}>Save pipeline</button>
+      <button class="secondary" onclick={resetFilters}>Reset pipeline</button>
     </div>
   </section>
 
@@ -684,8 +640,8 @@
   <section>
     <h2>Backup</h2>
     <p class="meta">
-      Move your filters, connection settings and site registries to another
-      browser profile. The API key is never included in an export.
+      Move your capture pipeline, connection settings and site registries to
+      another browser profile. The API key is never included in an export.
     </p>
     <div class="actions">
       <button
@@ -719,8 +675,8 @@
     <p>
       Automatic capture needs access to every http(s) page, so that permission is
       granted when you install the extension. Filtering happens in the browser:
-      a blocked page is never read, and only pages that pass the filters are sent
-      to your server.
+      the page is read only when the graph reaches a node that needs it, and only
+      pages that reach a Capture node are sent to your server.
     </p>
     <p>
       The API key is kept in this browser profile with

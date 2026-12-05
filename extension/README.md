@@ -4,8 +4,8 @@ A small Manifest V3 extension for Chrome, Edge, Brave, Vivaldi and other
 Chromium browsers. It reads pages in your browser and POSTs the extracted text to
 `/capture`; the mem2 server never fetches the URL.
 
-Pages are captured **automatically** when they finish loading. Filters decide
-which pages qualify, and manual capture is always available.
+Pages are captured **automatically** when they finish loading. A capture
+pipeline decides which pages qualify, and manual capture is always available.
 
 ## Install
 
@@ -48,57 +48,60 @@ granted at install time. The API key is stored with `chrome.storage.local` in
 this browser profile; it is not synced and is only sent to the configured
 server.
 
-**Backup** exports the filters, connection settings and uploaded site registries
-as JSON and imports them into another profile. The API key is never included in
-an export and an import keeps the key already configured.
+**Backup** exports the capture pipeline, connection settings and uploaded site
+registries as JSON and imports them into another profile. The API key is never
+included in an export and an import keeps the key already configured. An imported
+graph is validated before it replaces the current one.
 
-## Automatic capture
+## Capture pipeline
 
-The worker waits for the page to settle (`Wait before reading`), extracts the
-readable text, and sends it only if it passes the filters. A page is skipped
-when:
+Automatic capture is a small graph, edited under **Automatic capture** in
+Settings. It is drawn with
+[SvelteFlow](https://svelteflow.dev) and stored with the rest of the settings in
+`chrome.storage.local`. A fresh install starts with the same behaviour as the old
+filter form:
 
-- automatic capture is off;
-- the URL is not http(s), is a private/local address, or is the mem2
-  server itself;
-- the host matches the **blocklist** (blocklist wins over the allowlist);
-- the mode is **Only the allowlist** and the host matches nothing there;
-- an uploaded **site registry** matches it (unless the host is explicitly
-  allowlisted);
-- the page has fewer than **Minimum characters** of text;
-- the generic extractor found mostly links, a login form or no article-like
-  content;
-- the server's decision model answers `skip` for a borderline page;
-- the page is YouTube home, search, channel or another non-video page;
-- the same URL was already captured within the **Recapture after** window.
+```
+Page loaded → URL rule: Blocklist → Site registry → YouTube video
+  → Recapture window → Readability → Decision model → Capture
+                                                   ↘ Skip
+```
 
-The popup explains the reason for the current page, including a recent
-automatic skip. It also has **Always allow** and **Never capture** buttons that
-add a rule for the current host, so a misclassified site can be fixed without
-opening Settings. **Always allow** removes the blocklist rules for that host and
-its subdomains first (the blocklist always wins) and then adds them to the
-allowlist, which also overrides a site registry. A broader blocklist rule — a
-parent domain or a different URL pattern — is left in place, and the popup says
-that it still wins.
+Each node has named outputs. Drag from an output dot to the next node; a filter
+can send `Pass` and `Fail` to different places, so the graph may branch and the
+paths may merge. The editor refuses to save a graph with a missing required
+output, a cycle, an unusable URL pattern, or no `Capture` terminal. The worker
+waits **Wait before reading** seconds before the first page read, which gives
+client-rendered pages time to settle.
 
-**Which pages?** offers two modes:
+- **URL rule** — full
+  [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) strings,
+  one per line. A block rule fails matching pages; an allow rule fails pages that
+  do not match. An empty allow rule fails every page.
+- **Site registry** — applies an uploaded registry (see below). A registry match
+  fails the node unless the URL also matches one of the node's override patterns.
+- **YouTube video** — fails YouTube home, search, channel and other non-video
+  pages.
+- **Recapture window** — fails pages already captured within the configured
+  window. This failure is silent and is not written to the skip log.
+- **Minimum characters** and **Readability** — read the page and fail short or
+  low-quality pages. Readability also rejects link-heavy pages, login forms and
+  pages with no article-like text.
+- **Decision model** — asks the server about the page. `Keep` continues, `Skip`
+  stops, and an unconnected `Unsure` output falls back to `Keep`.
+- **Capture** and **Skip** — terminals. The page is sent only when the graph
+  reaches `Capture`. A Skip terminal may carry its own reason; otherwise the
+  reason from the filter that failed is used.
 
-- **Everything except the blocklist** — good for a personal browser.
-- **Only the allowlist** — quieter and more predictable.
+Some guards are not nodes: non-http(s) URLs, private/local addresses and the mem2
+server itself are always skipped automatically. Manual capture bypasses the whole
+graph.
 
-Patterns are full [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern)
-strings, one per line; blank lines and `#` comments are ignored:
-
-- `*://example.com/*` — that host, every path;
-- `*://*.example.com/*` — every subdomain;
-- `https://example.org/docs/*` — one scheme and path;
-- `*://*.example.net/*` — any scheme, every subdomain.
-
-The apex and its subdomains are separate patterns, so add both if you mean both.
-
-The extension ships no site list and no default blocklist. A fresh install
-captures what the readability gate accepts; add your bank, medical portals and
-anything else you would not want indexed to the blocklist, or upload a registry.
+The **Always allow** and **Never capture** buttons in the popup edit the graph
+for the current host. **Never capture** adds the host and its subdomains to every
+block rule. **Always allow** removes them from every block rule and adds them to
+allow rules and registry overrides, which keeps the button useful in the default
+graph where there is no allow rule.
 
 ### Site registries
 
@@ -130,35 +133,32 @@ object or a full URLPattern string. The apex and its subdomains are separate
 patterns: `{ "hostname": "example.com" }` does not match `www.example.com`, so
 list both when you mean both. A registry only removes pages from automatic
 capture; the popup, context menu and keyboard shortcut still capture them
-manually. An explicit allowlist entry overrides a registry rule, and the
-blocklist still wins over both.
+manually. A URL rule can override a registry rule, and the graph order decides
+which rule runs first.
 
-### Quality and decisions
+### Readability and decisions
 
-Automatic capture runs four stages, the first three in the browser:
+The default graph puts the browser-side gates before any page read. A blocked
+page is never extracted. The `Readability` node then uses the generic extractor's
+report: whether it found `<main>`/`<article>`, how much text there is, link
+density, paragraph count and whether the page has a password field. Feeds,
+dashboards and login screens fail here even when no registry names them.
+Site-specific extractors (currently YouTube) are trusted and pass this node,
+because the adapter has already identified durable content.
 
-1. **User filters** — auto-capture switch, blocklist, allowlist, private hosts
-   and the mem2 server itself.
-2. **Site registries** — the optional files described above. They are the only
-   site-class policy; there is no built-in table.
-3. **Readability gate** — the generic extractor reports whether it found
-   `<main>`/`<article>`, how much text there is, link density, paragraph count and
-   whether the page has a password field. Feeds, dashboards and login screens fail
-   here even when no registry names them.
-4. **Decision model** — if the page passes both and **Ask the server's decision
-   model** is enabled, the extension sends the URL, title and readability numbers
-   to `/decide`. The server's `MEM2_CAPTURE_DECISIONS` setting decides whether the
-   model is actually called (`off`, `ambiguous` or `all`). The answer is one
-   closed `keep` / `skip` / `unsure` label; only `skip` stops the capture. A
-   timeout, a missing API key or an unavailable server means `unsure`, and the
-   local gates win.
+The `Decision model` node sends the URL, title and readability numbers to
+`/decide`. The server's `MEM2_CAPTURE_DECISIONS` setting decides whether the model
+is actually called (`off`, `ambiguous` or `all`). The answer is one closed
+`keep` / `skip` / `unsure` label; `Keep` continues, `Skip` stops, and an
+unconnected `Unsure` output falls back to `Keep`. A timeout, a missing API key or
+an unavailable server means `unsure`, and the local gates win. Removing the node
+from the graph disables the browser-side decision request entirely.
 
 The decision request contains no page text. The URL is reduced to its path
 (no query string or fragment), so search terms and tokens in a query string are
 not sent. Decisions are cached in session storage by that URL, so reloading the
-same page does not ask twice. Site-specific extractors (currently YouTube) are
-trusted: they skip the readability gate and never call `/decide`, because the
-adapter has already identified durable content.
+same page does not ask twice. Site-specific extractors never call `/decide`,
+because the adapter has already identified durable content.
 
 ## Use
 
@@ -175,8 +175,8 @@ adapter has already identified durable content.
   (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>) saves the selection. Change both
   at `chrome://extensions/shortcuts`.
 
-Manual capture bypasses the filters and flashes a green badge on success, red on
-failure. Automatic capture is silent apart from the popup summary.
+Manual capture bypasses the pipeline and flashes a green badge on success, red
+on failure. Automatic capture is silent apart from the popup summary.
 
 ### Outbox
 
@@ -237,8 +237,8 @@ Automatic capture ignores YouTube home, search, channel, playlist and other
 non-video pages. The transcript is read from the player response and
 `get_panel` data inside the page, not by scraping the visible panel, so it also
 works during in-page navigation between videos. A short video is captured even
-below **Minimum characters**, because the transcript is more meaningful than the
-page chrome.
+below the readability threshold, because the transcript is more meaningful than
+the page chrome.
 
 ## What is extracted
 
@@ -262,8 +262,10 @@ cannot be scripted and are never captured.
 | File | Purpose |
 | --- | --- |
 | `src/manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
-| `src/types.ts` | shared settings, queue, registry, capture and message types. |
-| `src/settings.ts` | defaults, pattern matching, filter decisions, seen/skip/last storage. |
+| `src/types.ts` | shared settings, pipeline, queue, registry, capture and message types. |
+| `src/settings.ts` | defaults, pattern matching, pipeline validation/migration, seen/skip/last storage. |
+| `src/pipeline.ts` | DAG execution, page-dependent nodes, quick site rules. |
+| `src/pipeline-ui.ts` | pipeline ↔ SvelteFlow conversion and node labels for the options editor. |
 | `src/queue.ts` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |
 | `src/policy.ts` | user-uploaded site registries: validation, storage, compiled matching. |
 | `src/quality.ts` | readability gate and the compact quality summary sent to `/decide`. |
@@ -272,12 +274,13 @@ cannot be scripted and are never captured.
 | `src/adapters/index.ts` | adapter registry and document reading. |
 | `src/adapters/generic.ts` | generic readable-page extractor and selection reader. |
 | `src/adapters/youtube.ts` | YouTube page-side transcript extractor and adapter. |
-| `src/background.ts` | automatic capture pipeline, outbox, site rules, menus, shortcuts. |
+| `src/background.ts` | pipeline execution, outbox, site rules, menus, shortcuts. |
 | `src/youtube.ts` | YouTube URL parsing, canonical links, transcript grouping and document building. |
 | `src/popup.html`, `src/popup.ts`, `src/Popup.svelte` | preview, policy/quality verdict, site rules, outbox, last result. |
-| `src/options.html`, `src/options.ts`, `src/Options.svelte` | connection, filters, decision toggle, backup, health check. |
+| `src/options.html`, `src/options.ts`, `src/Options.svelte` | connection, SvelteFlow pipeline editor, registries, backup, health check. |
+| `src/PipelineEditor.svelte`, `src/PipelineNode.svelte` | graph editor, node configuration and custom node rendering. |
 | `svelte.config.js` | Svelte compiler options for the popup and options pages. |
 | `src/style.css` | shared dark UI. |
-| `scripts/build.mjs` | Vite build: one self-contained bundle per entry (Svelte for the pages), then copies the static files. |
-| `test/*.test.ts` | Vitest tests for policy, queue/backoff, decisions, readability and `dist/`. |
+| `scripts/build.mjs` | Vite build: one script and one extracted stylesheet per Svelte page entry, then copies the static files. |
+| `test/*.test.ts` | Vitest tests for pipeline execution, policy, queue/backoff, decisions, readability and `dist/`. |
 | `dist/` | generated load-unpacked extension (`background.js`, pages, manifest). |

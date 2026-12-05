@@ -123,9 +123,6 @@ export async function decideCapture(
   page: PageDocument,
   text: string,
 ): Promise<Decision> {
-  if (!settings.decisions) {
-    return { decision: "keep", degraded: true };
-  }
   // A site adapter already identified durable content (a video with a transcript,
   // for example). Asking a URL classifier about it would add nothing.
   if (page && page.trusted) {

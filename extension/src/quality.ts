@@ -8,11 +8,7 @@
 // The thresholds are deliberately conservative. A false negative costs one manual
 // capture; a false positive fills the archive with dashboard chrome.
 
-import type {
-  PageDocument,
-  QualityInfo,
-  Settings,
-} from "./types";
+import type { PageDocument, QualityInfo } from "./types";
 
 export interface QualityResult {
   ok: boolean;
@@ -24,7 +20,7 @@ export interface QualityResult {
 }
 
 export function assessQuality(
-  settings: Pick<Settings, "minChars">,
+  settings: { minChars: number },
   page: Pick<PageDocument, "trusted" | "quality">,
   text: string,
 ): QualityResult {

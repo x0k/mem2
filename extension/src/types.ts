@@ -5,24 +5,71 @@
 
 export type CaptureMode = "page" | "selection";
 export type SiteAction = "allow" | "block";
-export type AutoMode = "all" | "allowlist";
 export type CaptureDecision = "keep" | "skip" | "unsure";
 
 /** A full URLPattern string or a URLPattern input object. */
 export type UrlPatternInput = string | URLPatternInit;
 export type UrlTest = (url: string) => boolean;
 
+/**
+ * A node in the capture pipeline. The graph is executed from the single
+ * `entry` node until a terminal (`capture` or `skip`) is reached.
+ *
+ * Conditional nodes expose named source handles. Edges are followed by handle,
+ * so one node can branch into several paths:
+ *
+ *   url, registry, youtube, seen, min-chars, quality -> pass | fail
+ *   decision                                         -> keep | skip | unsure
+ */
+export type PipelineNodeKind =
+  | "entry"
+  | "url"
+  | "registry"
+  | "youtube"
+  | "seen"
+  | "min-chars"
+  | "quality"
+  | "decision"
+  | "capture"
+  | "skip";
+
+export interface PipelineNode {
+  id: string;
+  kind: PipelineNodeKind;
+  position: { x: number; y: number };
+  label?: string;
+  /** `url`: whether a match passes (`allow`) or fails (`block`) the node. */
+  action?: "allow" | "block";
+  /** `url` patterns. Full URLPattern strings, one per entry. */
+  patterns?: string[];
+  /** `registry`: patterns that override a registry match. */
+  allowPatterns?: string[];
+  /** `min-chars` and `quality`: character threshold. 0 disables it. */
+  minChars?: number;
+  /** `skip`: why this terminal stopped the capture. */
+  reason?: string;
+}
+
+export interface PipelineEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string;
+}
+
+export interface Pipeline {
+  version: 1;
+  nodes: PipelineNode[];
+  edges: PipelineEdge[];
+}
+
 export interface Settings {
   serverUrl: string;
   apiKey: string;
   autoCapture: boolean;
-  mode: AutoMode;
-  allowlist: string[];
-  blocklist: string[];
-  minChars: number;
-  decisions: boolean;
   delaySeconds: number;
   recaptureMinutes: number;
+  pipeline: Pipeline;
 }
 
 export interface AuthBlock {
@@ -156,7 +203,6 @@ export interface Decision {
 
 export interface SiteRule {
   host: string;
-  mode: AutoMode;
   blockedBy: string | null;
   allowedBy: string | null;
 }
@@ -167,11 +213,6 @@ export interface SiteRuleResult {
   verdict: Verdict;
   policy: PolicyVerdict;
   rule: SiteRule;
-  settings: {
-    mode: AutoMode;
-    allowlist: string[];
-    blocklist: string[];
-  };
 }
 
 export interface Preview {
@@ -179,9 +220,6 @@ export interface Preview {
   hasPermission: boolean;
   apiKeySet: boolean;
   autoCapture: boolean;
-  mode: AutoMode;
-  minChars: number;
-  decisions: boolean;
   serverUrl: string;
   title: string;
   url: string;
@@ -207,8 +245,6 @@ export interface StatusResponse extends QueueInfo {
   hasPermission: boolean;
   apiKeySet: boolean;
   autoCapture: boolean;
-  mode: AutoMode;
-  decisions: boolean;
   last: LastCapture | null;
 }
 

@@ -23,7 +23,7 @@ describe("built extension/dist", () => {
     expect(source).toContain("chrome.runtime.onMessage.addListener");
   });
 
-  it("references scripts that were actually emitted", async () => {
+  it("references only assets that were actually emitted", async () => {
     for (const [html, script] of [
       ["popup.html", "popup.js"],
       ["options.html", "options.js"],
@@ -32,8 +32,17 @@ describe("built extension/dist", () => {
       expect(page).toContain(`id="app"`);
       expect(page).toContain(`src="${script}"`);
       expect((await text(script)).length).toBeGreaterThan(100);
+      for (const [, ref] of page.matchAll(/(?:href|src)="([^"]+)"/g)) {
+        await expect(text(ref)).resolves.toBeTruthy();
+      }
     }
     await expect(text("style.css")).resolves.toContain("body");
+  });
+
+  it("extracts SvelteFlow CSS into the options stylesheet", async () => {
+    const page = await text("options.html");
+    expect(page).toContain('href="options.css"');
+    expect(await text("options.css")).toContain(".svelte-flow__handle");
   });
 
   it("ships the Svelte pages as self-contained bundles", async () => {
