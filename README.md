@@ -79,7 +79,8 @@ collector extracts the content where it lives and sends text, title and URL to
          "source_type":"web","body":"three hall sensors, six steps, back-EMF…"}'
   ```
 
-  See [`docs/api.md`](docs/api.md) for routes and capture semantics.
+  See [`docs/src/content/docs/api.md`](docs/src/content/docs/api.md) for routes
+  and capture semantics.
 
 ## How it works
 
@@ -109,16 +110,21 @@ binary, so there is no separate asset directory to deploy.
 
 ## Documentation
 
-- [`docs/architecture.md`](docs/architecture.md) — schema, request paths,
-  workers, design decisions.
-- [`docs/configuration.md`](docs/configuration.md) — every environment variable
-  and its default.
-- [`docs/api.md`](docs/api.md) — routes, capture fields and dedupe order.
-- [`docs/deployment.md`](docs/deployment.md) — native binary, Docker, NixOS and
-  reverse-proxy setup.
-- [`docs/development.md`](docs/development.md) — build, test and benchmark
-  commands.
-- [`docs/benchmark.md`](docs/benchmark.md) — measured footprint and latency.
+The docs are an [Astro Starlight](https://starlight.astro.build/) site in
+[`docs/`](docs). Run `pnpm --filter mem2-docs run dev` for a local preview.
+
+- [`docs/src/content/docs/architecture.md`](docs/src/content/docs/architecture.md)
+  — schema, request paths, workers, design decisions.
+- [`docs/src/content/docs/configuration.md`](docs/src/content/docs/configuration.md)
+  — every environment variable and its default.
+- [`docs/src/content/docs/api.md`](docs/src/content/docs/api.md) — routes,
+  capture fields and dedupe order.
+- [`docs/src/content/docs/deployment.md`](docs/src/content/docs/deployment.md)
+  — native binary, Docker, NixOS and reverse-proxy setup.
+- [`docs/src/content/docs/development.md`](docs/src/content/docs/development.md)
+  — build, test and benchmark commands.
+- [`docs/src/content/docs/benchmark.md`](docs/src/content/docs/benchmark.md)
+  — measured footprint and latency.
 - [`extension/README.md`](extension/README.md) — browser collector install,
   filters, YouTube and outbox.
 - [`nix/module.nix`](nix/module.nix) — the `services.mem2` NixOS module.

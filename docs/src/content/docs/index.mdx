@@ -1,0 +1,46 @@
+---
+title: mem2
+description: A private, searchable second memory for what you read.
+template: splash
+hero:
+  tagline: One Rust binary, one SQLite file, and no crawler. Capture what you choose, then find it again by phrase, topic, or source.
+  actions:
+    - text: Get started
+      link: /configuration/
+      icon: rocket
+    - text: Architecture
+      link: /architecture/
+      icon: document
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+## Start here
+
+<CardGrid>
+  <Card title="Configuration" icon="setting">
+    Every environment variable, its default, and how to choose SQLite or
+    Postgres.
+  </Card>
+  <Card title="API" icon="document">
+    Capture, search, tag, discover and key-management routes, with request and
+    response shapes.
+  </Card>
+  <Card title="Architecture" icon="open-book">
+    The request path, storage layout, background workers and the invariants they
+    enforce.
+  </Card>
+  <Card title="Benchmark" icon="star">
+    Measured storage footprint and latency on synthetic corpora, generated
+    offline.
+  </Card>
+</CardGrid>
+
+## Why mem2
+
+- **Memory without the screen recorder.** Nothing is captured unless a
+  collector you installed decides to send it.
+- **Search that matches memory.** Trigram FTS for exact substrings, embeddings
+  for meaning, and reciprocal rank fusion when you want both.
+- **Small and yours.** One binary, one file, and an archive that stays
+  searchable after the original page changes.

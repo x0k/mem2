@@ -44,7 +44,7 @@
           inherit (finalAttrs) pname version src;
           pnpm = pkgs.pnpm_12;
           fetcherVersion = 5;
-          hash = "sha256-sBpLZMp2g1UYbd/GRdmOcKg8TcukK+1iq8MFfbrMiaQ=";
+          hash = "sha256-lbpbuHPPfQ3KwMkT/X9GCxDXt8Mtty8N4RDOOljNXj8=";
         };
 
         nativeBuildInputs = [
@@ -138,7 +138,7 @@
           pkgs.curl # the capture/search smoke test
           pkgs.jq
           pkgs.git
-          pkgs.nodejs # `pnpm --filter mem2-web run dev/check/build`
+          pkgs.nodejs # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
           mk.packages.${system}.default
         ];

@@ -1,4 +1,7 @@
-# mem2 benchmark
+---
+title: Benchmark
+description: "Measured footprint and latency of the mem2 binary."
+---
 
 Measured footprint and latency of the binary, at two corpus sizes. Everything here
 comes from `src/bin/bench.rs`, which is **offline**: it generates a synthetic corpus,

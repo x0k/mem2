@@ -24,6 +24,12 @@ w:
 wd:
     pnpm --filter mem2-web run dev
 
+docs:
+    pnpm --filter mem2-docs run verify
+
+docsd:
+    pnpm --filter mem2-docs run dev
+
 e:
     cargo test --release --test e2e -- --nocapture
 

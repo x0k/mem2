@@ -1,15 +1,20 @@
-# Development
+---
+title: Development
+description: "Build, test, benchmark and work on mem2."
+---
 
 ```sh
 nix develop path:.
 
-mk dev      # cargo run on 127.0.0.1:8799
-mk test     # unit tests, no network
-mk check    # fmt + clippy + tests
+mk d        # cargo run on 127.0.0.1:8799
+mk t        # unit tests, no network
+mk c        # fmt + clippy + tests
 mk w        # format check, type check, lint and build for the SPA
 mk wd       # SvelteKit dev server, proxying the API to 127.0.0.1:8799
-mk e2e      # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real endpoints)
-mk bench    # offline 20 000-document benchmark
+mk docs     # type-check and build the documentation site
+mk docsd    # Starlight dev server on 127.0.0.1:4321
+mk e        # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real endpoints)
+mk ben      # offline 20 000-document benchmark
 ```
 
 The `mkfile` is just a list of those cargo and pnpm commands.
@@ -51,5 +56,5 @@ If the checkout has no commit yet, pass `path:` to Nix (`nix develop path:.`);
 once the files are tracked, plain `nix develop` works too.
 
 The benchmark is offline and needs no API key. See
-[`benchmark.md`](benchmark.md) for measured footprint and latency, and
-[`architecture.md`](architecture.md) for the module map and request paths.
+[benchmark](/benchmark/) for measured footprint and latency, and
+[architecture](/architecture/) for the module map and request paths.

@@ -1,8 +1,11 @@
-# mem2 architecture
+---
+title: Architecture
+description: "How mem2 is built: request paths, storage, workers and invariants."
+---
 
 What the binary is, how a request moves through it, and which invariants the code
 enforces. Written against the MVP as implemented; `plan.md` keeps the requirements,
-[`benchmark.md`](benchmark.md) keeps the measurements.
+[benchmark](/benchmark/) keeps the measurements.
 
 ## Shape
 
@@ -79,7 +82,7 @@ server and without a network.
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
 `document_url` partial index exists because measurement showed capture cost
-growing with corpus size (see [`benchmark.md`](benchmark.md)).
+growing with corpus size (see [benchmark](/benchmark/)).
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.

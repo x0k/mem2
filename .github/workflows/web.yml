@@ -1,4 +1,4 @@
-name: web and extension
+name: web, docs and extension
 
 on:
   push:
@@ -21,4 +21,5 @@ jobs:
       - run: pnpm --filter mem2-web run check
       - run: pnpm --filter mem2-web run lint
       - run: pnpm --filter mem2-web run build
+      - run: pnpm --filter mem2-docs run verify
       - run: pnpm --filter mem2-extension run verify

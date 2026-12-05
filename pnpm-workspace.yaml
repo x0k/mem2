@@ -1,6 +1,7 @@
 packages:
   - web
   - extension
+  - docs
 
 minimumReleaseAgeExclude:
   - "@sveltejs/kit@3.5.0"

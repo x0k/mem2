@@ -1,4 +1,7 @@
-# API
+---
+title: API
+description: "HTTP routes, authentication, request fields and response shapes."
+---
 
 Every route except `/health`, the SPA shell and its bundled assets requires
 authentication. In the default `static` mode that is
@@ -124,4 +127,4 @@ readability numbers — never page text — and answers one closed label:
 `keep`, `skip` or `unsure`. Only an explicit `skip` stops a capture.
 
 The full request path and internal invariants are in
-[`architecture.md`](architecture.md).
+[architecture](/architecture/).

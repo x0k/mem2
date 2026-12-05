@@ -8,8 +8,10 @@ node_modules/
 .pnpm-store/
 web/dist/
 extension/dist/
+docs/dist/
 web/.svelte-kit/
 web/.vite/
+docs/.astro/
 
 # mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
 data/

@@ -1,4 +1,7 @@
-# Deployment
+---
+title: Deployment
+description: "Run mem2 from a Nix build, a container, or the NixOS module."
+---
 
 mem2 is a single process with one SQLite file. It can run from a Nix
 build, a container, or the NixOS module. In every case, keep the listener on
@@ -12,7 +15,7 @@ cp .env.example .env        # set MEM2_TOKEN and OPENAI_API_KEY
 ./result/bin/mem2           # UI and API on http://127.0.0.1:8799
 ```
 
-See [`configuration.md`](configuration.md) for the full environment.
+See [configuration](/configuration/) for the full environment.
 
 ## Docker
 
@@ -55,7 +58,7 @@ docker run -d --name mem2 \
 The `/data` volume is not needed for the database in that mode, though the image
 still declares it. An archive cannot be moved between SQLite and Postgres; pick
 the backend before capturing. See
-[`configuration.md`](configuration.md#database-backend).
+[configuration](/configuration/#database-backend).
 
 In the default `static` auth mode `MEM2_TOKEN` is required; with
 `MEM2_AUTH_MODE=oidc` or `forward-auth`, its own settings replace it. All
@@ -79,7 +82,8 @@ services.mem2 = {
 The module sets `MEM2_ADDR` and `MEM2_DB`, creates `/var/lib/mem2` through
 `StateDirectory`, runs under a dynamic user by default, and applies systemd
 hardening. Other options include `address`, `database`, `user`, `group`,
-`openFirewall` and `logLevel`; see [`nix/module.nix`](../nix/module.nix).
+`openFirewall` and `logLevel`; see
+[`nix/module.nix`](https://github.com/x0k/mem2/blob/main/nix/module.nix).
 
 For a version that tracks the package automatically, use the flake's NixOS
 module rather than importing `nix/module.nix` directly.

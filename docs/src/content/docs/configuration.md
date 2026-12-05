@@ -1,9 +1,11 @@
-# Configuration
+---
+title: Configuration
+description: "Every environment variable, its default and how mem2 reads it."
+---
 
 mem2 reads `.env` from the working directory (keep it mode `600`) and
 the process environment. `MEM2_AUTH_MODE` selects which authentication settings
-are required; every other variable has a default. The commented template is
-[`.env.example`](../.env.example).
+are required; every other variable has a default. The commented template is `.env.example` in the repository root.
 
 Under NixOS the same variables come from `Environment=` plus an
 `EnvironmentFile=`; there is no need for a `.env` file.
@@ -33,7 +35,7 @@ server-side session cookie; API keys stay collector credentials and cannot
 create a session. Sessions expire after `MEM2_SESSION_IDLE_SECS` without a
 request or `MEM2_SESSION_MAX_SECS` after creation, whichever comes first. In
 `static` mode the session is also tied to `MEM2_TOKEN`, so rotating the token
-signs every browser out. See [`api.md`](api.md) for the CSRF header contract.
+signs every browser out. See [API](/api/) for the CSRF header contract.
 
 ## Core
 
