@@ -1,8 +1,26 @@
 // YouTube URLs and document formatting.
 //
-// The page-side extractor in adapters/youtube.js returns metadata plus caption
+// The page-side extractor in adapters/youtube.ts returns metadata plus caption
 // segments; this module turns that into the same text payload the generic page
 // reader sends. Keeping it here makes the formatting testable without a browser.
+
+export interface TranscriptSegment {
+  text: string;
+  startMs: number;
+}
+
+export interface YouTubeDocumentInfo {
+  videoId: string;
+  title?: string;
+  channel?: string;
+  description?: string;
+  durationSeconds?: number;
+  published?: string;
+  language?: string;
+  automatic?: boolean;
+  segments?: TranscriptSegment[];
+  error?: string;
+}
 
 const YOUTUBE_HOSTS = new Set([
   "youtube.com",
@@ -15,13 +33,13 @@ const YOUTUBE_HOSTS = new Set([
   "www.youtube-nocookie.com",
 ]);
 
-function validVideoId(value) {
+function validVideoId(value: unknown): string | null {
   const id = String(value || "").trim();
   return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
 }
 
 /// True for any YouTube page, not just a video.
-export function isYouTubeUrl(raw) {
+export function isYouTubeUrl(raw: unknown): boolean {
   try {
     const url = new URL(String(raw || ""));
     return (
@@ -35,8 +53,8 @@ export function isYouTubeUrl(raw) {
 
 /// Extracts the 11-character video id from watch, shorts, live, embed and
 /// youtu.be URLs. Returns null for YouTube home/search/channel pages.
-export function youtubeVideoId(raw) {
-  let url;
+export function youtubeVideoId(raw: unknown): string | null {
+  let url: URL;
   try {
     url = new URL(String(raw || ""));
   } catch (_) {
@@ -53,17 +71,19 @@ export function youtubeVideoId(raw) {
   if (url.pathname === "/watch") {
     return validVideoId(url.searchParams.get("v"));
   }
-  const match = url.pathname.match(/^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/);
+  const match = url.pathname.match(
+    /^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/,
+  );
   return match ? match[2] : null;
 }
 
 /// Canonical watch URL, so youtube.com/watch, youtu.be and /shorts/ for the same
 /// video dedupe to one document on the server.
-export function canonicalWatchUrl(videoId) {
+export function canonicalWatchUrl(videoId: string): string {
   return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
 }
 
-export function formatDuration(totalSeconds) {
+export function formatDuration(totalSeconds: unknown): string {
   const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -74,7 +94,7 @@ export function formatDuration(totalSeconds) {
   return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
-export function formatTimestamp(totalSeconds) {
+export function formatTimestamp(totalSeconds: unknown): string {
   const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -85,7 +105,7 @@ export function formatTimestamp(totalSeconds) {
   return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
-function cleanSegment(text) {
+function cleanSegment(text: unknown): string {
   return String(text || "")
     .replace(/\s+/g, " ")
     .trim();
@@ -93,11 +113,15 @@ function cleanSegment(text) {
 
 /// Groups caption events into readable lines, roughly every 30 seconds or 280
 /// characters, each prefixed with its start time.
-export function transcriptLines(segments, gapSeconds = 30, maxChars = 280) {
-  const lines = [];
-  let current = null;
+export function transcriptLines(
+  segments: TranscriptSegment[] | null | undefined,
+  gapSeconds = 30,
+  maxChars = 280,
+): string[] {
+  const lines: string[] = [];
+  let current: { startMs: number; parts: string[] } | null = null;
 
-  const flush = () => {
+  const flush = (): void => {
     if (current && current.parts.length) {
       lines.push(
         `[${formatTimestamp(current.startMs / 1000)}] ${current.parts.join(" ")}`,
@@ -129,13 +153,17 @@ export function transcriptLines(segments, gapSeconds = 30, maxChars = 280) {
 
 /// Builds the document body: channel and duration first (so they are searchable),
 /// then the description and timestamped transcript.
-export function buildYouTubeDocument(info) {
-  const lines = [];
+export function buildYouTubeDocument(info: YouTubeDocumentInfo): {
+  title: string;
+  url: string;
+  body: string;
+} {
+  const lines: string[] = [];
   const title = String(info.title || "").trim() || "YouTube video";
   const channel = String(info.channel || "").trim();
   if (channel) lines.push(`Channel: ${channel}`);
 
-  const meta = [];
+  const meta: string[] = [];
   if (info.durationSeconds) {
     meta.push(`Duration: ${formatDuration(info.durationSeconds)}`);
   }
@@ -159,7 +187,9 @@ export function buildYouTubeDocument(info) {
     lines.push("", "Transcript:");
     lines.push(...transcriptLines(segments));
   } else {
-    const reason = String(info.error || "").trim().replace(/\.$/, "");
+    const reason = String(info.error || "")
+      .trim()
+      .replace(/\.$/, "");
     lines.push(
       "",
       reason ? `Transcript: unavailable — ${reason}.` : "Transcript: unavailable.",

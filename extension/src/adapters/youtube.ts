@@ -4,19 +4,43 @@
 // caption tracks and `ytcfg` are page globals. The worker only sees the
 // normalised document, so the rest of the capture pipeline has no YouTube branches.
 
-import { buildYouTubeDocument, youtubeVideoId } from "../youtube.js";
+import { buildYouTubeDocument, youtubeVideoId } from "../youtube";
+import type { TranscriptSegment } from "../youtube";
+import type { Adapter } from "./types";
+
+interface CaptionTrack {
+  languageCode?: string;
+  kind?: string;
+  baseUrl?: string;
+}
+
+export interface YouTubeExtraction {
+  videoId: string;
+  title: string;
+  channel: string;
+  description: string;
+  durationSeconds: number;
+  published: string;
+  language: string;
+  automatic: boolean;
+  segments: TranscriptSegment[];
+  error: string;
+}
 
 /// Runs in the page's MAIN world on a YouTube video page. It reads the current
 /// player response, picks a caption track (the browser language first, manual
 /// before auto-generated), and downloads the transcript with the page's own
 /// session. Nothing here imports from the worker: executeScript serialises it.
-export async function extractYouTube(delayMs) {
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function extractYouTube(
+  delayMs: number,
+): Promise<YouTubeExtraction | null> {
+  const sleep = (ms: number): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, ms));
   if (delayMs > 0) {
     await sleep(delayMs);
   }
 
-  const locationVideoId = () => {
+  const locationVideoId = (): string => {
     try {
       const url = new URL(location.href);
       const host = url.hostname.toLowerCase();
@@ -44,14 +68,14 @@ export async function extractYouTube(delayMs) {
   const videoId = locationVideoId();
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
 
-  const meta = (name) => {
+  const meta = (name: string): string => {
     const el = document.querySelector(
       `meta[property="${name}"], meta[name="${name}"]`,
     );
-    return el ? String(el.content || "").trim() : "";
+    return el ? String((el as HTMLMetaElement).content || "").trim() : "";
   };
 
-  const firstText = (selectors) => {
+  const firstText = (selectors: string[]): string => {
     for (const selector of selectors) {
       const text = String(
         document.querySelector(selector)?.textContent || "",
@@ -63,9 +87,9 @@ export async function extractYouTube(delayMs) {
 
   // The player element holds the current response even after SPA navigation;
   // ytInitialPlayerResponse is only the initial page load.
-  const findPlayerResponse = async () => {
+  const findPlayerResponse = async (): Promise<any> => {
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      const player = document.querySelector("#movie_player");
+      const player = document.querySelector<HTMLElement>("#movie_player");
       if (player && typeof player.getPlayerResponse === "function") {
         try {
           const response = player.getPlayerResponse();
@@ -74,15 +98,20 @@ export async function extractYouTube(delayMs) {
           // The player may still be initialising.
         }
       }
-      if (window.ytInitialPlayerResponse?.videoDetails?.videoId === videoId) {
-        return window.ytInitialPlayerResponse;
+      const win = window as any;
+      if (win.ytInitialPlayerResponse?.videoDetails?.videoId === videoId) {
+        return win.ytInitialPlayerResponse;
       }
       await sleep(250);
     }
     return null;
   };
 
-  const parseAfterMarker = (html, marker, accept) => {
+  const parseAfterMarker = (
+    html: string,
+    marker: string,
+    accept: ((parsed: any) => boolean) | null,
+  ): any => {
     let index = html.indexOf(marker);
     while (index !== -1) {
       const brace = html.indexOf("{", index + marker.length);
@@ -123,7 +152,7 @@ export async function extractYouTube(delayMs) {
     return null;
   };
 
-  const parseInitialResponse = (html) =>
+  const parseInitialResponse = (html: string): any =>
     parseAfterMarker(
       html,
       "ytInitialPlayerResponse",
@@ -131,7 +160,7 @@ export async function extractYouTube(delayMs) {
     );
 
   let pageHtml = "";
-  const loadPageHtml = async () => {
+  const loadPageHtml = async (): Promise<string> => {
     if (pageHtml) return pageHtml;
     try {
       pageHtml = await fetch(
@@ -152,12 +181,12 @@ export async function extractYouTube(delayMs) {
 
   const details = player?.videoDetails || {};
   const micro = player?.microformat?.playerMicroformatRenderer || {};
-  const tracks =
+  const tracks: CaptionTrack[] =
     player?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
 
   const language = String(navigator.language || "en").toLowerCase();
   const baseLanguage = language.split("-")[0];
-  const trackScore = (track) => {
+  const trackScore = (track: CaptionTrack): number => {
     const code = String(track.languageCode || "").toLowerCase();
     const languageScore =
       code === language ? 0 : code.split("-")[0] === baseLanguage ? 1 : 2;
@@ -168,13 +197,13 @@ export async function extractYouTube(delayMs) {
     ? tracks.slice().sort((a, b) => trackScore(a) - trackScore(b))[0]
     : null;
 
-  const parseJson3 = (payload) => {
+  const parseJson3 = (payload: any): TranscriptSegment[] => {
     const events = Array.isArray(payload?.events) ? payload.events : [];
-    const result = [];
+    const result: TranscriptSegment[] = [];
     for (const event of events) {
       if (!Array.isArray(event.segs)) continue;
       const text = event.segs
-        .map((seg) => seg.utf8 || "")
+        .map((seg: any) => seg.utf8 || "")
         .join("")
         .replace(/\s+/g, " ")
         .trim();
@@ -187,15 +216,15 @@ export async function extractYouTube(delayMs) {
     return result;
   };
 
-  const decodeEntities = (text) => {
+  const decodeEntities = (text: string): string => {
     const textarea = document.createElement("textarea");
     textarea.innerHTML = text;
     return textarea.value;
   };
 
-  const parseXml = (text) => {
+  const parseXml = (text: string): TranscriptSegment[] => {
     const doc = new DOMParser().parseFromString(text, "text/xml");
-    const result = [];
+    const result: TranscriptSegment[] = [];
     for (const node of Array.from(doc.querySelectorAll("text"))) {
       const value = String(node.textContent || "")
         .replace(/\s+/g, " ")
@@ -209,8 +238,8 @@ export async function extractYouTube(delayMs) {
     return result;
   };
 
-  const parseVtt = (text) => {
-    const result = [];
+  const parseVtt = (text: string): TranscriptSegment[] => {
+    const result: TranscriptSegment[] = [];
     const blocks = String(text)
       .replace(/\r\n?/g, "\n")
       .split(/\n{2,}/);
@@ -243,7 +272,7 @@ export async function extractYouTube(delayMs) {
     return result;
   };
 
-  const parseTimestamp = (value) => {
+  const parseTimestamp = (value: unknown): number => {
     const parts = String(value || "")
       .split(":")
       .map(Number);
@@ -254,8 +283,10 @@ export async function extractYouTube(delayMs) {
   // Modern YouTube renders the transcript through a get_panel request. The
   // endpoint appears either as a show-panel command or as the content source of
   // an update-panel command; both carry the params get_panel needs.
-  const findPanelEndpoint = (root) => {
-    const stack = [root];
+  const findPanelEndpoint = (
+    root: any,
+  ): { panelId: string; params: string } | null => {
+    const stack: any[] = [root];
     let guard = 0;
     while (stack.length && guard < 200_000) {
       guard += 1;
@@ -276,13 +307,15 @@ export async function extractYouTube(delayMs) {
     return null;
   };
 
-  const fetchPanelSegments = async () => {
-    const config = window.ytcfg;
+  const fetchPanelSegments = async (): Promise<TranscriptSegment[]> => {
+    const config = (window as any).ytcfg;
     const context =
       config?.get?.("INNERTUBE_CONTEXT") || config?.data_?.INNERTUBE_CONTEXT;
     if (!context) return [];
 
-    const request = async (root) => {
+    const request = async (
+      root: any,
+    ): Promise<{ found: TranscriptSegment[]; retry: boolean }> => {
       const endpoint = findPanelEndpoint(root);
       if (!endpoint) return { found: [], retry: true };
 
@@ -303,9 +336,9 @@ export async function extractYouTube(delayMs) {
         if (!response.ok) return { found: [], retry: true };
         const data = await response.json();
 
-        const found = [];
-        const panelVideoIds = new Set();
-        const stack = [data];
+        const found: TranscriptSegment[] = [];
+        const panelVideoIds = new Set<string>();
+        const stack: any[] = [data];
         while (stack.length) {
           const node = stack.pop();
           if (!node || typeof node !== "object") continue;
@@ -315,7 +348,9 @@ export async function extractYouTube(delayMs) {
           }
           if (node.transcriptSegmentViewModel) {
             const view = node.transcriptSegmentViewModel;
-            const text = String(view.simpleText || view.text?.simpleText || "")
+            const text = String(
+              view.simpleText || view.text?.simpleText || "",
+            )
               .replace(/\s+/g, " ")
               .trim();
             if (text) {
@@ -339,7 +374,7 @@ export async function extractYouTube(delayMs) {
       }
     };
 
-    let result = await request(window.ytInitialData);
+    let result = await request((window as any).ytInitialData);
     if (!result.found.length && result.retry) {
       // On SPA navigation ytInitialData can still describe the previous video.
       // Fetch the watch page once and use its embedded data instead.
@@ -406,7 +441,7 @@ export async function extractYouTube(delayMs) {
 
   // Keep the executeScript result bounded; the body is capped again later.
   let total = 0;
-  const capped = [];
+  const capped: TranscriptSegment[] = [];
   for (const segment of segments) {
     total += segment.text.length;
     if (total > 700_000) break;
@@ -448,7 +483,7 @@ export async function extractYouTube(delayMs) {
   };
 }
 
-export const youtubeAdapter = {
+export const youtubeAdapter: Adapter<YouTubeExtraction | null> = {
   id: "youtube",
   trusted: true,
   sourceType: "video",

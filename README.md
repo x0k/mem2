@@ -38,9 +38,16 @@ cp .env.example .env        # set MEM2_TOKEN and OPENAI_API_KEY
 Without `OPENAI_API_KEY`, capture and full-text search still work; semantic
 search, tagging and discovery stay off.
 
-Then install the browser collector: open `chrome://extensions`, enable
-**Developer mode**, choose **Load unpacked**, and select the `extension/`
-directory. Enter the server URL and `MEM2_TOKEN` in its settings.
+Then build and install the browser collector:
+
+```sh
+pnpm install
+pnpm --filter mem2-extension run build
+```
+
+Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**,
+and select `extension/dist/`. Enter the server URL and an API key created under
+**Keys** in its settings.
 
 ## Collectors
 

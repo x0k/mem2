@@ -4,8 +4,33 @@
 // boilerplate, prefers `<main>` or the largest `<article>`, and reports enough
 // quality numbers for the worker to reject app shells and feeds.
 
+import type { Adapter } from "./types";
+
+export interface GenericQuality {
+  root: string;
+  chars: number;
+  linkDensity?: number;
+  paragraphs?: number;
+  password?: boolean;
+}
+
+export interface GenericPageInfo {
+  title: string;
+  url: string;
+  text: string;
+  quality: GenericQuality;
+}
+
+export interface SelectionInfo {
+  title: string;
+  url: string;
+  text: string;
+}
+
 /// Runs inside the page. Self-contained: executeScript serialises it.
-export async function extractGenericPage(delayMs) {
+export async function extractGenericPage(
+  delayMs: number,
+): Promise<GenericPageInfo> {
   if (delayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
@@ -66,11 +91,11 @@ export async function extractGenericPage(delayMs) {
     "UL",
   ]);
 
-  const meta = (name) => {
+  const meta = (name: string): string => {
     const el = document.querySelector(
       `meta[property="${name}"], meta[name="${name}"]`,
     );
-    return el ? String(el.content || "").trim() : "";
+    return el ? String((el as HTMLMetaElement).content || "").trim() : "";
   };
 
   const title = meta("og:title") || String(document.title || "").trim();
@@ -81,25 +106,27 @@ export async function extractGenericPage(delayMs) {
     return { title, url, text: "", quality: { root: "none", chars: 0 } };
   }
 
-  source.querySelectorAll(NOISE).forEach((el) => el.remove());
+  (source as Element)
+    .querySelectorAll(NOISE)
+    .forEach((el) => el.remove());
 
   // Prefer the page's main region, then the largest <article> (some sites mark up
   // every card as an article), then the whole body.
   const candidates = [
-    source.querySelector("main"),
-    source.querySelector("[role='main']"),
-  ].filter(Boolean);
-  const articles = Array.from(source.querySelectorAll("article"));
+    (source as Element).querySelector("main"),
+    (source as Element).querySelector("[role='main']"),
+  ].filter((el): el is Element => Boolean(el));
+  const articles = Array.from((source as Element).querySelectorAll("article"));
   if (articles.length) {
     articles.sort(
       (a, b) => (b.textContent || "").length - (a.textContent || "").length,
     );
     candidates.push(articles[0]);
   }
-  const root = candidates[0] || articles[0] || source;
+  const root: Element = candidates[0] || articles[0] || (source as Element);
 
-  const parts = [];
-  const walk = (node) => {
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
       const text = String(node.nodeValue || "").replace(/\s+/g, " ");
       if (text.trim()) parts.push(text);
@@ -107,9 +134,9 @@ export async function extractGenericPage(delayMs) {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
 
-    const block = BLOCK.has(node.tagName);
+    const block = BLOCK.has((node as Element).tagName);
     if (block) parts.push("\n");
-    for (const child of node.childNodes) walk(child);
+    for (const child of Array.from(node.childNodes)) walk(child);
     if (block) parts.push("\n");
   };
   walk(root);
@@ -144,9 +171,7 @@ export async function extractGenericPage(delayMs) {
     quality: {
       root: rootKind,
       chars: text.length,
-      linkDensity: text.length
-        ? Math.min(1, linkChars / text.length)
-        : 0,
+      linkDensity: text.length ? Math.min(1, linkChars / text.length) : 0,
       paragraphs,
       password,
     },
@@ -156,7 +181,7 @@ export async function extractGenericPage(delayMs) {
 /// Runs inside the page. Selections are captured as notes without a URL: sending
 /// the page URL would hit the server's canonical-URL refresh and replace the full
 /// page document with just the selected paragraph.
-export function extractSelection() {
+export function extractSelection(): SelectionInfo {
   const selection = String(window.getSelection() || "").trim();
   return {
     title: String(document.title || "").trim(),
@@ -165,7 +190,7 @@ export function extractSelection() {
   };
 }
 
-export const genericAdapter = {
+export const genericAdapter: Adapter<GenericPageInfo> = {
   id: "generic",
   trusted: false,
   sourceType: "web",
@@ -183,7 +208,13 @@ export const genericAdapter = {
       canonicalUrl: url,
       sourceType: "web",
       text: info.text || "",
-      quality: info.quality || { root: "none", chars: 0 },
+      quality: {
+        root: info.quality?.root || "none",
+        chars: Number(info.quality?.chars) || 0,
+        linkDensity: Number(info.quality?.linkDensity) || 0,
+        paragraphs: Number(info.quality?.paragraphs) || 0,
+        password: Boolean(info.quality?.password),
+      },
       warnings: [],
     };
   },

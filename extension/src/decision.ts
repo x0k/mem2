@@ -15,29 +15,52 @@
 // Site-specific adapters are trusted: they already know the page is a video or a
 // document, so they skip this stage entirely.
 
-import { qualitySummary } from "./quality.js";
+import { qualitySummary } from "./quality";
+import type {
+  CaptureDecision,
+  Decision,
+  PageDocument,
+  Settings,
+} from "./types";
 
 const CACHE_KEY = "mem2.decisions";
 const CACHE_TTL = 6 * 60 * 60 * 1000;
 const CACHE_MAX = 200;
 const TIMEOUT_MS = 10_000;
 
-const memoryCache = new Map();
+interface CacheEntry {
+  at: number;
+  result: Decision;
+}
 
-function resultOf(body) {
+const memoryCache = new Map<string, CacheEntry>();
+
+function resultOf(body: unknown): Decision {
+  const value =
+    body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const decision = ["keep", "skip", "unsure"].includes(
+    String(value.decision || ""),
+  )
+    ? (value.decision as CaptureDecision)
+    : "unsure";
   return {
-    decision: ["keep", "skip", "unsure"].includes(body && body.decision)
-      ? body.decision
-      : "unsure",
-    degraded: Boolean(body && body.degraded),
+    decision,
+    degraded: Boolean(value.degraded),
   };
 }
 
 /// The URL sent with a decision. Query strings often carry search terms, tokens
 /// or article ids; the path is enough for a capture judgement.
-export function decisionUrl(page) {
+export function decisionUrl(
+  page:
+    | { canonicalUrl?: string; url?: string }
+    | null
+    | undefined,
+): string {
   try {
-    const url = new URL(String((page && (page.canonicalUrl || page.url)) || ""));
+    const url = new URL(
+      String((page && (page.canonicalUrl || page.url)) || ""),
+    );
     if (url.protocol !== "http:" && url.protocol !== "https:") return "";
     url.hash = "";
     url.search = "";
@@ -47,11 +70,12 @@ export function decisionUrl(page) {
   }
 }
 
-async function readCache() {
+async function readCache(): Promise<Record<string, CacheEntry>> {
   try {
     const stored = await chrome.storage.session.get(CACHE_KEY);
-    if (stored[CACHE_KEY] && typeof stored[CACHE_KEY] === "object") {
-      return stored[CACHE_KEY];
+    const value = stored[CACHE_KEY];
+    if (value && typeof value === "object") {
+      return value as Record<string, CacheEntry>;
     }
   } catch (_) {
     // Older Chrome or no session storage: fall back to memory.
@@ -59,7 +83,7 @@ async function readCache() {
   return Object.fromEntries(memoryCache);
 }
 
-async function writeCache(cache) {
+async function writeCache(cache: Record<string, CacheEntry>): Promise<void> {
   try {
     await chrome.storage.session.set({ [CACHE_KEY]: cache });
   } catch (_) {
@@ -69,7 +93,7 @@ async function writeCache(cache) {
   for (const [key, value] of Object.entries(cache)) memoryCache.set(key, value);
 }
 
-async function cached(key) {
+async function cached(key: string): Promise<Decision | null> {
   const cache = await readCache();
   const entry = cache[key];
   if (!entry) return null;
@@ -78,7 +102,7 @@ async function cached(key) {
   return entry.result || null;
 }
 
-async function remember(key, result) {
+async function remember(key: string, result: Decision): Promise<void> {
   // A degraded answer is not a decision; caching it would hide the model for the
   // rest of the session after one timeout.
   if (result.degraded || result.decision === "unsure") return;
@@ -94,7 +118,11 @@ async function remember(key, result) {
 
 /// Asks the server whether an already-plausible page should be captured. Returns
 /// `{decision, degraded}`; callers only skip on an explicit `skip`.
-export async function decideCapture(settings, page, text) {
+export async function decideCapture(
+  settings: Settings,
+  page: PageDocument,
+  text: string,
+): Promise<Decision> {
   if (!settings.decisions) {
     return { decision: "keep", degraded: true };
   }

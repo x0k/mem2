@@ -8,9 +8,28 @@
 // The thresholds are deliberately conservative. A false negative costs one manual
 // capture; a false positive fills the archive with dashboard chrome.
 
-export function assessQuality(settings, page, text) {
+import type {
+  PageDocument,
+  QualityInfo,
+  Settings,
+} from "./types";
+
+export interface QualityResult {
+  ok: boolean;
+  reason: string;
+  chars: number;
+  root: string;
+  density: number;
+  paragraphs: number;
+}
+
+export function assessQuality(
+  settings: Pick<Settings, "minChars">,
+  page: Pick<PageDocument, "trusted" | "quality">,
+  text: string,
+): QualityResult {
   const chars = String(text || "").length;
-  const quality = page.quality || {};
+  const quality = page.quality || ({} as QualityInfo);
   const root = String(quality.root || "body");
   const density = Number(quality.linkDensity) || 0;
   const paragraphs = Number(quality.paragraphs) || 0;
@@ -65,8 +84,16 @@ export function assessQuality(settings, page, text) {
 }
 
 /// The compact numbers sent to `/decide`. No body text is included.
-export function qualitySummary(page, text) {
-  const quality = page.quality || {};
+export function qualitySummary(
+  page: Pick<PageDocument, "quality">,
+  text: string,
+): {
+  root: string;
+  chars: number;
+  link_density: number;
+  paragraphs: number;
+} {
+  const quality = page.quality || ({} as QualityInfo);
   return {
     root: String(quality.root || "body"),
     chars: String(text || "").length,

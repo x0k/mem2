@@ -1,6 +1,8 @@
 packages:
   - web
+  - extension
 
 minimumReleaseAgeExclude:
   - "@sveltejs/kit@3.5.0"
   - svelte@5.60.2
+  - "@types/chrome@0.3.10"

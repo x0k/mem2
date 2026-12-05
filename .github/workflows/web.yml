@@ -1,4 +1,4 @@
-name: web
+name: web and extension
 
 on:
   push:
@@ -12,7 +12,8 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # The extension tests use the global URLPattern that Node 24 provides.
+          node-version: 24
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
@@ -20,3 +21,4 @@ jobs:
       - run: pnpm --filter mem2-web run check
       - run: pnpm --filter mem2-web run lint
       - run: pnpm --filter mem2-web run build
+      - run: pnpm --filter mem2-extension run verify

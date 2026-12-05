@@ -23,19 +23,20 @@ import {
   recordLast,
   saveSettings,
   seenRecently,
-} from "./settings.js";
+} from "./settings";
 import {
   REGISTRIES_KEY,
   getCompiledRegistries,
   invalidateRegistries,
   policyFor,
-} from "./policy.js";
-import { assessQuality } from "./quality.js";
-import { decideCapture } from "./decision.js";
-import { readDocument, readSelection } from "./adapters/index.js";
-import { runInTab } from "./adapters/run.js";
-import { startHighlighter } from "./highlighter.js";
-import { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "./youtube.js";
+} from "./policy";
+import { assessQuality } from "./quality";
+import { decideCapture } from "./decision";
+import { readDocument, readSelection } from "./adapters";
+import type { SelectionInfo } from "./adapters/generic";
+import { runInTab } from "./adapters/run";
+import { startHighlighter } from "./highlighter";
+import { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "./youtube";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -48,12 +49,26 @@ import {
   readQueue,
   removeQueued,
   scheduleAlarm,
-} from "./queue.js";
+} from "./queue";
+import type {
+  CaptureMessageResponse,
+  CapturePayload,
+  CaptureResult,
+  CompiledRegistry,
+  Decision,
+  Message,
+  PageDocument,
+  Preview,
+  QueueDrainResponse,
+  Settings,
+  SiteRuleResult,
+  Verdict,
+} from "./types";
 
 // Leave room for the JSON envelope under the server's 1 MiB default body limit.
 const MAX_CAPTURE_BYTES = 900_000;
 
-function cleanText(text) {
+function cleanText(text: unknown): string {
   return String(text || "")
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
@@ -63,7 +78,10 @@ function cleanText(text) {
 }
 
 /// Cuts a string to a UTF-8 byte budget without splitting a code point.
-function fitUtf8(text, limit) {
+function fitUtf8(
+  text: string,
+  limit: number,
+): { text: string; truncated: boolean } {
   const encoder = new TextEncoder();
   if (encoder.encode(text).length <= limit) {
     return { text, truncated: false };
@@ -83,7 +101,7 @@ function fitUtf8(text, limit) {
   return { text: text.slice(0, low), truncated: true };
 }
 
-async function hasServerAccess(serverUrl) {
+async function hasServerAccess(serverUrl: string): Promise<boolean> {
   const url = parseUrl(serverUrl);
   if (!url) return false;
   try {
@@ -95,7 +113,11 @@ async function hasServerAccess(serverUrl) {
 
 /// The local capture policy: user filters first, then the user's site registries,
 /// then the YouTube video-only rule. A manual capture bypasses all of it.
-function autoVerdict(settings, url, registries) {
+function autoVerdict(
+  settings: Settings,
+  url: string,
+  registries: CompiledRegistry[],
+): Verdict {
   const verdict = evaluate(settings, url);
   if (!verdict.allowed) return verdict;
 
@@ -119,7 +141,13 @@ function autoVerdict(settings, url, registries) {
 }
 
 class CaptureRequestError extends Error {
-  constructor(message, { status = 0, retryable = true } = {}) {
+  status: number;
+  retryable: boolean;
+
+  constructor(
+    message: string,
+    { status = 0, retryable = true }: { status?: number; retryable?: boolean } = {},
+  ) {
     super(message);
     this.name = "CaptureRequestError";
     this.status = status;
@@ -127,10 +155,26 @@ class CaptureRequestError extends Error {
   }
 }
 
+interface DeliveryMeta {
+  mode: string;
+  title: string;
+  url: string;
+  sourceUrl: string;
+}
+
+interface Delivery {
+  result: CaptureResult | null;
+  queued: boolean;
+}
+
 /// One POST /capture. The idempotency key is supplied by the caller so a queued
 /// retry is the same request, not a second document.
-async function postCapture(settings, payload, idempotencyKey) {
-  let response;
+async function postCapture(
+  settings: Settings,
+  payload: CapturePayload,
+  idempotencyKey: string,
+): Promise<CaptureResult | null> {
+  let response: Response;
   try {
     response = await fetch(`${settings.serverUrl}/capture`, {
       method: "POST",
@@ -145,7 +189,7 @@ async function postCapture(settings, payload, idempotencyKey) {
     });
   } catch (error) {
     throw new CaptureRequestError(
-      `network: ${String((error && error.message) || error)}`,
+      `network: ${String((error && (error as Error).message) || error)}`,
       { retryable: true },
     );
   }
@@ -155,11 +199,11 @@ async function postCapture(settings, payload, idempotencyKey) {
     text = await response.text();
   } catch (error) {
     throw new CaptureRequestError(
-      `network: ${String((error && error.message) || error)}`,
+      `network: ${String((error && (error as Error).message) || error)}`,
       { retryable: true },
     );
   }
-  let body = null;
+  let body: Record<string, any> | null = null;
   try {
     body = text ? JSON.parse(text) : null;
   } catch (_) {
@@ -190,13 +234,17 @@ async function postCapture(settings, payload, idempotencyKey) {
       retryable: isRetryableStatus(response.status),
     });
   }
-  return body;
+  return body as CaptureResult | null;
 }
 
 /// Attempts a capture and falls back to the outbox for retryable failures. A
 /// validation error is returned to the caller: queueing a request the server will
 /// reject forever only hides the problem.
-async function deliver(settings, payload, meta) {
+async function deliver(
+  settings: Settings,
+  payload: CapturePayload,
+  meta: DeliveryMeta,
+): Promise<Delivery> {
   const key = crypto.randomUUID();
   try {
     const result = await postCapture(settings, payload, key);
@@ -218,7 +266,7 @@ async function deliver(settings, payload, meta) {
     } catch (queueError) {
       throw new CaptureRequestError(
         `${error.message}; outbox failed: ${String(
-          (queueError && queueError.message) || queueError,
+          (queueError && (queueError as Error).message) || queueError,
         )}`,
         { retryable: false },
       );
@@ -227,7 +275,11 @@ async function deliver(settings, payload, meta) {
   }
 }
 
-function payloadFor(page, mode, text) {
+function payloadFor(
+  page: PageDocument,
+  mode: "page" | "selection",
+  text: string,
+): { payload: CapturePayload; truncated: boolean } {
   // Selection captures omit the URL field so the server cannot refresh (and
   // replace) the full-page document. The source URL goes in the body instead,
   // where it is searchable and cannot overwrite anything. A pathological URL
@@ -238,10 +290,9 @@ function payloadFor(page, mode, text) {
       : "";
   const reserve = new TextEncoder().encode(suffix).length;
   const fitted = fitUtf8(text, Math.max(1_000, MAX_CAPTURE_BYTES - reserve));
-  const payload = {
+  const payload: CapturePayload = {
     body: fitted.text + suffix,
-    source_type:
-      mode === "selection" ? "note" : page.sourceType || "web",
+    source_type: mode === "selection" ? "note" : page.sourceType || "web",
   };
   if (page.title) {
     payload.title =
@@ -254,7 +305,25 @@ function payloadFor(page, mode, text) {
   return { payload, truncated: fitted.truncated };
 }
 
-async function capture(tabId, mode, delayMs) {
+function selectionDocument(selection: SelectionInfo): PageDocument {
+  return {
+    adapter: "selection",
+    trusted: true,
+    title: selection.title || "",
+    url: selection.url || "",
+    canonicalUrl: selection.url || "",
+    sourceType: "note",
+    text: selection.text || "",
+    quality: { root: "selection", linkDensity: 0, paragraphs: 0 },
+    warnings: [],
+  };
+}
+
+async function capture(
+  tabId: number,
+  mode: "page" | "selection",
+  delayMs: number,
+): Promise<CaptureMessageResponse["result"]> {
   const settings = await getSettings();
   if (!parseUrl(settings.serverUrl)) {
     throw new Error("Set a valid mem2 server URL in the extension options.");
@@ -269,10 +338,11 @@ async function capture(tabId, mode, delayMs) {
       // The adapter reports a readable error if the tab is gone.
     }
   }
-  const page =
+  const page: PageDocument =
     mode === "page"
       ? await readDocument(tabId, delayMs)
-      : await readSelection(tabId);
+      : selectionDocument(await readSelection(tabId));
+
   const text = cleanText(page.text);
   if (!text) {
     throw new Error(
@@ -305,23 +375,32 @@ async function capture(tabId, mode, delayMs) {
   };
 }
 
-async function flashBadge(tabId, text, ok) {
+async function flashBadge(
+  tabId: number | null | undefined,
+  text: string,
+  ok: boolean,
+): Promise<void> {
   if (!Number.isInteger(tabId)) return;
   try {
     await chrome.action.setBadgeBackgroundColor({
-      tabId,
+      tabId: tabId as number,
       color: ok ? "#2e7d32" : "#c62828",
     });
-    await chrome.action.setBadgeText({ tabId, text });
+    await chrome.action.setBadgeText({ tabId: tabId as number, text });
     setTimeout(() => {
-      chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+      chrome.action
+        .setBadgeText({ tabId: tabId as number, text: "" })
+        .catch(() => {});
     }, 5000);
   } catch (_) {
     // Badge feedback is optional; a missing badge must not fail the capture.
   }
 }
 
-async function captureAndFlash(tabId, mode) {
+async function captureAndFlash(
+  tabId: number,
+  mode: "page" | "selection",
+): Promise<CaptureMessageResponse["result"]> {
   try {
     const result = await capture(tabId, mode, 0);
     await flashBadge(
@@ -352,9 +431,13 @@ async function captureAndFlash(tabId, mode) {
 
 // URLs currently being captured by the automatic path. This stops the URL-change
 // and "complete" events for the same navigation from racing each other.
-const inFlight = new Set();
+const inFlight = new Set<string>();
 
-async function autoCapture(tabId, rawUrl, extraDelayMs) {
+async function autoCapture(
+  tabId: number,
+  rawUrl: string,
+  extraDelayMs?: number,
+): Promise<void> {
   const key = normalizedUrl(rawUrl);
   if (!key || inFlight.has(key)) return;
   inFlight.add(key);
@@ -411,7 +494,7 @@ async function autoCapture(tabId, rawUrl, extraDelayMs) {
     // The server owns off/ambiguous/all. Sending every plausible candidate keeps
     // the server's `all` mode honest; in `ambiguous` mode it answers confidently
     // classified pages without calling the model.
-    let decision = { decision: "keep", degraded: true };
+    let decision: Decision = { decision: "keep", degraded: true };
     if (settings.decisions) {
       decision = await decideCapture(settings, page, text);
     }
@@ -421,7 +504,7 @@ async function autoCapture(tabId, rawUrl, extraDelayMs) {
     }
 
     const { payload, truncated } = payloadFor(page, "page", text);
-    let delivery;
+    let delivery: Delivery;
     try {
       delivery = await deliver(settings, payload, {
         mode: "page",
@@ -460,7 +543,7 @@ async function autoCapture(tabId, rawUrl, extraDelayMs) {
     await recordLast({
       mode: "auto",
       url: rawUrl,
-      error: String((error && error.message) || error),
+      error: String((error && (error as Error).message) || error),
     });
   } finally {
     inFlight.delete(key);
@@ -472,7 +555,7 @@ let draining = false;
 /// Sends the oldest due outbox items. It stops at the first retryable failure:
 /// the likely cause is an unreachable server, and a burst of doomed requests
 /// would only delay the next useful retry.
-async function drainQueue() {
+async function drainQueue(): Promise<QueueDrainResponse> {
   if (draining) {
     return { ...(await queueInfo()), drained: 0, dropped: 0 };
   }
@@ -501,8 +584,8 @@ async function drainQueue() {
           mode: "retry",
           title: item.title || "",
           url: item.url || "",
-          status: result.status,
-          chunks: result.chunk_count,
+          status: result ? result.status : "queued",
+          chunks: result ? result.chunk_count : 0,
         });
       } catch (error) {
         // A rejected key is not a reason to drop the page. postCapture has
@@ -525,7 +608,7 @@ async function drainQueue() {
           mode: "retry",
           url: item.url || "",
           error: `dropped from outbox: ${String(
-            (error && error.message) || error,
+            (error && (error as Error).message) || error,
           )}`,
         });
       }
@@ -544,21 +627,21 @@ async function drainQueue() {
 
 /// A bare host for the user's own site rules. Stripping `www.` makes the rule
 /// cover the common alternate form too.
-function siteHostFor(rawUrl) {
+function siteHostFor(rawUrl: string): string {
   const url = parseUrl(rawUrl);
   if (!url) return "";
   return url.hostname.toLowerCase().replace(/^www\./, "");
 }
 
 /// The two URLPatterns a quick rule writes: the host itself and its subdomains.
-function hostRulesFor(host) {
+function hostRulesFor(host: string): string[] {
   return [`*://${host}/*`, `*://*.${host}/*`];
 }
 
 /// True for a quick-rule pattern for `host`. Broader parent domains and other
 /// globs are deliberately not considered equal: clicking "Always allow" on a
 /// subdomain must not silently unblock every sibling or an entire site.
-function isHostRule(pattern, host) {
+function isHostRule(pattern: string, host: string): boolean {
   const value = String(pattern || "")
     .trim()
     .toLowerCase();
@@ -570,12 +653,15 @@ function isHostRule(pattern, host) {
 /// "block" adds them and drops stale allowlist entries for the same host. A
 /// broader blocklist rule is left alone and the popup explains that it still
 /// wins.
-async function setSiteRule(tabId, action) {
+async function setSiteRule(
+  tabId: number,
+  action: "allow" | "block",
+): Promise<SiteRuleResult> {
   if (action !== "allow" && action !== "block") {
     throw new Error("Unknown site rule.");
   }
 
-  let tab = null;
+  let tab: chrome.tabs.Tab | null = null;
   try {
     tab = await chrome.tabs.get(tabId);
   } catch (_) {
@@ -639,7 +725,15 @@ async function setSiteRule(tabId, action) {
 /// Saves the passages collected by the page highlighter as one note. The page
 /// URL is a source line in the body, not the document URL: a note must never
 /// replace the full-page capture for the same URL.
-async function saveHighlights(sender, message) {
+async function saveHighlights(
+  sender: chrome.runtime.MessageSender,
+  message: Extract<Message, { type: "save-highlights" }>,
+): Promise<{
+  queued: boolean;
+  count: number;
+  truncated: boolean;
+  status: string;
+}> {
   const settings = await getSettings();
   if (!parseUrl(settings.serverUrl)) {
     throw new Error("Set a valid mem2 server URL in the extension options.");
@@ -702,7 +796,7 @@ async function saveHighlights(sender, message) {
   };
 }
 
-async function preview(tabId) {
+async function preview(tabId: number): Promise<Preview> {
   const [settings, registries] = await Promise.all([
     getSettings(),
     getCompiledRegistries(),
@@ -754,7 +848,10 @@ async function preview(tabId) {
   };
 }
 
-async function handleMessage(message, sender) {
+async function handleMessage(
+  message: Message,
+  sender: chrome.runtime.MessageSender,
+): Promise<unknown> {
   if (message.type === "status") {
     const settings = await getSettings();
     return {
@@ -804,17 +901,22 @@ async function handleMessage(message, sender) {
   if (message.type === "save-highlights") {
     return { ok: true, ...(await saveHighlights(sender, message)) };
   }
-  throw new Error(`Unknown message: ${message.type}`);
+  throw new Error(`Unknown message: ${(message as { type: string }).type}`);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || typeof message.type !== "string") return false;
-  handleMessage(message, _sender).then(
+  if (
+    !message ||
+    typeof (message as { type?: unknown }).type !== "string"
+  ) {
+    return false;
+  }
+  handleMessage(message as Message, _sender).then(
     (response) => sendResponse(response),
     (error) =>
       sendResponse({
         ok: false,
-        error: String((error && error.message) || error),
+        error: String((error && (error as Error).message) || error),
       }),
   );
   return true;
@@ -840,7 +942,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
-function createMenus() {
+function createMenus(): void {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "mem2-page",
@@ -855,7 +957,7 @@ function createMenus() {
   });
 }
 
-function wake() {
+function wake(): void {
   createMenus();
   drainQueue().catch((error) => {
     console.warn("mem2 outbox", error);
@@ -883,7 +985,7 @@ readQueue()
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = info.menuItemId === "mem2-selection" ? "selection" : "page";
-  captureAndFlash(tab.id, mode).catch((error) => {
+  captureAndFlash(tab.id as number, mode).catch((error) => {
     console.warn("mem2 capture failed", error);
   });
 });
@@ -893,7 +995,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = command === "capture-selection" ? "selection" : "page";
-  captureAndFlash(tab.id, mode).catch((error) => {
+  captureAndFlash(tab.id as number, mode).catch((error) => {
     console.warn("mem2 capture failed", error);
   });
 });

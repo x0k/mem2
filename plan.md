@@ -49,16 +49,16 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 6. Extension migration to TypeScript
 
-- [ ] Add the extension as a pnpm workspace package with Vite + TypeScript in `extension/src/` and a strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
-- [ ] Migrate in order: shared types and messages → settings → queue → policy/decision/quality → adapters → background → popup/options.
-- [ ] Optional: Svelte for popup/options only; keep the service worker framework-free.
-- [ ] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; cover the built `extension/dist/` in the e2e test.
-- [ ] `pnpm run typecheck && pnpm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
+- [x] Add the extension as a pnpm workspace package with Vite + TypeScript in `extension/src/` and a strict `tsconfig.json`; emit a single bundled MV3 service worker plus copied HTML/CSS/manifest into `extension/dist/`.
+- [x] Migrate in order: shared types and messages → settings → queue → policy/decision/quality → adapters → background → popup/options.
+- [x] Optional: Svelte for popup/options only; keep the service worker framework-free.
+- [x] Add Vitest tests for policy matching, dedupe/backoff, decision URL stripping and the readability gate; cover the built `extension/dist/` in the e2e test.
+- [x] `pnpm run typecheck && pnpm run build` in CI; behaviour (outbox, registries, YouTube, highlights, secret-free backups) unchanged.
 
 ## 7. CI setup
 
 - [ ] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.
-- [ ] Add frontend checks (`pnpm --filter mem2-web run check`, `pnpm --filter mem2-web run build`) and extension checks (`pnpm run typecheck`, `pnpm run build`, Vitest in `extension/`).
+- [x] Add frontend checks (`pnpm --filter mem2-web run check`, `pnpm --filter mem2-web run build`) and extension checks (`pnpm run typecheck`, `pnpm run build`, Vitest in `extension/`).
 - [ ] Run `tests/e2e.rs` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
 - [ ] Build and smoke-test the Docker image; cache Cargo and pnpm dependencies between runs.
 

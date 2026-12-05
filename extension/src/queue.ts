@@ -10,7 +10,8 @@
 // survive a browser restart. The queue is capped so a broken server cannot grow
 // storage forever.
 
-import { readAuthBlock } from "./settings.js";
+import { readAuthBlock } from "./settings";
+import type { CapturePayload, QueueInfo, QueueItem } from "./types";
 
 export const QUEUE_KEY = "mem2.queue";
 export const QUEUE_ALARM = "mem2-queue";
@@ -24,7 +25,18 @@ const MAX_DELAY_MS = 6 * 60 * 60 * 1000;
 // newest items win; older ones are dropped.
 const MAX_BYTES = 32 * 1024 * 1024;
 
-function payloadBytes(item) {
+interface EnqueueEntry {
+  payload: CapturePayload;
+  id?: string;
+  key?: string;
+  mode?: string;
+  title?: string;
+  url?: string;
+  sourceUrl?: string;
+  error?: string;
+}
+
+function payloadBytes(item: QueueItem): number {
   try {
     return new TextEncoder().encode(JSON.stringify(item.payload)).length;
   } catch (_) {
@@ -32,8 +44,8 @@ function payloadBytes(item) {
   }
 }
 
-function fit(items) {
-  const kept = [];
+function fit(items: QueueItem[]): QueueItem[] {
+  const kept: QueueItem[] = [];
   let bytes = 0;
   for (const item of items.slice(0, MAX_ITEMS)) {
     const size = payloadBytes(item);
@@ -44,20 +56,20 @@ function fit(items) {
   return kept;
 }
 
-function isItem(value) {
+function isItem(value: unknown): value is QueueItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
   return Boolean(
-    value &&
-      typeof value === "object" &&
-      value.payload &&
-      typeof value.payload === "object" &&
-      typeof value.key === "string" &&
-      value.key,
+    item.payload &&
+      typeof item.payload === "object" &&
+      typeof item.key === "string" &&
+      item.key,
   );
 }
 
 /// The queue, newest first. Corrupt entries are ignored rather than breaking the
 /// collector on every load.
-export async function readQueue() {
+export async function readQueue(): Promise<QueueItem[]> {
   try {
     const stored = await chrome.storage.local.get(QUEUE_KEY);
     const items = stored[QUEUE_KEY];
@@ -67,20 +79,20 @@ export async function readQueue() {
   }
 }
 
-async function writeQueue(items) {
+async function writeQueue(items: QueueItem[]): Promise<void> {
   await chrome.storage.local.set({ [QUEUE_KEY]: fit(items) });
 }
 
 /// A page capture is identified by its canonical URL, a selection by its body.
 /// Capturing the same page again while offline replaces the older queued copy
 /// instead of stacking duplicates.
-function identity(item) {
+function identity(item: QueueItem): string {
   const payload = item.payload || {};
   if (payload.url) return `url:${payload.url}`;
   return `body:${payload.body || ""}`;
 }
 
-export function retryDelay(attempts) {
+export function retryDelay(attempts: number): number {
   // `attempts` is the count after this failure: the first retry waits 30s.
   const exponent = Math.max(0, Math.min(10, (Number(attempts) || 0) - 1));
   return Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** exponent);
@@ -88,20 +100,20 @@ export function retryDelay(attempts) {
 
 /// Statuses worth retrying. Auth failures are deliberately absent: the key has
 /// to change first, and `drainQueue` keeps those items queued without retrying.
-export function isRetryableStatus(status) {
+export function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
 /// A rejected credential. The item is not dropped, but it stops retrying until
 /// the configured API key changes.
-export function isAuthStatus(status) {
+export function isAuthStatus(status: number): boolean {
   return status === 401 || status === 403;
 }
 
-export async function enqueue(entry) {
+export async function enqueue(entry: EnqueueEntry): Promise<QueueItem> {
   const items = await readQueue();
   const payload = entry.payload;
-  const item = {
+  const item: QueueItem = {
     id: entry.id || crypto.randomUUID(),
     key: entry.key || crypto.randomUUID(),
     payload,
@@ -136,7 +148,7 @@ export async function enqueue(entry) {
   return item;
 }
 
-export async function removeQueued(id) {
+export async function removeQueued(id: string): Promise<void> {
   const items = await readQueue();
   const rest = items.filter((item) => item.id !== id);
   if (rest.length !== items.length) {
@@ -147,7 +159,10 @@ export async function removeQueued(id) {
 
 /// Adds one failure to an item and moves it into the future. Returns the updated
 /// item, or null when it was already removed.
-export async function markRetry(id, error) {
+export async function markRetry(
+  id: string,
+  error: unknown,
+): Promise<QueueItem | null> {
   const items = await readQueue();
   const item = items.find((entry) => entry.id === id);
   if (!item) return null;
@@ -161,14 +176,14 @@ export async function markRetry(id, error) {
 
 /// Items that are due now, oldest first. The worker stops at the first network
 /// failure so an unreachable server does not get a burst of requests.
-export async function dueQueue(now = Date.now()) {
+export async function dueQueue(now = Date.now()): Promise<QueueItem[]> {
   const items = await readQueue();
   return items
     .filter((item) => Number(item.nextAt || 0) <= now)
     .sort((a, b) => Number(a.nextAt || 0) - Number(b.nextAt || 0));
 }
 
-export async function queueInfo() {
+export async function queueInfo(): Promise<QueueInfo> {
   const items = await readQueue();
   const nextAt = items.length
     ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
@@ -184,7 +199,7 @@ export async function queueInfo() {
 
 /// One alarm for the next due item, not a permanent once-a-minute wakeup. On a
 /// low-end machine an idle collector should cost nothing.
-export async function scheduleAlarm(items) {
+export async function scheduleAlarm(items: QueueItem[]): Promise<void> {
   if (!chrome.alarms) return;
   // A rejected key pauses the outbox. Clearing the alarm here is what stops the
   // next retry from waking the worker in a loop.

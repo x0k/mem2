@@ -8,7 +8,14 @@
 // The function is serialised by chrome.scripting.executeScript, so it must be
 // self-contained: no imports, no module constants.
 
-export function startHighlighter() {
+interface HighlighterResponse {
+  ok?: boolean;
+  error?: string;
+  queued?: boolean;
+  count?: number;
+}
+
+export function startHighlighter(): { active: boolean; existing?: boolean } {
   const existing = window.__mem2Highlighter;
   if (existing) {
     existing.pulse();
@@ -92,41 +99,44 @@ export function startHighlighter() {
   root.appendChild(bar);
   document.documentElement.appendChild(host);
 
-  const marks = () =>
-    Array.from(document.querySelectorAll(MARK)).filter(
+  const marks = (): HTMLElement[] =>
+    Array.from(document.querySelectorAll<HTMLElement>(MARK)).filter(
       (mark) => !host.contains(mark),
     );
 
-  const update = () => {
+  const update = (): void => {
     const total = marks().length;
     count.textContent = `${total} highlight${total === 1 ? "" : "s"}`;
     save.disabled = total === 0;
   };
 
-  const setStatus = (text, error) => {
+  const setStatus = (text: string, error?: boolean): void => {
     status.textContent = text || "";
     status.className = error ? "status err" : "status";
   };
 
-  const unwrap = (mark) => {
+  const unwrap = (mark: Element): void => {
     const parent = mark.parentNode;
     if (!parent) return;
     while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
     mark.remove();
   };
 
-  const clearMarks = () => {
+  const clearMarks = (): void => {
     for (const mark of marks()) unwrap(mark);
     update();
   };
 
-  const inMark = (node) => {
+  const inMark = (node: Node | null): boolean => {
     if (!node) return false;
-    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const element =
+      node.nodeType === Node.ELEMENT_NODE
+        ? (node as Element)
+        : node.parentElement;
     return Boolean(element && element.closest(MARK));
   };
 
-  const wrapSelection = (range) => {
+  const wrapSelection = (range: Range): boolean => {
     if (inMark(range.startContainer) || inMark(range.endContainer)) {
       return false;
     }
@@ -155,8 +165,8 @@ export function startHighlighter() {
     return true;
   };
 
-  const onMouseUp = (event) => {
-    if (host.contains(event.target)) return;
+  const onMouseUp = (event: MouseEvent): void => {
+    if (host.contains(event.target as Node)) return;
     const selection = document.getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
@@ -168,14 +178,14 @@ export function startHighlighter() {
     selection.removeAllRanges();
   };
 
-  const teardown = () => {
+  const teardown = (): void => {
     document.removeEventListener("mouseup", onMouseUp, true);
     clearMarks();
     host.remove();
     delete window.__mem2Highlighter;
   };
 
-  const doSave = () => {
+  const doSave = (): void => {
     const texts = marks()
       .map((mark) =>
         String(mark.innerText || mark.textContent || "")
@@ -198,7 +208,7 @@ export function startHighlighter() {
         url: location.href,
         highlights: texts,
       },
-      (response) => {
+      (response: HighlighterResponse | undefined) => {
         const error = chrome.runtime.lastError;
         if (error || !response || !response.ok) {
           save.disabled = false;

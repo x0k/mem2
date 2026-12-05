@@ -9,11 +9,24 @@ which pages qualify, and manual capture is always available.
 
 ## Install
 
+The extension is a TypeScript package in the repository's pnpm workspace. The
+popup and options pages are Svelte components; the MV3 service worker stays a
+plain, self-contained TypeScript bundle. Build it once, then load the generated
+directory:
+
+```sh
+pnpm install
+pnpm --filter mem2-extension run build
+```
+
 1. Open `chrome://extensions` (or `edge://extensions`).
 2. Enable **Developer mode**.
-3. Choose **Load unpacked** and select this `extension/` directory.
+3. Choose **Load unpacked** and select `extension/dist/`.
 
-There is no build step and no dependency.
+`extension/dist/` is generated and ignored by git; rerun the build after changing
+anything in `extension/src/`. For development, `pnpm --filter mem2-extension run
+verify` type-checks the sources, builds the bundle and runs the Vitest suite.
+Node 24 or newer is required for the tests, which use the built-in `URLPattern`.
 
 ## Configure
 
@@ -248,18 +261,23 @@ cannot be scripted and are never captured.
 
 | File | Purpose |
 | --- | --- |
-| `manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
-| `settings.js` | defaults, pattern matching, filter decisions, seen/skip/last storage. |
-| `queue.js` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |
-| `policy.js` | user-uploaded site registries: validation, storage, compiled matching. |
-| `quality.js` | readability gate and the compact quality summary sent to `/decide`. |
-| `decision.js` | URL-only `/decide` client, session cache, fail-open behaviour. |
-| `highlighter.js` | page-side highlight mode: floating toolbar, marks, save-as-note. |
-| `adapters/index.js` | adapter registry and document reading. |
-| `adapters/generic.js` | generic readable-page extractor and selection reader. |
-| `adapters/youtube.js` | YouTube page-side transcript extractor and adapter. |
-| `background.js` | automatic capture pipeline, outbox, site rules, menus, shortcuts. |
-| `youtube.js` | YouTube URL parsing, canonical links, transcript grouping and document building. |
-| `popup.html`, `popup.js` | preview, policy/quality verdict, site rules, outbox, last result. |
-| `options.html`, `options.js` | connection, filters, decision toggle, backup, health check. |
-| `style.css` | shared dark UI. |
+| `src/manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
+| `src/types.ts` | shared settings, queue, registry, capture and message types. |
+| `src/settings.ts` | defaults, pattern matching, filter decisions, seen/skip/last storage. |
+| `src/queue.ts` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |
+| `src/policy.ts` | user-uploaded site registries: validation, storage, compiled matching. |
+| `src/quality.ts` | readability gate and the compact quality summary sent to `/decide`. |
+| `src/decision.ts` | URL-only `/decide` client, session cache, fail-open behaviour. |
+| `src/highlighter.ts` | page-side highlight mode: floating toolbar, marks, save-as-note. |
+| `src/adapters/index.ts` | adapter registry and document reading. |
+| `src/adapters/generic.ts` | generic readable-page extractor and selection reader. |
+| `src/adapters/youtube.ts` | YouTube page-side transcript extractor and adapter. |
+| `src/background.ts` | automatic capture pipeline, outbox, site rules, menus, shortcuts. |
+| `src/youtube.ts` | YouTube URL parsing, canonical links, transcript grouping and document building. |
+| `src/popup.html`, `src/popup.ts`, `src/Popup.svelte` | preview, policy/quality verdict, site rules, outbox, last result. |
+| `src/options.html`, `src/options.ts`, `src/Options.svelte` | connection, filters, decision toggle, backup, health check. |
+| `svelte.config.js` | Svelte compiler options for the popup and options pages. |
+| `src/style.css` | shared dark UI. |
+| `scripts/build.mjs` | Vite build: one self-contained bundle per entry (Svelte for the pages), then copies the static files. |
+| `test/*.test.ts` | Vitest tests for policy, queue/backoff, decisions, readability and `dist/`. |
+| `dist/` | generated load-unpacked extension (`background.js`, pages, manifest). |

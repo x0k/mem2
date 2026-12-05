@@ -7,20 +7,27 @@
 //     quality, youtube?, warnings }
 //
 // Adding a site means adding one file and one entry here; nothing in
-// background.js needs a site branch. The page-side functions are still serialised
+// background.ts needs a site branch. The page-side functions are still serialised
 // by executeScript, so each adapter keeps its extractor self-contained.
 
-import { extractSelection, genericAdapter } from "./generic.js";
-import { youtubeAdapter } from "./youtube.js";
-import { runInTab } from "./run.js";
+import { extractSelection, genericAdapter } from "./generic";
+import type { SelectionInfo } from "./generic";
+import { youtubeAdapter } from "./youtube";
+import { runInTab } from "./run";
+import type { Adapter } from "./types";
+import type { PageDocument } from "../types";
 
-const ADAPTERS = [youtubeAdapter, genericAdapter];
+const ADAPTERS: Adapter<any>[] = [youtubeAdapter, genericAdapter];
 
-export function adapterFor(rawUrl) {
+export function adapterFor(rawUrl: string): Adapter<any> {
   return ADAPTERS.find((adapter) => adapter.matches(rawUrl)) || genericAdapter;
 }
 
-export async function readDocument(tabId, delayMs, knownUrl) {
+export async function readDocument(
+  tabId: number,
+  delayMs: number,
+  knownUrl?: string,
+): Promise<PageDocument> {
   let url = String(knownUrl || "");
   if (!url) {
     try {
@@ -40,6 +47,6 @@ export async function readDocument(tabId, delayMs, knownUrl) {
   return adapter.format(info, url);
 }
 
-export async function readSelection(tabId) {
+export async function readSelection(tabId: number): Promise<SelectionInfo> {
   return runInTab(tabId, extractSelection, [], null);
 }

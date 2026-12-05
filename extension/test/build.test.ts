@@ -1,0 +1,47 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+
+const dist = new URL("../dist/", import.meta.url);
+
+async function text(name: string): Promise<string> {
+  return readFile(new URL(name, dist), "utf8");
+}
+
+describe("built extension/dist", () => {
+  it("has a manifest that points at the bundled worker and pages", async () => {
+    const manifest = JSON.parse(await text("manifest.json"));
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.background.service_worker).toBe("background.js");
+    expect(manifest.action.default_popup).toBe("popup.html");
+    expect(manifest.options_ui.page).toBe("options.html");
+  });
+
+  it("ships the worker as one self-contained file", async () => {
+    const source = await text("background.js");
+    expect(source).not.toMatch(/^\s*import\s/m);
+    expect(source).not.toMatch(/^\s*export\s/m);
+    expect(source).toContain("chrome.runtime.onMessage.addListener");
+  });
+
+  it("references scripts that were actually emitted", async () => {
+    for (const [html, script] of [
+      ["popup.html", "popup.js"],
+      ["options.html", "options.js"],
+    ] as const) {
+      const page = await text(html);
+      expect(page).toContain(`id="app"`);
+      expect(page).toContain(`src="${script}"`);
+      expect((await text(script)).length).toBeGreaterThan(100);
+    }
+    await expect(text("style.css")).resolves.toContain("body");
+  });
+
+  it("ships the Svelte pages as self-contained bundles", async () => {
+    for (const script of ["popup.js", "options.js"] as const) {
+      const source = await text(script);
+      expect(source).not.toMatch(/^\s*import\s/m);
+      expect(source).not.toMatch(/^\s*export\s/m);
+      expect(source).toContain("missing #app");
+    }
+  });
+});

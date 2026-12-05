@@ -1,0 +1,25 @@
+{
+  "name": "mem2-extension",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
+    "test": "pnpm run build && vitest run",
+    "verify": "pnpm run typecheck && pnpm run test"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^24.0.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.2.1",
+    "vitest": "^5.1.2"
+  }
+}

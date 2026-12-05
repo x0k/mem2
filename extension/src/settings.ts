@@ -1,8 +1,18 @@
 // Shared settings, filtering and small storage helpers.
 //
-// Imported by background.js (as a module) and options.js. The extraction function
-// in background.js deliberately does not import anything: it is serialised into
-// the page by chrome.scripting.
+// Imported by background.ts (as a module) and options.ts. The extraction
+// functions in adapters/ deliberately do not import anything: they are
+// serialised into the page by chrome.scripting.
+
+import type {
+  AuthBlock,
+  LastCapture,
+  Settings,
+  SkipEntry,
+  UrlPatternInput,
+  UrlTest,
+  Verdict,
+} from "./types";
 
 export const SETTINGS_KEY = "mem2.settings";
 export const LAST_KEY = "mem2.last";
@@ -10,7 +20,7 @@ export const SEEN_KEY = "mem2.seen";
 export const SKIP_KEY = "mem2.skips";
 export const AUTH_BLOCK_KEY = "mem2.auth-block";
 
-export const DEFAULT_SETTINGS = {
+export const DEFAULT_SETTINGS: Settings = {
   serverUrl: "http://127.0.0.1:8799",
   apiKey: "",
   // Automatic capture is the point of the collector. It stays idle until an API
@@ -18,7 +28,7 @@ export const DEFAULT_SETTINGS = {
   autoCapture: true,
   mode: "all", // "all" (everything except the blocklist) or "allowlist"
   allowlist: [],
-  // No bundled site list. Registries are uploaded by the user (see policy.js);
+  // No bundled site list. Registries are uploaded by the user (see policy.ts);
   // the blocklist starts empty for the same reason.
   blocklist: [],
   // Pages shorter than this are not captured automatically. 0 disables the check.
@@ -34,10 +44,10 @@ export const DEFAULT_SETTINGS = {
   recaptureMinutes: 60,
 };
 
-export async function getSettings() {
+export async function getSettings(): Promise<Settings> {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
-  const raw = stored[SETTINGS_KEY] || {};
-  const merged = { ...DEFAULT_SETTINGS, ...raw };
+  const raw = (stored[SETTINGS_KEY] || {}) as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS, ...raw };
   const serverUrl = String(merged.serverUrl || "")
     .trim()
     .replace(/\/+$/, "");
@@ -46,13 +56,18 @@ export async function getSettings() {
   // may retry against the new configuration.
   await clearAuthBlockIfChanged(apiKey, serverUrl);
 
-  const int = (value, fallback, min, max) => {
+  const int = (
+    value: unknown,
+    fallback: number,
+    min: number,
+    max: number,
+  ): number => {
     const number = Number(value);
     return Number.isFinite(number)
       ? Math.min(max, Math.max(min, Math.round(number)))
       : fallback;
   };
-  const list = (value) =>
+  const list = (value: unknown): string[] =>
     Array.isArray(value)
       ? value.map((v) => String(v).trim()).filter(Boolean)
       : [];
@@ -76,14 +91,17 @@ export async function getSettings() {
   };
 }
 
-export async function saveSettings(settings) {
+export async function saveSettings(settings: Settings): Promise<void> {
   await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
 }
 
 /// A stable, non-reversible fingerprint of a server and API key. It remembers
 /// which credential the server rejected without keeping a second copy of the
 /// key, and a new server URL is a different credential.
-export async function keyFingerprint(key, serverUrl) {
+export async function keyFingerprint(
+  key: string,
+  serverUrl: string,
+): Promise<string> {
   const bytes = new TextEncoder().encode(
     `${String(serverUrl || "").replace(/\/+$/, "")}\n${String(key || "")}`,
   );
@@ -101,11 +119,17 @@ export async function keyFingerprint(key, serverUrl) {
   }
 }
 
-export async function readAuthBlock() {
+export async function readAuthBlock(): Promise<AuthBlock | null> {
   try {
     const stored = await chrome.storage.local.get(AUTH_BLOCK_KEY);
     const block = stored[AUTH_BLOCK_KEY];
-    return block && typeof block === "object" ? block : null;
+    if (!block || typeof block !== "object") return null;
+    const value = block as Record<string, unknown>;
+    return {
+      fingerprint: String(value.fingerprint || ""),
+      message: String(value.message || ""),
+      at: Number(value.at) || 0,
+    };
   } catch (_) {
     return null;
   }
@@ -113,7 +137,11 @@ export async function readAuthBlock() {
 
 /// Remembers that the server rejected this key. The outbox stays queued but
 /// stops retrying until the key changes, so a revoked key cannot spin.
-export async function blockAuth(key, serverUrl, message) {
+export async function blockAuth(
+  key: string,
+  serverUrl: string,
+  message: string,
+): Promise<void> {
   try {
     await chrome.storage.local.set({
       [AUTH_BLOCK_KEY]: {
@@ -127,7 +155,7 @@ export async function blockAuth(key, serverUrl, message) {
   }
 }
 
-export async function clearAuthBlock() {
+export async function clearAuthBlock(): Promise<void> {
   try {
     await chrome.storage.local.remove(AUTH_BLOCK_KEY);
   } catch (_) {
@@ -137,7 +165,10 @@ export async function clearAuthBlock() {
 
 /// The active block, or null when there is none or the configured key or
 /// server changed.
-export async function authBlocked(key, serverUrl) {
+export async function authBlocked(
+  key: string,
+  serverUrl: string,
+): Promise<AuthBlock | null> {
   const block = await readAuthBlock();
   if (!block) return null;
   if (block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
@@ -147,14 +178,17 @@ export async function authBlocked(key, serverUrl) {
   return block;
 }
 
-async function clearAuthBlockIfChanged(key, serverUrl) {
+async function clearAuthBlockIfChanged(
+  key: string,
+  serverUrl: string,
+): Promise<void> {
   const block = await readAuthBlock();
   if (block && block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
     await clearAuthBlock();
   }
 }
 
-export function parseUrl(raw) {
+export function parseUrl(raw: unknown): URL | null {
   try {
     const url = new URL(String(raw || ""));
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -165,14 +199,14 @@ export function parseUrl(raw) {
 }
 
 /// Canonical key for the "already captured" map: no fragment, otherwise as-is.
-export function normalizedUrl(raw) {
+export function normalizedUrl(raw: unknown): string {
   const url = parseUrl(raw);
   if (!url) return "";
   url.hash = "";
   return url.href;
 }
 
-export function isPrivateHost(hostname) {
+export function isPrivateHost(hostname: string): boolean {
   const host = String(hostname || "")
     .toLowerCase()
     .replace(/^\[|\]$/g, "");
@@ -205,11 +239,14 @@ export function isPrivateHost(hostname) {
 /// bare-host shorthand: `{ hostname: "example.com" }` and
 /// `{ hostname: "*.example.com" }` are separate patterns, as they are in
 /// URLPattern itself.
-export function compilePattern(pattern) {
+export function compilePattern(pattern: unknown): UrlTest | null {
   const input = typeof pattern === "string" ? pattern.trim() : pattern;
+  if (!input || (typeof input !== "string" && typeof input !== "object")) {
+    return null;
+  }
   try {
-    const compiled = new URLPattern(input);
-    return (url) => compiled.test(url);
+    const compiled = new URLPattern(input as UrlPatternInput);
+    return (url: string) => compiled.test(url);
   } catch (_) {
     return null;
   }
@@ -217,11 +254,11 @@ export function compilePattern(pattern) {
 
 /// A pattern as it should appear in a message. Objects would otherwise render as
 /// `[object Object]`.
-export function patternLabel(pattern) {
+export function patternLabel(pattern: UrlPatternInput): string {
   return typeof pattern === "string" ? pattern : JSON.stringify(pattern);
 }
 
-export function matchingPattern(list, url) {
+export function matchingPattern(list: string[], url: string): string | null {
   for (const pattern of list) {
     const test = compilePattern(pattern);
     if (test && test(url)) return pattern;
@@ -231,7 +268,7 @@ export function matchingPattern(list, url) {
 
 /// Decides whether a URL is eligible for automatic capture. The manual button
 /// bypasses this on purpose; filters govern the unattended path only.
-export function evaluate(settings, rawUrl) {
+export function evaluate(settings: Settings, rawUrl: unknown): Verdict {
   if (!settings.autoCapture) {
     return { allowed: false, reason: "auto-capture is off" };
   }
@@ -268,13 +305,14 @@ export function evaluate(settings, rawUrl) {
 
 // chrome.storage.session clears when the browser closes, which is exactly the
 // lifetime we want for "already captured in this session".
-const memorySeen = new Map();
+const memorySeen = new Map<string, number>();
 
-async function readSeen() {
+async function readSeen(): Promise<Record<string, number>> {
   try {
     const stored = await chrome.storage.session.get(SEEN_KEY);
-    if (stored[SEEN_KEY] && typeof stored[SEEN_KEY] === "object") {
-      return stored[SEEN_KEY];
+    const value = stored[SEEN_KEY];
+    if (value && typeof value === "object") {
+      return value as Record<string, number>;
     }
   } catch (_) {
     // Older Chrome or no session storage: fall back to the in-memory map.
@@ -282,7 +320,7 @@ async function readSeen() {
   return Object.fromEntries(memorySeen);
 }
 
-async function writeSeen(seen) {
+async function writeSeen(seen: Record<string, number>): Promise<void> {
   try {
     await chrome.storage.session.set({ [SEEN_KEY]: seen });
   } catch (_) {
@@ -292,7 +330,10 @@ async function writeSeen(seen) {
   for (const [key, value] of Object.entries(seen)) memorySeen.set(key, value);
 }
 
-export async function seenRecently(url, minutes) {
+export async function seenRecently(
+  url: string,
+  minutes: number,
+): Promise<boolean> {
   if (!url) return false;
   const seen = await readSeen();
   const at = seen[url];
@@ -301,7 +342,7 @@ export async function seenRecently(url, minutes) {
   return Date.now() - at < minutes * 60_000;
 }
 
-export async function markSeen(url) {
+export async function markSeen(url: string): Promise<void> {
   if (!url) return;
   const seen = await readSeen();
   seen[url] = Date.now();
@@ -316,13 +357,14 @@ export async function markSeen(url) {
 
 // The last automatic skip, per URL, so the popup can explain a page that looks
 // readable but was not captured. This is session state, not a setting.
-const memorySkips = new Map();
+const memorySkips = new Map<string, SkipEntry>();
 
-async function readSkips() {
+async function readSkips(): Promise<Record<string, SkipEntry>> {
   try {
     const stored = await chrome.storage.session.get(SKIP_KEY);
-    if (stored[SKIP_KEY] && typeof stored[SKIP_KEY] === "object") {
-      return stored[SKIP_KEY];
+    const value = stored[SKIP_KEY];
+    if (value && typeof value === "object") {
+      return value as Record<string, SkipEntry>;
     }
   } catch (_) {
     // Fall back to memory.
@@ -330,7 +372,7 @@ async function readSkips() {
   return Object.fromEntries(memorySkips);
 }
 
-async function writeSkips(skips) {
+async function writeSkips(skips: Record<string, SkipEntry>): Promise<void> {
   try {
     await chrome.storage.session.set({ [SKIP_KEY]: skips });
   } catch (_) {
@@ -340,7 +382,7 @@ async function writeSkips(skips) {
   for (const [key, value] of Object.entries(skips)) memorySkips.set(key, value);
 }
 
-export async function markSkipped(url, reason) {
+export async function markSkipped(url: string, reason: string): Promise<void> {
   if (!url) return;
   const skips = await readSkips();
   skips[url] = { at: Date.now(), reason: String(reason || "").slice(0, 160) };
@@ -352,7 +394,7 @@ export async function markSkipped(url, reason) {
   await writeSkips(pruned);
 }
 
-export async function readSkipped(url) {
+export async function readSkipped(url: string): Promise<SkipEntry | null> {
   if (!url) return null;
   const skips = await readSkips();
   const entry = skips[url];
@@ -361,7 +403,7 @@ export async function readSkipped(url) {
   return entry;
 }
 
-export async function clearSkipped(url) {
+export async function clearSkipped(url: string): Promise<void> {
   if (!url) return;
   const skips = await readSkips();
   if (!(url in skips)) return;
@@ -369,7 +411,7 @@ export async function clearSkipped(url) {
   await writeSkips(skips);
 }
 
-export async function recordLast(entry) {
+export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> {
   try {
     await chrome.storage.local.set({ [LAST_KEY]: { ...entry, at: Date.now() } });
   } catch (_) {
@@ -377,11 +419,11 @@ export async function recordLast(entry) {
   }
 }
 
-export async function readLast() {
+export async function readLast(): Promise<LastCapture | null> {
   try {
     const stored = await chrome.storage.local.get(LAST_KEY);
     const last = stored[LAST_KEY];
-    return last && typeof last === "object" ? last : null;
+    return last && typeof last === "object" ? (last as LastCapture) : null;
   } catch (_) {
     return null;
   }

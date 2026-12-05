@@ -4,8 +4,10 @@
 // be self-contained. Keeping the error translation here means every adapter fails
 // with the same readable message when a page cannot be scripted.
 
-export function friendlyError(error) {
-  const message = String((error && error.message) || error);
+export function friendlyError(error: unknown): Error {
+  const message = String(
+    (error && (error as Error).message) || error,
+  );
   if (
     /cannot access|the extensions gallery cannot be scripted|cannot be scripted|missing host permission/i.test(
       message,
@@ -16,16 +18,26 @@ export function friendlyError(error) {
   return new Error(message);
 }
 
-export async function runInTab(tabId, func, args, world) {
+export async function runInTab<T>(
+  tabId: number,
+  func: (...args: any[]) => T | Promise<T>,
+  args: unknown[] | null,
+  world: "MAIN" | "ISOLATED" | null,
+): Promise<T> {
   if (!Number.isInteger(tabId)) {
     throw new Error("No active tab.");
   }
-  let results;
+  let results: chrome.scripting.InjectionResult<Awaited<T>>[];
   try {
-    const target = { tabId };
-    const options = { target, func, args: args || [] };
-    if (world) options.world = world;
-    results = await chrome.scripting.executeScript(options);
+    const options = {
+      target: { tabId },
+      func,
+      args: args || [],
+      ...(world ? { world } : {}),
+    };
+    results = (await chrome.scripting.executeScript(
+      options as any,
+    )) as chrome.scripting.InjectionResult<Awaited<T>>[];
   } catch (error) {
     throw friendlyError(error);
   }
