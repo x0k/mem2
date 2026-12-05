@@ -158,7 +158,7 @@ impl Authenticator {
     /// A concrete JWKS lets authentication be tested without a network or an
     /// identity provider. Only tests call this.
     #[cfg(test)]
-    fn oidc_for_tests(issuer: &str, audience: &str) -> Self {
+    pub(crate) fn oidc_for_tests(issuer: &str, audience: &str) -> Self {
         let jwks: JwkSet =
             serde_json::from_str(TEST_JWKS).expect("the embedded test JWKS is valid");
         Self {
@@ -571,14 +571,38 @@ const TEST_JWKS: &str = r#"{
   }]
 }"#;
 
+/// Helpers shared by this module's tests and the HTTP-layer tests, which
+/// exercise OIDC through the real middleware without a network.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
     use jsonwebtoken::{EncodingKey, Header as JwtHeader, encode};
-    use std::collections::HashMap;
 
-    const ISSUER: &str = "https://id.example.test";
-    const AUDIENCE: &str = "mem2";
+    pub(crate) const ISSUER: &str = "https://id.example.test";
+    pub(crate) const AUDIENCE: &str = "mem2";
+
+    pub(crate) fn signed(issuer: &str, audience: &str, expires_at: u64, subject: &str) -> String {
+        let mut header = JwtHeader::new(Algorithm::RS256);
+        header.kid = Some("test-key".to_string());
+        let claims = serde_json::json!({
+            "iss": issuer,
+            "aud": audience,
+            "sub": subject,
+            "exp": expires_at,
+            "name": "Roman",
+        });
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(TEST_KEY_DER)
+            .unwrap();
+        encode(&header, &claims, &EncodingKey::from_rsa_der(&der)).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{AUDIENCE, ISSUER, signed};
+    use super::*;
+    use std::collections::HashMap;
 
     fn config(pairs: &[(&str, &str)]) -> Config {
         let map: HashMap<String, String> = pairs
@@ -594,22 +618,6 @@ mod tests {
             headers.insert(*name, value.parse().unwrap());
         }
         headers
-    }
-
-    fn signed(issuer: &str, audience: &str, expires_at: u64, subject: &str) -> String {
-        let mut header = JwtHeader::new(Algorithm::RS256);
-        header.kid = Some("test-key".to_string());
-        let claims = serde_json::json!({
-            "iss": issuer,
-            "aud": audience,
-            "sub": subject,
-            "exp": expires_at,
-            "name": "Roman",
-        });
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(TEST_KEY_DER)
-            .unwrap();
-        encode(&header, &claims, &EncodingKey::from_rsa_der(&der)).unwrap()
     }
 
     #[tokio::test]

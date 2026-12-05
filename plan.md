@@ -67,8 +67,8 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 - [x] Add a workflow running `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build --release` on push and PR.
 - [x] Add frontend checks (`pnpm --filter mem2-web run check`, `pnpm --filter mem2-web run build`) and extension checks (`pnpm run typecheck`, `pnpm run build`, Vitest in `extension/`).
-- [ ] Run `tests/e2e.rs` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
-- [ ] Build and smoke-test the Docker image; cache Cargo and pnpm dependencies between runs.
+- [x] Run `tests/e2e.rs` in CI against both SQLite and Postgres, with OIDC/forward-auth modes covered by integration tests.
+- [x] Build and smoke-test the Docker image; cache Cargo and pnpm dependencies between runs.
 
 ## 8. Releases
 

@@ -7,12 +7,79 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        # pgvector is not in the official Postgres image; pg_trgm is bundled.
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mem2_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The e2e and conformance suites truncate tables, so they get a database
+      # each and can run in parallel.
+      MEM2_E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/mem2_e2e
+      MEM2_TEST_POSTGRES: postgres://postgres:postgres@localhost:5432/mem2_conformance
     steps:
       - uses: actions/checkout@v4
+      - run: docker exec ${{ job.services.postgres.id }} createdb -U postgres mem2_conformance
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # Tests run the built binary against SQLite and Postgres; the Postgres
+      # half is skipped unless MEM2_E2E_DATABASE_URL is set above.
       - run: cargo test --locked --all-targets
       - run: cargo build --release --locked
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: mem2:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test the image
+        run: |
+          set -euxo pipefail
+          trap 'docker logs mem2-ci || true; docker rm --force mem2-ci || true' EXIT
+
+          docker run --detach --name mem2-ci \
+            --env MEM2_TOKEN=ci-smoke-token \
+            --publish 127.0.0.1:8799:8799 \
+            mem2:ci
+
+          for _ in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8799/health >/tmp/mem2-health.json; then
+              break
+            fi
+            sleep 2
+          done
+
+          grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' /tmp/mem2-health.json
+          curl --fail --silent http://127.0.0.1:8799/ \
+            | grep -q 'name="mem2-token-required" content="true"'
+
+          # The image's own HEALTHCHECK uses `mem2 --healthcheck`; wait for the
+          # first interval so a broken exec check fails the job.
+          for _ in $(seq 1 60); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' mem2-ci)
+            [ "$status" = healthy ] && break
+            [ "$status" = unhealthy ] && exit 1
+            sleep 2
+          done
+          [ "$status" = healthy ]

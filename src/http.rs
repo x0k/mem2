@@ -1648,6 +1648,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn oidc_tokens_authenticate_through_the_middleware() {
+        use crate::auth::test_support::{AUDIENCE, ISSUER, signed};
+
+        let cfg = config(&[
+            ("MEM2_AUTH_MODE", "oidc"),
+            ("MEM2_OIDC_ISSUER", ISSUER),
+            ("MEM2_OIDC_AUDIENCE", AUDIENCE),
+            ("MEM2_OIDC_CLIENT_ID", "mem2-web"),
+        ]);
+        let app = router(
+            state(cfg, Deterministic::ok())
+                .with_auth(Authenticator::oidc_for_tests(ISSUER, AUDIENCE)),
+        );
+
+        let token = signed(
+            ISSUER,
+            AUDIENCE,
+            jsonwebtoken::get_current_timestamp() + 600,
+            "alice",
+        );
+        let allowed = call(&app, with_token("GET", "/tags", &token)).await;
+        assert_eq!(allowed.status(), StatusCode::OK);
+
+        // A non-JWT never reaches a handler.
+        let refused = call(&app, with_token("GET", "/tags", "not-a-jwt")).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn two_users_capture_the_same_url_and_cannot_read_each_other() {
         let cfg = config(&[
             ("MEM2_AUTH_MODE", "forward-auth"),
