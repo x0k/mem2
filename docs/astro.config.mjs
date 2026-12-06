@@ -1,6 +1,9 @@
 // @ts-check
+import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+
+import baseLinks from "./base-links.mjs";
 
 // GitHub Pages serves a project site under `/<repo>/`, so the deploy workflow
 // fills these from `actions/configure-pages`. Local builds leave them unset and
@@ -8,6 +11,13 @@ import { defineConfig } from "astro/config";
 export default defineConfig({
   site: process.env.DOCS_SITE || undefined,
   base: process.env.DOCS_BASE || undefined,
+  markdown: {
+    // Root-absolute links in the content, e.g. `[API](/api/)`. Starlight adds
+    // its own mdast and hast plugins to this processor.
+    processor: satteri({
+      mdastPlugins: [baseLinks(process.env.DOCS_BASE || "")],
+    }),
+  },
   integrations: [
     starlight({
       title: "mem2",
