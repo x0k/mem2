@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::capture::{CaptureOutcome, Prepared};
-use crate::config::Config;
+use crate::config::{Config, Topic};
 use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
@@ -184,7 +184,7 @@ type Migration = fn(&Connection, &Expect) -> Result<()>;
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new entry instead of editing this one, so existing databases keep
 /// a real upgrade path.
-const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1)];
+const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1), (2, migration_2)];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
     conn.execute_batch(SCHEMA).context("create sqlite schema")?;
@@ -192,6 +192,78 @@ fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
         .context("create chunk_vec")?;
     set_meta(conn, KEY_EMBEDDING_MODEL, &expect.model)?;
     set_meta(conn, KEY_EMBEDDING_DIM, &expect.dim.to_string())?;
+    Ok(())
+}
+
+/// Per-user topic lists. `MEM2_TOPICS` is only the seed for a user who has not
+/// chosen a list yet; the tag worker reads the owner's rows, not the config.
+///
+/// Manual tags (`kind = 'user'`) are retired here: their labels join the owner's
+/// topic list and the documents keep them as ordinary `topic` tags.
+fn migration_2(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE user_topic (
+           user_id     INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+           label       TEXT    NOT NULL,
+           description TEXT    NOT NULL,
+           position    INTEGER NOT NULL,
+           PRIMARY KEY (user_id, label)
+         );
+         CREATE INDEX user_topic_order ON user_topic (user_id, position);
+         ALTER TABLE user ADD COLUMN topics_seeded INTEGER NOT NULL DEFAULT 0;",
+    )
+    .context("create user_topic")?;
+
+    let manual = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT d.user_id, t.document_id, t.label, t.created_at
+                 FROM document_tag t JOIN document d ON d.id = t.document_id
+                 WHERE t.kind = 'user'",
+            )
+            .context("prepare manual tag read")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .context("read manual tags")?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .context("collect manual tags")?
+    };
+
+    let mut positions: HashMap<i64, i64> = HashMap::new();
+    for (user_id, document_id, raw, created_at) in manual {
+        let Some(label) = crate::config::normalize_topic_label(&raw) else {
+            continue;
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO document_tag (document_id, kind, label, created_at)
+             VALUES (?1, 'topic', ?2, ?3)",
+            rusqlite::params![document_id, label, created_at],
+        )
+        .context("convert manual tag")?;
+        let next = positions.entry(user_id).or_insert(0);
+        if *next >= crate::config::MAX_TOPICS as i64 {
+            continue;
+        }
+        let added = conn
+            .execute(
+                "INSERT OR IGNORE INTO user_topic (user_id, label, description, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![user_id, label, label, 1000 + *next],
+            )
+            .context("add former manual tag to topics")?;
+        if added > 0 {
+            *next += 1;
+        }
+    }
+    conn.execute("DELETE FROM document_tag WHERE kind = 'user'", [])
+        .context("drop manual tags")?;
     Ok(())
 }
 
@@ -677,6 +749,23 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::tags_for(conn, user_id, &ids)).await
     }
 
+    async fn list_topics(&self, user_id: i64, defaults: Vec<Topic>) -> Result<Vec<Topic>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::ensure_topics(conn, user_id, &defaults)
+        })
+        .await
+    }
+
+    async fn replace_topics(&self, user_id: i64, topics: Vec<Topic>) -> Result<Vec<Topic>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::replace_topics(conn, user_id, &topics)?;
+            store::list_topics(conn, user_id)
+        })
+        .await
+    }
+
     async fn rename_tag(
         &self,
         user_id: i64,
@@ -695,34 +784,6 @@ impl Store for SqliteStore {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
             store::delete_tag(conn, user_id, &kind, &label)
-        })
-        .await
-    }
-
-    async fn add_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::add_document_tag(conn, user_id, &document_id, &kind, &label)
-        })
-        .await
-    }
-
-    async fn remove_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::remove_document_tag(conn, user_id, &document_id, &kind, &label)
         })
         .await
     }
@@ -844,6 +905,51 @@ mod tests {
         assert_eq!(
             get_meta(&conn, KEY_EMBEDDING_DIM).unwrap().as_deref(),
             Some("8")
+        );
+    }
+
+    #[test]
+    fn migration_2_turns_manual_tags_into_topics() {
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migration_1(&conn, &expect(8)).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "1").unwrap();
+        conn.execute(
+            "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at)
+             VALUES ('d1', 1, 1, 'x', 'h', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO document_tag (document_id, kind, label, created_at)
+             VALUES ('d1', 'user', 'Machine Learning!', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn, &expect(8)).unwrap();
+
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+        let tag: (String, String) = conn
+            .query_row(
+                "SELECT kind, label FROM document_tag WHERE document_id = 'd1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tag, ("topic".into(), "machine-learning".into()));
+        let topic: (String, String) = conn
+            .query_row(
+                "SELECT label, description FROM user_topic WHERE user_id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            topic,
+            ("machine-learning".into(), "machine-learning".into())
         );
     }
 

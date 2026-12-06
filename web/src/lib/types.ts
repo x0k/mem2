@@ -29,6 +29,11 @@ export interface TagCount extends Tag {
   count: number;
 }
 
+export interface Topic {
+  label: string;
+  description: string;
+}
+
 export interface Hit {
   document_id: string;
   seq: number;

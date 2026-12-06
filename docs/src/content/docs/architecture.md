@@ -106,8 +106,12 @@ recapture are identical on both backends.
   one queue row per document, and `(tag_state, tag_after)` is its index.
 - `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
   `kind` is `topic|durability|language`; `label` is the filter value, indexed with
-  `document_id` for `?tag=`. Labels are a closed set (config topics plus the fixed
-  durability/language lists), so the model cannot invent filter values.
+  `document_id` for `?tag=`. Labels are a closed set (the owner's topic list plus
+  the fixed durability/language lists), so the model cannot invent filter values.
+- `user_topic` — `(user_id, label)` primary key with a `position` for display
+  order. A user's list starts as a copy of `MEM2_TOPICS`; `user.topics_seeded`
+  records that the copy happened, so deleting a default topic does not bring it
+  back. The tagging worker reads the document owner's rows.
 - `chunk` — one row per chunk, `status` doubles as the embedding queue
   (`pending → running → embedded`, `running → failed → dead` at 8 attempts).
   Keeping the queue beside the text avoids a second copy of every chunk and makes
@@ -282,8 +286,9 @@ incremented in the claim transaction), sends the title, URL and first
 `MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and stores the answers in
 `document_tag`:
 
-- **topic** — one of `MEM2_TOPICS` (default technology, science, health, money,
-  culture, other);
+- **topic** — one of the document owner's `user_topic` labels (a new user starts
+  with the `MEM2_TOPICS` defaults: technology, science, health, money, culture,
+  other);
 - **durability** — `evergreen` or `ephemeral`;
 - **language** — English, German, French, Spanish, Russian, Chinese, or other.
 
@@ -292,10 +297,11 @@ answer is validated against the closed set before it is stored; an unknown topic
 a failed attempt, not a new label. Failures back off `30 s / 2 min / 10 min /
 30 min` and the document is `dead` after 5 attempts. On success the write carries
 the `body_hash` that was claimed: a capture that refreshed the body in the meantime
-has already reset the document and cleared its generated tags, and the stale result
-must not resurrect them. Tags with `kind = 'user'` are the user's own and survive
-both a recapture and a new tagging pass. At startup `store::reset_running_tags` requeues claims interrupted
-by a crash, just as `reset_running` does for chunks.
+has already reset the document and cleared its tags, and the stale result must not
+resurrect them. Every tagging pass replaces all of the document's labels; the
+topic list is the only user-managed vocabulary. At startup
+`store::reset_running_tags` requeues claims interrupted by a crash, just as
+`reset_running` does for chunks.
 
 Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
 `MEM2_TAGGING=0`, the worker is simply not started; `GET /tags` still answers, with
@@ -342,9 +348,9 @@ a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SEC
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
 | `GET /tags` | auth | tag labels and document counts |
 | `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
+| `GET /topics`, `PUT /topics` | auth | read or replace the caller's topic list |
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200 |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
-| `POST /documents/{id}/tags`, `DELETE /documents/{id}/tags` | auth | add or remove a manual (`kind=user`) tag |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
 | `GET /api/session` | open | rotate and return the CSRF token for an existing session |
 | `DELETE /api/session` | open | delete the session row and clear the cookie |

@@ -16,7 +16,7 @@ use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Row};
 
 use crate::capture::{CaptureOutcome, Prepared};
-use crate::config::Config;
+use crate::config::{Config, Topic};
 use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
@@ -89,7 +89,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1];
+const MIGRATIONS: &[i64] = &[1, 2];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -154,6 +154,76 @@ async fn apply_migration(
                 .context("create postgres schema")?;
             set_meta_tx(tx, KEY_EMBEDDING_MODEL, &expect.model).await?;
             set_meta_tx(tx, KEY_EMBEDDING_DIM, &expect.dim.to_string()).await?;
+        }
+        2 => {
+            sqlx::raw_sql(
+                "CREATE TABLE user_topic (
+                   user_id     bigint  NOT NULL REFERENCES \"user\" (id) ON DELETE CASCADE,
+                   label       text    NOT NULL,
+                   description text    NOT NULL,
+                   position    integer NOT NULL,
+                   PRIMARY KEY (user_id, label)
+                 );
+                 CREATE INDEX user_topic_order ON user_topic (user_id, position);
+                 ALTER TABLE \"user\" ADD COLUMN topics_seeded boolean NOT NULL DEFAULT false;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("create user_topic")?;
+
+            // Manual tags become topics: the label joins the owner's list and the
+            // documents keep it as a regular topic tag.
+            let manual = sqlx::query(
+                "SELECT d.user_id, t.document_id, t.label, t.created_at
+                 FROM document_tag t JOIN document d ON d.id = t.document_id
+                 WHERE t.kind = 'user'",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read manual tags")?;
+            let mut positions: HashMap<i64, i64> = HashMap::new();
+            for row in manual {
+                let user_id: i64 = row.try_get("user_id")?;
+                let document_id: String = row.try_get("document_id")?;
+                let raw: String = row.try_get("label")?;
+                let created_at: String = row.try_get("created_at")?;
+                let Some(label) = crate::config::normalize_topic_label(&raw) else {
+                    continue;
+                };
+                sqlx::query(
+                    "INSERT INTO document_tag (document_id, kind, label, created_at)
+                     VALUES ($1, 'topic', $2, $3) ON CONFLICT DO NOTHING",
+                )
+                .bind(&document_id)
+                .bind(&label)
+                .bind(&created_at)
+                .execute(&mut **tx)
+                .await
+                .context("convert manual tag")?;
+                let next = positions.entry(user_id).or_insert(0);
+                if *next >= crate::config::MAX_TOPICS as i64 {
+                    continue;
+                }
+                let added = sqlx::query(
+                    "INSERT INTO user_topic (user_id, label, description, position)
+                     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                )
+                .bind(user_id)
+                .bind(&label)
+                .bind(&label)
+                .bind(1000 + *next)
+                .execute(&mut **tx)
+                .await
+                .context("add former manual tag to topics")?
+                .rows_affected();
+                if added > 0 {
+                    *next += 1;
+                }
+            }
+            sqlx::query("DELETE FROM document_tag WHERE kind = 'user'")
+                .execute(&mut **tx)
+                .await
+                .context("drop manual tags")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1000,6 +1070,71 @@ impl Store for PostgresStore {
         tags_for(&self.pool, user_id, &ids).await
     }
 
+    async fn list_topics(&self, user_id: i64, defaults: Vec<Topic>) -> Result<Vec<Topic>> {
+        let seeded: bool = sqlx::query_scalar("SELECT topics_seeded FROM \"user\" WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("read topic seed marker")?
+            .unwrap_or(false);
+        if seeded {
+            return query_topics(&self.pool, user_id).await;
+        }
+
+        let existing = query_topics(&self.pool, user_id).await?;
+        let room = crate::config::MAX_TOPICS.saturating_sub(existing.len());
+        let mut tx = self.pool.begin().await.context("begin topic seed")?;
+        for (offset, topic) in defaults.iter().take(room).enumerate() {
+            sqlx::query(
+                "INSERT INTO user_topic (user_id, label, description, position)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            )
+            .bind(user_id)
+            .bind(&topic.label)
+            .bind(&topic.description)
+            .bind((existing.len() + offset) as i32)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("seed topic {}", topic.label))?;
+        }
+        sqlx::query("UPDATE \"user\" SET topics_seeded = true WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("mark topics seeded")?;
+        tx.commit().await.context("commit topic seed")?;
+        query_topics(&self.pool, user_id).await
+    }
+
+    async fn replace_topics(&self, user_id: i64, topics: Vec<Topic>) -> Result<Vec<Topic>> {
+        let mut tx = self.pool.begin().await.context("begin topic replace")?;
+        sqlx::query("DELETE FROM user_topic WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("clear topics")?;
+        for (position, topic) in topics.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO user_topic (user_id, label, description, position)
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(user_id)
+            .bind(&topic.label)
+            .bind(&topic.description)
+            .bind(position as i32)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("insert topic {}", topic.label))?;
+        }
+        sqlx::query("UPDATE \"user\" SET topics_seeded = true WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("mark topics seeded")?;
+        tx.commit().await.context("commit topic replace")?;
+        query_topics(&self.pool, user_id).await
+    }
+
     async fn rename_tag(
         &self,
         user_id: i64,
@@ -1055,65 +1190,10 @@ impl Store for PostgresStore {
         Ok(changed)
     }
 
-    async fn add_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool> {
-        let owned: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM document WHERE id = $1 AND user_id = $2)",
-        )
-        .bind(&document_id)
-        .bind(user_id)
-        .fetch_one(&self.pool)
-        .await
-        .context("check document owner")?;
-        if !owned {
-            return Ok(false);
-        }
-        sqlx::query(
-            "INSERT INTO document_tag (document_id, kind, label, created_at)
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        )
-        .bind(&document_id)
-        .bind(&kind)
-        .bind(&label)
-        .bind(crate::time::now_iso())
-        .execute(&self.pool)
-        .await
-        .context("insert manual tag")?;
-        Ok(true)
-    }
-
-    async fn remove_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool> {
-        let changed = sqlx::query(
-            "DELETE FROM document_tag t USING document d
-             WHERE t.document_id = d.id AND d.user_id = $1
-               AND t.document_id = $2 AND t.kind = $3 AND t.label = $4",
-        )
-        .bind(user_id)
-        .bind(&document_id)
-        .bind(&kind)
-        .bind(&label)
-        .execute(&self.pool)
-        .await
-        .context("delete manual tag")?
-        .rows_affected();
-        Ok(changed > 0)
-    }
-
     async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
         let mut tx = self.pool.begin().await.context("begin tag claim")?;
         let rows = sqlx::query(
-            "SELECT id, body, body_hash, title, url, tag_attempts FROM document
+            "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
              WHERE tag_state IN ('pending', 'failed')
                AND (tag_after IS NULL OR tag_after <= $1)
              ORDER BY seq DESC LIMIT $2
@@ -1129,6 +1209,7 @@ impl Store for PostgresStore {
             .map(|row| {
                 Ok(PendingTag {
                     document_id: row.try_get("id")?,
+                    user_id: row.try_get("user_id")?,
                     body: row.try_get("body")?,
                     body_hash: row.try_get("body_hash")?,
                     title: row.try_get("title")?,
@@ -1171,14 +1252,14 @@ impl Store for PostgresStore {
             tx.commit().await.context("commit skipped tag finish")?;
             return Ok(false);
         }
-        // Manual tags are the user's own; a new tagging pass only replaces the
-        // labels the worker derives from the body.
-        sqlx::query("DELETE FROM document_tag WHERE document_id = $1 AND kind <> 'user'")
+        // A tagging pass replaces every label on the document; the topic list is
+        // the only user-managed vocabulary.
+        sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
             .bind(&document_id)
             .execute(&mut *tx)
             .await?;
         let now = crate::time::now_iso();
-        for tag in tags.iter().filter(|tag| tag.kind != "user") {
+        for tag in tags {
             sqlx::query(
                 "INSERT INTO document_tag (document_id, kind, label, created_at)
                  VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -1508,7 +1589,7 @@ async fn insert_rows(
 ) -> Result<()> {
     let now = crate::time::now_iso();
     let words = crate::chunk::word_count(&prepared.body) as i64;
-    sqlx::query("DELETE FROM document_tag WHERE document_id = $1 AND kind <> 'user'")
+    sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
@@ -1666,6 +1747,26 @@ async fn tags_for(
             });
     }
     Ok(out)
+}
+
+async fn query_topics(pool: &PgPool, user_id: i64) -> Result<Vec<Topic>> {
+    let rows = sqlx::query(
+        "SELECT label, description FROM user_topic
+         WHERE user_id = $1
+         ORDER BY position, label",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .context("list topics")?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(Topic {
+                label: row.try_get("label")?,
+                description: row.try_get("description")?,
+            })
+        })
+        .collect()
 }
 
 async fn refresh_embedded_count(

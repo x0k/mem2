@@ -3,6 +3,7 @@
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
+  import TopicsPanel from "#lib/components/TopicsPanel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import type { TagCount } from "#lib/types.ts";
@@ -97,6 +98,8 @@
   }
 </script>
 
+<TopicsPanel />
+
 <Panel>
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h1 class="text-lg font-semibold">Tags</h1>
@@ -104,10 +107,8 @@
   </div>
   <p class="text-muted mt-2 text-sm leading-6">
     Tags live on documents, so there is nothing to create here. The tagging worker extracts them on
-    capture and refreshes them on recapture; manual tags (<span
-      class="border-accent/40 text-accent rounded-full border px-2 py-0.5 text-xs">user</span
-    >) are added from a document page and persist. Rename or remove a label here to change it
-    everywhere it appears.
+    capture and refreshes them on recapture, choosing topics from the list above. Rename or remove a
+    label here to change it everywhere it appears.
   </p>
 
   {#if loadError || actionError}
@@ -125,8 +126,8 @@
     <p class="text-muted mt-3 text-sm">loading…</p>
   {:else if tags.length === 0}
     <p class="text-muted mt-3 text-sm">
-      No tags yet. Capture a page and let the tagging worker run, or open a document and add a
-      manual tag there.
+      No tags yet. Capture a page and let the tagging worker run. Add topic labels above to shape
+      what it can choose.
     </p>
   {:else}
     <div class="mt-4 overflow-x-auto">

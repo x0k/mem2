@@ -65,11 +65,39 @@ pub const DEFAULT_TOPICS: &[&str] = &[
     "other",
 ];
 
+/// A user's topic list has to stay small enough for the model prompt and large
+/// enough to be useful. Both limits are enforced by `MEM2_TOPICS` parsing, the
+/// HTTP API and the editor.
+pub const MIN_TOPICS: usize = 2;
+pub const MAX_TOPICS: usize = 12;
+
 /// One topic label and the description the model sees for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Topic {
     pub label: String,
+    #[serde(default)]
     pub description: String,
+}
+
+/// Coerces a free-form label (such as a former manual tag) into a topic label:
+/// lowercase, ASCII letters/digits/`-`/`_`, at most 32 characters. Returns `None`
+/// when nothing usable is left.
+pub fn normalize_topic_label(raw: &str) -> Option<String> {
+    let mut label = String::new();
+    for c in raw.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        let c = if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '-'
+        };
+        if label.len() == 32 {
+            break;
+        }
+        label.push(c);
+    }
+    let label = label.trim_matches('-');
+    (!label.is_empty()).then(|| label.to_string())
 }
 
 /// How much the capture path may ask the decision model.
@@ -665,9 +693,9 @@ fn parse_topics(raw: Option<String>) -> Result<Vec<Topic>> {
         }
         out.push(Topic { label, description });
     }
-    if !(2..=12).contains(&out.len()) {
+    if !(MIN_TOPICS..=MAX_TOPICS).contains(&out.len()) {
         bail!(
-            "MEM2_TOPICS must contain 2 to 12 entries (got {})",
+            "MEM2_TOPICS must contain {MIN_TOPICS} to {MAX_TOPICS} entries (got {})",
             out.len()
         );
     }

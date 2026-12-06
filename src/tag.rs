@@ -19,7 +19,7 @@
 //!   body and resets the document to `pending` while the decisions call is in
 //!   flight; without that check the worker would attach labels for the old text.
 
-use crate::config::Config;
+use crate::config::{Config, Topic};
 use crate::embed::{redact, trunc};
 use crate::persistence::Store;
 use crate::store::{PendingTag, Tag};
@@ -159,11 +159,11 @@ impl DecisionSource for DecisionsClient {
     }
 }
 
-/// Builds the three questions from the configured topic list.
-pub fn questions(cfg: &Config) -> serde_json::Value {
-    let mut topics = serde_json::Map::new();
-    for topic in &cfg.topics {
-        topics.insert(
+/// Builds the three questions from the caller's topic list.
+pub fn questions(topics: &[Topic]) -> serde_json::Value {
+    let mut topics_json = serde_json::Map::new();
+    for topic in topics {
+        topics_json.insert(
             topic.label.clone(),
             serde_json::Value::String(topic.description.clone()),
         );
@@ -172,8 +172,12 @@ pub fn questions(cfg: &Config) -> serde_json::Value {
     serde_json::json!({
         "topic": {
             "type": "choice",
-            "instructions": "Choose the single main topic of this captured text. Pick the closest label; use `other` only when none of the topics fit.",
-            "criteria": topics,
+            "instructions": if topics.iter().any(|topic| topic.label == "other") {
+                "Choose the single main topic of this captured text. Pick the closest label; use `other` only when none of the topics fit."
+            } else {
+                "Choose the single main topic of this captured text. Pick the closest label."
+            },
+            "criteria": topics_json,
         },
         "durability": {
             "type": "choice",
@@ -216,11 +220,11 @@ pub fn state(doc: &PendingTag, max_chars: usize) -> serde_json::Value {
 /// Turns provider answers into tags, rejecting labels that are not in the fixed
 /// sets. A missing optional answer is fine; a missing or unknown topic is an error,
 /// because a document with no topic is not usefully tagged and worth retrying.
-pub fn answers_to_tags(cfg: &Config, answers: &Answers) -> Result<Vec<Tag>> {
+pub fn answers_to_tags(topics: &[Topic], answers: &Answers) -> Result<Vec<Tag>> {
     let topic = answers
         .get("topic")
         .ok_or_else(|| anyhow!("decisions response has no topic answer"))?;
-    if !cfg.topics.iter().any(|t| t.label == *topic) {
+    if !topics.iter().any(|t| t.label == *topic) {
         bail!("decisions returned an unknown topic {topic:?}");
     }
     let mut tags = vec![Tag {
@@ -308,8 +312,19 @@ impl<D: DecisionSource> Worker<D> {
         let mut stored = 0;
 
         for doc in claimed {
+            let topics = match self
+                .store
+                .list_topics(doc.user_id, self.cfg.topics.clone())
+                .await
+            {
+                Ok(topics) => topics,
+                Err(e) => {
+                    self.fail(&doc, &e).await?;
+                    continue;
+                }
+            };
             let state = state(&doc, self.cfg.tag_max_chars);
-            let questions = questions(&self.cfg);
+            let questions = questions(&topics);
             let answers = match self.decisions.decide(state, questions).await {
                 Ok(answers) => answers,
                 Err(e) => {
@@ -318,7 +333,7 @@ impl<D: DecisionSource> Worker<D> {
                 }
             };
 
-            let tags = match answers_to_tags(&self.cfg, &answers) {
+            let tags = match answers_to_tags(&topics, &answers) {
                 Ok(tags) => tags,
                 Err(e) => {
                     self.fail(&doc, &e).await?;
@@ -438,7 +453,8 @@ mod tests {
     #[test]
     fn answers_become_known_tags_only() {
         let cfg = cfg();
-        let tags = answers_to_tags(&cfg, &answer("technology")).unwrap();
+        let topics = &cfg.topics;
+        let tags = answers_to_tags(topics, &answer("technology")).unwrap();
         assert_eq!(
             tags,
             vec![
@@ -457,15 +473,15 @@ mod tests {
             ]
         );
 
-        assert!(answers_to_tags(&cfg, &answer("astrology")).is_err());
+        assert!(answers_to_tags(topics, &answer("astrology")).is_err());
         let mut missing = answer("technology");
         missing.remove("topic");
-        assert!(answers_to_tags(&cfg, &missing).is_err());
+        assert!(answers_to_tags(topics, &missing).is_err());
 
         // An unknown optional label is ignored rather than stored.
         let mut odd = answer("technology");
         odd.insert("language".into(), "klingon".into());
-        let tags = answers_to_tags(&cfg, &odd).unwrap();
+        let tags = answers_to_tags(topics, &odd).unwrap();
         assert!(tags.iter().all(|t| t.label != "klingon"));
     }
 
@@ -498,6 +514,41 @@ mod tests {
             tags.iter()
                 .any(|t| t.kind == "topic" && t.label == "technology")
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_tick_uses_the_document_owners_topics() {
+        let (db, _id) = db_with_document("A post about slow-cooked beans.");
+        let topics = vec![
+            Topic {
+                label: "rust".into(),
+                description: "systems programming".into(),
+            },
+            Topic {
+                label: "cooking".into(),
+                description: "food and recipes".into(),
+            },
+        ];
+        with_conn(&db, move |c| {
+            store::replace_topics(c, store::DEFAULT_USER_ID, &topics)
+        })
+        .await
+        .unwrap();
+
+        let (_tx, rx) = channel();
+        let fake = Fake::new(vec![Ok(answer("cooking"))]);
+        let worker = Worker::new(fake, sqlite_store(db.clone()), cfg(), rx);
+
+        assert_eq!(worker.tick().await.unwrap(), 1);
+        let tags = with_conn(&db, |c| store::list_tags(c, store::DEFAULT_USER_ID))
+            .await
+            .unwrap();
+        assert!(
+            tags.iter()
+                .any(|t| t.kind == "topic" && t.label == "cooking"),
+            "{tags:?}"
+        );
+        assert!(!tags.iter().any(|t| t.label == "technology"));
     }
 
     #[tokio::test(flavor = "current_thread")]
