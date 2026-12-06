@@ -4,12 +4,23 @@ on:
   push:
     tags:
       - "v*"
+  # Normal path: the release PR opened by prepare-release.yml is merged. The
+  # job below creates the tag, so this run does not depend on a tag push. The
+  # tag trigger stays for a manual `knope tag` fallback.
+  pull_request:
+    types: [closed]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   version:
+    # A closed PR only releases when it is the merged `release` branch.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged == true &&
+      github.event.pull_request.head.ref == 'release')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -17,18 +28,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          # The merge commit on main; `github.ref` for a tag push.
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
         with:
           version: 0.23.2
       - id: version
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
           knope check --dry-run
-          actual="$(node -p "require('./package.json').version")"
-          if [ "$actual" != "$version" ]; then
-            echo "tag $GITHUB_REF_NAME does not match package.json version $actual" >&2
-            exit 1
+          if [ "${{ github.event_name }}" = "push" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            actual="$(node -p "require('./package.json').version")"
+            if [ "$actual" != "$version" ]; then
+              echo "tag $GITHUB_REF_NAME does not match package.json version $actual" >&2
+              exit 1
+            fi
+          else
+            # The release PR already bumped the manifests and the changelog.
+            version="$(node -p "require('./package.json').version")"
           fi
           if ! grep -q "^## ${version} (" CHANGELOG.md; then
             echo "CHANGELOG.md has no section for $version" >&2
@@ -47,6 +65,8 @@ jobs:
           - aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -92,6 +112,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -146,6 +168,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -157,10 +181,10 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
-            type=semver,pattern={{major}},enable=${{ !contains(github.ref_name, '-') }}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{version}},value=v${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.version.outputs.version }},enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=semver,pattern={{major}},value=v${{ needs.version.outputs.version }},enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ !contains(needs.version.outputs.version, '-') }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -179,6 +203,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
@@ -203,8 +229,19 @@ jobs:
             exit 1
           fi
           cat RELEASE_CHANGELOG.md .github/release-notes.md > RELEASE_NOTES.md
+      - name: Tag the merge commit
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$version" -m "v$version"
+          # Pushed with GITHUB_TOKEN, so it does not start another release run.
+          git push origin "v$version"
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          tag_name: v${{ needs.version.outputs.version }}
           body_path: RELEASE_NOTES.md
           files: |
             dist/*.tar.gz
@@ -212,4 +249,4 @@ jobs:
             dist/*.crx
             dist/SHA256SUMS
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}

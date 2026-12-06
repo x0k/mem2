@@ -8,7 +8,7 @@ Before `1.0`, the minor digit changes only for breaking releases; every breaking
 change is marked in the release notes. Release tags are `vX.Y.Z`.
 
 One version covers the server, SPA, documentation and browser extension.
-[Knope](https://knope.tech/) lists all seven versioned files in `knope.toml` and
+[Knope](https://knope.tech/) lists all eight versioned files in `knope.toml` and
 fails when they drift:
 
 ```sh
@@ -59,34 +59,16 @@ migration or configuration change.
 
 ## Preparing a release
 
-```sh
-pnpm run release:prepare
-```
+Change files on `main` open the release pull request for you.
+`.github/workflows/prepare-release.yml` runs on every push, and when
+`.changeset/` is not empty it bumps the version on a `release` branch, pushes
+it, and opens or updates a pull request titled `chore: release X.Y.Z`.
 
-This reads and deletes the pending change files, writes the next `CHANGELOG.md`
-section, bumps all seven manifests, and stages the result. Review the staged
-diff, commit it and create the tag:
-
-```sh
-git diff --cached
-git commit -m "release: vX.Y.Z"
-pnpm run release:tag
-git push origin main vX.Y.Z
-```
-
-The first release is the exception: there is no previous tag, so keep the
-current version at `0.1.0` with
-
-```sh
-pnpm run release:prepare --override-version 0.1.0
-```
-
-and use the same commit, tag and push sequence. Later releases use the normal
-command above.
-
-The tag starts `.github/workflows/release.yml`. It runs `knope check --dry-run`,
-verifies that the tag matches `package.json`, and verifies that `CHANGELOG.md`
-has a section for this version. It then publishes:
+The diff is only the new `CHANGELOG.md` section, the eight manifests and the
+deleted change files; the PR body is the changelog entry. Review it like any
+other pull request and merge it. Merging starts `.github/workflows/release.yml`,
+which re-runs `knope check --dry-run`, verifies that `CHANGELOG.md` has a section
+for the version, creates the `vX.Y.Z` tag at the merge commit, and publishes:
 
 | Asset | Contents |
 | --- | --- |
@@ -105,6 +87,29 @@ Download `SHA256SUMS` with the archives and verify them:
 ```sh
 sha256sum --check SHA256SUMS
 ```
+
+The pull request is opened with the repository's `GITHUB_TOKEN`, so two one-time
+settings are required:
+
+- **Settings → Actions → General → Workflow permissions**: enable read and write
+  permissions and **Allow GitHub Actions to create and approve pull requests**.
+- The first CI run on the bot-created pull request starts in "approval required"
+  state; approve it from the merge box, as with a pull request from a fork.
+
+### Manual fallback
+
+If Actions is unavailable, the same commands work locally for any release:
+
+```sh
+pnpm run release:prepare
+git diff --cached
+git commit -m "release: vX.Y.Z"
+pnpm run release:tag
+git push origin main vX.Y.Z
+```
+
+`release.yml` handles a tag push exactly like a merged release pull request,
+except that it skips the tag creation step.
 
 ## Browser extension
 
@@ -152,11 +157,11 @@ share the same id and switching between them keeps settings.
 
 ## Changelog
 
-`CHANGELOG.md` is written by `pnpm run release:prepare`. Knope turns the pending
-change files into a version section, so the change files should read like
-release notes, not like commit messages. Breaking changes, configuration
-changes and backend/auth/tag/migration changes are called out under their own
-headings.
+`CHANGELOG.md` is written by the release workflow (`knope prepare-release`).
+Knope turns the pending change files into a version section, so the change
+files should read like release notes, not like commit messages. Breaking
+changes, configuration changes and backend/auth/tag/migration changes are
+called out under their own headings.
 
 Release notes on GitHub combine that section with
 [`.github/release-notes.md`](https://github.com/x0k/mem2/blob/main/.github/release-notes.md),

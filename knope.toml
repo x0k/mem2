@@ -15,6 +15,7 @@ versioned_files = [
   { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },
+  { path = "flake.nix", regex = 'version = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
 ]
 changelog = "CHANGELOG.md"
 extra_changelog_sections = [
@@ -50,10 +51,45 @@ name = "prepare"
 [[workflows.steps]]
 type = "PrepareRelease"
 
-# `knope tag` creates vX.Y.Z for the prepared version. Push the tag to start
-# the release workflow.
+# `knope prepare-release` is what CI runs on every push to main: it does the
+# same bump on a `release` branch, pushes it and opens (or updates) a pull
+# request. Merging that PR starts the release workflow.
+[[workflows]]
+name = "prepare-release"
+
+[[workflows.steps]]
+type = "Command"
+command = "git switch -C release"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+
+[[workflows.steps]]
+type = "Command"
+command = "git commit -m \"chore: release $version\" && git push --force --set-upstream origin release"
+
+[workflows.steps.variables]
+"$version" = "Version"
+
+[[workflows.steps]]
+type = "CreatePullRequest"
+base = "main"
+
+[workflows.steps.title]
+template = "chore: release $version"
+
+[workflows.steps.body]
+template = "Merging this pull request releases v$version.\n\n$changelog"
+
+# `knope tag` creates vX.Y.Z for the prepared version. Pushing that tag is the
+# manual fallback; normally the merged release pull request creates it.
 [[workflows]]
 name = "tag"
 
 [[workflows.steps]]
 type = "Release"
+
+# Needed by `CreatePullRequest` in the `prepare-release` workflow.
+[github]
+owner = "x0k"
+repo = "mem2"
