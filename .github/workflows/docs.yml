@@ -4,12 +4,19 @@ name: docs
 # GitHub Pages. Enable Pages with "GitHub Actions" as the source once in the
 # repository settings; this workflow cannot flip that switch itself.
 #
-# `release.yml` calls this workflow after every release, so the published site
-# always matches a released version and never shows unreleased changes.
-# `workflow_dispatch` publishes a docs-only fix before the next release.
+# `release.yml` dispatches this workflow for the new tag after the release
+# succeeds, so the published site always matches a released version and never
+# shows unreleased changes. The dispatch runs on `main` because the
+# `github-pages` environment only allows deployments from `main`; the `ref`
+# input picks the tag to build. A manual dispatch (no input) publishes the
+# selected branch, which covers a docs-only fix before the next release.
 on:
-  workflow_call:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to build and deploy (defaults to the dispatch ref)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -27,8 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Build the released commit, not the synthetic pull request merge ref.
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
+          ref: ${{ inputs.ref || github.ref }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

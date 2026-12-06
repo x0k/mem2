@@ -273,11 +273,17 @@ jobs:
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
 
   # Publish the docs for the commit that was just released, after the release
-  # itself succeeded. `workflow_dispatch` on docs.yml covers docs-only fixes.
+  # itself succeeded. The `github-pages` environment only allows deployments
+  # from `main`, so dispatch docs.yml on `main` and pass the new tag as the ref
+  # to build. `workflow_dispatch` on docs.yml covers docs-only fixes.
   docs:
     needs: release
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/docs.yml
+      actions: write
+    steps:
+      - name: Deploy the docs for the released tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh workflow run docs.yml --ref main -f "ref=v$VERSION"
