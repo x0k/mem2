@@ -5,7 +5,7 @@ watch.
 
 mem2 is one Rust process with one SQLite file by default (FTS5 + `sqlite-vec`;
 an optional Postgres backend uses `pgvector` + `pg_trgm`). Capture is opt-in:
-collectors you install extract text at the edge and send it to `POST /capture`.
+clients you install extract text at the edge and send it to `POST /capture`.
 The server has no crawler, no headless browser and no screen recorder, so your
 archive stays small and remains searchable after the original page changes.
 
@@ -20,7 +20,7 @@ cp .env.example .env        # set MEM2_TOKEN and OPENAI_API_KEY
 Without `OPENAI_API_KEY`, capture and full-text search still work; semantic
 search, tagging and discovery stay off.
 
-Build the browser collector:
+Build the browser extension (**mem2 Capture**):
 
 ```sh
 pnpm install
@@ -31,13 +31,13 @@ Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**,
 and select `extension/dist/`. Enter the server URL and an API key created under
 **Settings → API keys**.
 
-## Collectors
+## Clients
 
-- **Browser collector** (`extension/`) — a Manifest V3 extension for Chromium
-  browsers. It captures pages, selections, highlights and YouTube transcripts,
-  with URLPattern filters, optional site registries, a readability gate and a
-  recapture window. See [`extension/README.md`](extension/README.md) for the
-  filters and the popup overrides.
+- **Browser extension, mem2 Capture** (`extension/`) — a Manifest V3 extension
+  for Chromium browsers. It captures pages, selections, highlights and YouTube
+  transcripts, with URLPattern filters, optional site registries, a readability
+  gate and a recapture window. See [`extension/README.md`](extension/README.md)
+  for the filters and the popup overrides.
 - **Scripts and other clients** — anything that can send JSON:
 
   ```sh
@@ -53,7 +53,7 @@ and select `extension/dist/`. Enter the server URL and an API key created under
 ## How it works
 
 ```text
-collector (browser / script) ──► POST /capture ──► SQLite
+client (browser / script) ──► POST /capture ──► SQLite
                                                    ├─ documents
                                                    ├─ FTS5 trigram index
                                                    └─ bge-m3 vectors

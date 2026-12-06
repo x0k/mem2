@@ -14,7 +14,7 @@ One executable, one SQLite file, one process:
 ```text
 client (browser extension / CLI / curl)
    │  POST /capture      body text already extracted at the edge
-   │  POST /decide       should the collector capture this URL? (metadata only)
+   │  POST /decide       should the extension capture this URL? (metadata only)
    │  GET  /search       text | semantic | hybrid
    │  POST /discover     proxy one web search, store nothing
    ▼
@@ -41,7 +41,7 @@ nothing from more runtime threads while paying for their stacks, so `main` uses
 the configured search endpoint, returns the results, and writes nothing. Capturing
 one is still a `POST /capture`. Neither the query nor the result text is logged.
 
-The collector decides whether a page is worth sending; the server only sees the
+The extension decides whether a page is worth sending; the server only sees the
 eventual `POST /capture` (and, for ambiguous pages, a URL/title/readability summary
 in `POST /decide`). A page the local gates or decision model rejects is never sent,
 so automatic capture does not make the archive a browsing-history log.
@@ -332,7 +332,7 @@ The model answers one closed question (`capture`: `keep` / `skip` / `unsure`)
 through the same decisions proxy the tag worker uses. An unknown label becomes
 `unsure`, not a new action. Only an explicit `skip` stops a capture. A missing key,
 disabled endpoint, timeout or upstream error returns `degraded: true` and `unsure`:
-a decision outage must not silently stop the collector. `MEM2_DECIDE_TIMEOUT_SECS`
+a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SECS`
 (default 8) keeps the waiting browser from hanging.
 
 ## HTTP surface
@@ -393,7 +393,7 @@ not attach them automatically. Forward-auth requests without a session are
 safe-only; the SPA bootstraps a session (`POST /api/session` with no bearer)
 before mutating. A cross-site form cannot set the header, and a cross-site fetch
 would need a CORS preflight the server does not grant. `/api/keys` sits behind
-`require_session`, so a collector key cannot list, mint or revoke keys.
+`require_session`, so a client key cannot list, mint or revoke keys.
 
 Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
 `TimeoutLayer::with_status_code(cfg.request_timeout)`, `TraceLayer`. No

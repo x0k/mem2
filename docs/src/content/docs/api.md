@@ -6,7 +6,7 @@ description: "HTTP routes, authentication, request fields and response shapes."
 Every route except `/health`, the SPA shell and its bundled assets requires
 authentication. In the default `static` mode that is
 `Authorization: Bearer <MEM2_TOKEN>`. Within any mode, an API key minted at
-`/api/keys` also works as a bearer token for collectors, scripts and the browser
+`/api/keys` also works as a bearer token for clients, scripts and the browser
 extension. `oidc` takes a JWT and `forward-auth` takes Authelia's `Remote-User`
 header from a trusted proxy. `/health` reports the active mode as `auth_mode`.
 
@@ -14,7 +14,7 @@ The bundled SPA uses a server-side session, not a token in web storage.
 `POST /api/session` exchanges `MEM2_TOKEN`, an OIDC JWT, or a forward-auth
 identity for an opaque session id in an `HttpOnly; Secure; SameSite=Strict`
 cookie; the server stores only its SHA-256. API keys are rejected there: a key
-is a collector credential and cannot create a web session. The response body
+is a client credential and cannot create a web session. The response body
 carries `csrf_token`, whose SHA-256 is stored in the session row.
 
 Every unsafe request authenticated by the session cookie must echo that token in
@@ -28,7 +28,7 @@ row and clears the cookie. Sessions expire after an idle period
 to a fingerprint of `MEM2_TOKEN`, so rotating the token signs every browser out;
 OIDC and forward-auth sessions have no comparable shared secret.
 
-`/api/keys` is session-only: a leaked collector key cannot mint or revoke other
+`/api/keys` is session-only: a leaked client key cannot mint or revoke other
 keys. Scripts and the browser extension keep using `Authorization` directly.
 
 The SPA is served at `/`; client-side routes (`/document/{id}`, `/labels`,
@@ -87,7 +87,7 @@ curl -H "authorization: Bearer $MEM2_TOKEN" \
 ```
 
 The server never fetches `url`; it is provenance only. Extraction happens in
-the collector, before the request.
+the client, before the request.
 
 ## Search
 

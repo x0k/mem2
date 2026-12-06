@@ -1,4 +1,4 @@
-// Shared types for the collector.
+// Shared types for mem2 Capture.
 //
 // The page-side extractors are serialised by `chrome.scripting.executeScript`,
 // so they must not import runtime values from these modules.

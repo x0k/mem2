@@ -1,6 +1,6 @@
 # Site registries
 
-These are optional starter lists for the browser collector. They are **not
+These are optional starter lists for the browser extension. They are **not
 bundled with the extension** and are not loaded automatically: upload them in
 the extension's **Settings → Site registries**.
 

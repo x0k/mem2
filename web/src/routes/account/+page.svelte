@@ -102,7 +102,7 @@
     <p class="text-muted mt-2 text-sm leading-6">
       This instance uses a static bearer token. Paste <code>MEM2_TOKEN</code> here. It is exchanged for
       an opaque server-side session: the browser keeps only an HttpOnly session cookie, never the token
-      itself. API keys are for collectors and the browser extension, not for web sign-in.
+      itself. API keys are for clients and the browser extension, not for web sign-in.
     </p>
   {/if}
 

@@ -118,7 +118,7 @@ git push origin main vX.Y.Z
 `release.yml` handles a tag push exactly like a merged release pull request,
 except that it skips the tag creation step.
 
-## Browser extension
+## Browser extension (mem2 Capture)
 
 The release zip contains the unpacked MV3 extension files; it is not a Web
 Store package. Unzip it, open `chrome://extensions`, enable **Developer mode**,

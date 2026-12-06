@@ -1,4 +1,4 @@
-# mem2 collector
+# mem2 Capture
 
 A small Manifest V3 extension for Chrome, Edge, Brave, Vivaldi and other
 Chromium browsers. It reads pages in your browser and POSTs the extracted text to
@@ -37,14 +37,14 @@ which use the built-in `URLPattern`.
 Open the extension's **Settings**, enter the mem2 base URL
 (`http://127.0.0.1:8799` by default) and an API key, then **Save**.
 
-Create the key in the mem2 web UI under **Keys**. It is a collector credential:
+Create the key in the mem2 web UI under **Settings → API keys**. It is an extension credential:
 it can capture and search, but it cannot list, mint or revoke other keys. That
 is why the extension does not use `MEM2_TOKEN` or a browser session.
 
 Use the URL you would open in a browser, for example `https://mem.example`.
 Keep the key out of the URL. **Test connection** calls `/health` and `/api/me`,
 so it reports the schema version, document count and which user the key belongs
-to, and it says so if the key was rejected. **Open Keys** goes straight to the
+to, and it says so if the key was rejected. **Open Settings** goes straight to the
 key page on the configured server.
 
 Automatic capture needs access to every http(s) page, so that permission is
@@ -166,6 +166,22 @@ because the adapter has already identified durable content.
 
 ## Use
 
+The toolbar icon is a status light for the current tab. Hover it for the exact
+reason, or open the popup for the full preview.
+
+| Icon | Meaning |
+| --- | --- |
+| Undotted favicon | Automatic capture is off, or the extension is not connected. |
+| Green dot | This page qualifies for automatic capture. |
+| Green dot, `✓` badge | The page was captured. |
+| Amber dot, `…` badge | The capture is being read or is waiting in the outbox. |
+| Gray dot, `–` badge | A local rule, the recapture window or the page itself skipped it. |
+| Red dot, `!` badge | The last attempt failed, or the API key was rejected. |
+
+The icon is per tab, so switching back to a page shows its own state. Manual
+capture updates it immediately, even when the page would not be captured
+automatically.
+
 - **Automatic** — navigate normally. The popup's **Last capture** line shows the
   most recent result.
 - **Toolbar popup** — previews the page, says whether it qualifies for automatic
@@ -198,7 +214,7 @@ queued: it is reported and the page is skipped for the recapture window.
 
 A rejected API key (`401`/`403`) is different: captures already in the outbox
 stay queued, but retries stop until the key changes. The popup says **API key
-revoked or invalid — open mem2 → Keys**, and saving a new key in Settings
+revoked or invalid — open mem2 → Settings → API keys**, and saving a new key in Settings
 re-arms the outbox.
 
 ### Highlights
@@ -225,7 +241,7 @@ trigger mem2's canonical-URL refresh and replace the full page with the selectio
 
 ## YouTube
 
-On a watch, shorts, live, embed or `youtu.be` page, the collector reads the player
+On a watch, shorts, live, embed or `youtu.be` page, mem2 Capture reads the player
 metadata and fetches the captions from the page's own session. The document is
 stored as `source_type: "video"` with the canonical
 `https://www.youtube.com/watch?v=<id>` URL, so different link forms refresh one

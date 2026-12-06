@@ -4,7 +4,7 @@
 // The extension asks for candidates that passed the local site registries and
 // quality gate, and the server decides whether the model is needed. A failure or
 // an `unsure` answer keeps the page: the local gates already said it was plausible,
-// and a model outage must not stop the collector.
+// and a model outage must not stop the extension.
 //
 // The decision is made from the URL, title and readability numbers only. The page
 // text stays in the browser unless the page is actually captured, so a sensitive

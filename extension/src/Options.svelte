@@ -356,7 +356,7 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `mem2-collector-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `mem2-capture-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
     setStatus("Exported settings without the API key.", "ok");
@@ -472,7 +472,7 @@
 </script>
 
 <header>
-  <strong>◈ mem2 collector</strong>
+  <strong>◈ mem2 Capture</strong>
   <span class="meta">v{version}</span>
 </header>
 
