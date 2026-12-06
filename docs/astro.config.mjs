@@ -2,7 +2,12 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 
+// GitHub Pages serves a project site under `/<repo>/`, so the deploy workflow
+// fills these from `actions/configure-pages`. Local builds leave them unset and
+// serve from the root. A custom domain only needs the same two variables.
 export default defineConfig({
+  site: process.env.DOCS_SITE || undefined,
+  base: process.env.DOCS_BASE || undefined,
   integrations: [
     starlight({
       title: "mem2",
