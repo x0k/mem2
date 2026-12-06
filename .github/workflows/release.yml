@@ -78,7 +78,6 @@ jobs:
       - run: pnpm --filter mem2-web run build
       - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
-          toolchain: "1.95.0"
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -161,7 +160,9 @@ jobs:
           if-no-files-found: error
 
   docker:
-    needs: version
+    # The image only assembles what the binaries job built, so it waits for both
+    # targets instead of compiling mem2 again for each platform under QEMU.
+    needs: [version, binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -170,6 +171,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: mem2-*-unknown-linux-gnu
+      - name: Stage the release binaries
+        run: |
+          set -euo pipefail
+          mkdir -p docker/release/linux/amd64 docker/release/linux/arm64 docker/release/data
+          tar -xzf artifacts/mem2-x86_64-unknown-linux-gnu/*.tar.gz \
+            -C docker/release/linux/amd64 mem2
+          tar -xzf artifacts/mem2-aarch64-unknown-linux-gnu/*.tar.gz \
+            -C docker/release/linux/arm64 mem2
+          ls -l docker/release/linux/*/mem2
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -188,12 +202,11 @@ jobs:
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
+          target: runtime-prebuilt
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           sbom: true
 
   release:

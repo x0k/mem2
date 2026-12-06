@@ -47,15 +47,14 @@ RUN cargo build --release --locked --bin mem2 \
 # cc-debian12 is the Debian 12 variant with glibc and libgcc_s. It already
 # includes ca-certificates and tzdata, so HTTPS calls work without a package
 # manager. There is no shell: the health check must use the exec form below.
-FROM gcr.io/distroless/cc-debian12 AS runtime
-
-COPY --from=build /src/target/release/mem2 /usr/local/bin/mem2
-COPY --from=build --chown=10001:10001 /data /data
+#
+# The runtime configuration lives in a base stage so the source-built image and
+# the release image cannot drift; they differ only in where mem2 comes from.
+FROM gcr.io/distroless/cc-debian12 AS runtime-base
 
 # Numeric uid/gid: distroless has no useradd, and the image does not need a
 # /etc/passwd entry for the service.
 USER 10001:10001
-WORKDIR /data
 
 # Listen on all interfaces inside the container; publish it on the host with
 # `-p 127.0.0.1:8799:8799` and put TLS in front. MEM2_TOKEN is required at run
@@ -69,3 +68,18 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD ["/usr/local/bin/mem2", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/mem2"]
+
+# Release image: assemble the binaries the `binaries` job already built for each
+# platform, so the multi-arch build never compiles Rust under QEMU. The release
+# workflow builds this target explicitly.
+FROM runtime-base AS runtime-prebuilt
+ARG TARGETARCH
+COPY --chown=10001:10001 docker/release/linux/${TARGETARCH}/mem2 /usr/local/bin/mem2
+COPY --chown=10001:10001 docker/release/data /data
+WORKDIR /data
+
+# Default target: build from source, so `docker build .` stays self-contained.
+FROM runtime-base AS runtime-source
+COPY --from=build /src/target/release/mem2 /usr/local/bin/mem2
+COPY --from=build --chown=10001:10001 /data /data
+WORKDIR /data
