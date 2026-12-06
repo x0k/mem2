@@ -180,9 +180,9 @@ jobs:
           set -euo pipefail
           mkdir -p docker/release/linux/amd64 docker/release/linux/arm64 docker/release/data
           tar -xzf artifacts/mem2-x86_64-unknown-linux-gnu/*.tar.gz \
-            -C docker/release/linux/amd64 mem2
+            -C docker/release/linux/amd64 ./mem2
           tar -xzf artifacts/mem2-aarch64-unknown-linux-gnu/*.tar.gz \
-            -C docker/release/linux/arm64 mem2
+            -C docker/release/linux/arm64 ./mem2
           ls -l docker/release/linux/*/mem2
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
