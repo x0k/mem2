@@ -141,6 +141,7 @@
           pkgs.git
           pkgs.nodejs # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
+          pkgs.knope # `knope check`, `knope prepare`, `knope tag`
           mk.packages.${system}.default
         ];
 

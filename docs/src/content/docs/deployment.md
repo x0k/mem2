@@ -36,6 +36,10 @@ docker run -d --name mem2 \
   mem2
 ```
 
+Tagged releases are also published to `ghcr.io/x0k/mem2` for `linux/amd64` and
+`linux/arm64`. Prefer a version tag such as `0.1.0` over `latest` for a
+deployment you want to reproduce.
+
 The image already sets `MEM2_ADDR=0.0.0.0:8799` and `MEM2_DB=/data/mem2.db`, but
 `.env` from the repository sets both to host values, so the two `-e` flags above
 override them. Drop those lines from your env file instead if you prefer. The

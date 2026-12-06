@@ -121,6 +121,8 @@ The docs are an [Astro Starlight](https://starlight.astro.build/) site in
   capture fields and dedupe order.
 - [`docs/src/content/docs/deployment.md`](docs/src/content/docs/deployment.md)
   — native binary, Docker, NixOS and reverse-proxy setup.
+- [`docs/src/content/docs/releases.md`](docs/src/content/docs/releases.md)
+  — versioning, release artifacts, the changelog and upgrade backups.
 - [`docs/src/content/docs/development.md`](docs/src/content/docs/development.md)
   — build, test and benchmark commands.
 - [`docs/src/content/docs/benchmark.md`](docs/src/content/docs/benchmark.md)

@@ -24,9 +24,11 @@ pnpm --filter mem2-extension run build
 3. Choose **Load unpacked** and select `extension/dist/`.
 
 `extension/dist/` is generated and ignored by git; rerun the build after changing
-anything in `extension/src/`. For development, `pnpm --filter mem2-extension run
-verify` type-checks the sources, builds the bundle and runs the Vitest suite.
-Node 24 or newer is required for the tests, which use the built-in `URLPattern`.
+anything in `extension/src/`. Release archives contain the same files; unzip
+`mem2-extension-X.Y.Z.zip` and select the extracted directory. For development,
+`pnpm --filter mem2-extension run verify` type-checks the sources, builds the
+bundle and runs the Vitest suite. Node 24 or newer is required for the tests,
+which use the built-in `URLPattern`.
 
 ## Configure
 

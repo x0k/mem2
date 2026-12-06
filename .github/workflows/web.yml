@@ -17,6 +17,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - uses: knope-dev/action@v2.1.2
+        with:
+          version: 0.23.2
+      - run: pnpm run release:check
       - run: pnpm --filter mem2-web run format:check
       - run: pnpm --filter mem2-web run check
       - run: pnpm --filter mem2-web run lint

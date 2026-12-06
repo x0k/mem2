@@ -72,8 +72,8 @@ Work items are independent unless noted. Tick a box when done; no other edits ne
 
 ## 8. Releases
 
-- [ ] Define a version scheme (semver) and keep the version in `Cargo.toml`, `extension/manifest.json` and the SPA in sync.
-- [ ] Tag-triggered workflow: build release binaries for Linux (and any other supported target), publish a Docker image, and attach artifacts with checksums to a GitHub Release.
-- [ ] Package the built extension (`extension/dist/`) as a zip for each release; document the load-unpacked path for development.
-- [ ] Generate a changelog from merged PRs, mark breaking changes and config/env changes explicitly, and document backend and auth changes explicitly.
-- [ ] Publish release notes that state which backend/auth/tag migrations run at startup and how to back up before upgrading.
+- [x] Define a version scheme (semver) and keep the version in `Cargo.toml`, `Cargo.lock`, the SPA, docs and `extension/manifest.json` in sync.
+- [x] Tag-triggered workflow: build release binaries for Linux (and any other supported target), publish a Docker image, and attach artifacts with checksums to a GitHub Release.
+- [x] Package the built extension (`extension/dist/`) as a zip for each release; document the load-unpacked path for development.
+- [x] Record release notes as Knope change files, generate `CHANGELOG.md`, mark breaking changes and config/env changes explicitly, and call out backend and auth changes.
+- [x] Publish release notes that state which backend/auth/tag migrations run at startup and how to back up before upgrading.

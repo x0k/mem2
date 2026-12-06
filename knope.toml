@@ -1,0 +1,59 @@
+# Knope owns the version and CHANGELOG.md.
+#
+# One package covers the server, SPA, docs and browser extension. Every
+# `versioned_files` entry must hold the same version; `knope check` fails when
+# they drift. Cargo.lock is updated through its `mem2` package entry, and the
+# extension manifest is updated with a regex because it is not a standard
+# manifest.
+
+[package]
+versioned_files = [
+  "package.json",
+  "web/package.json",
+  "docs/package.json",
+  "extension/package.json",
+  { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  "Cargo.toml",
+  { path = "Cargo.lock", dependency = "mem2" },
+]
+changelog = "CHANGELOG.md"
+extra_changelog_sections = [
+  { name = "Configuration and environment", types = ["config"] },
+  { name = "Backend, auth and migrations", types = ["backend"] },
+]
+
+# Release notes come from change files, not commit messages, so a release does
+# not pull unrelated history into the changelog.
+[changes]
+ignore_conventional_commits = true
+
+# `knope check --dry-run` validates the config and that every manifest agrees.
+[[workflows]]
+name = "check"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+allow_empty = true
+
+# `knope document-change` writes a Markdown change file in `.changeset/`.
+[[workflows]]
+name = "document-change"
+
+[[workflows.steps]]
+type = "CreateChangeFile"
+
+# `knope prepare` writes the next changelog section and bumps every manifest,
+# but leaves the commit to you so the diff can be reviewed first.
+[[workflows]]
+name = "prepare"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+
+# `knope tag` creates vX.Y.Z for the prepared version. Push the tag to start
+# the release workflow.
+[[workflows]]
+name = "tag"
+
+[[workflows.steps]]
+type = "Release"

@@ -17,6 +17,7 @@ export default defineConfig({
           items: [
             { label: "Configuration", slug: "configuration" },
             { label: "Deployment", slug: "deployment" },
+            { label: "Releases", slug: "releases" },
             { label: "Development", slug: "development" },
           ],
         },

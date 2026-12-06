@@ -503,6 +503,7 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
     let cfg = &state.cfg;
     Json(serde_json::json!({
         "ok": true,
+        "version": crate::VERSION,
         "schema_version": crate::schema::SCHEMA_VERSION,
         "db_backend": state.store.backend(),
         "embedding_model": cfg.model,
@@ -2115,6 +2116,7 @@ mod tests {
         assert_eq!(health.status(), StatusCode::OK);
         let body = json_of(health).await;
         assert_eq!(body["ok"], true);
+        assert_eq!(body["version"], crate::VERSION);
         assert_eq!(body["auth_mode"], "static");
         assert_eq!(body["token_required"], true);
         assert_eq!(body["embedding_model"], "test-model");

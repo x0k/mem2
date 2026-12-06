@@ -81,6 +81,7 @@
     <div class="mt-3 overflow-x-auto">
       <table class="table-base">
         <tbody>
+          <tr><th>Version</th><td>{health.version}</td></tr>
           <tr><th>Authentication</th><td>{health.auth_mode}</td></tr>
           <tr><th>Backend</th><td>{health.db_backend}</td></tr>
           <tr><th>Schema</th><td>{health.schema_version}</td></tr>

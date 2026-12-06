@@ -4,11 +4,12 @@
 // Each entry is built separately so the MV3 service worker stays a single
 // bundled file (no shared chunks, no imports at runtime). The popup and options
 // entries are Svelte apps; the worker deliberately stays framework-free. The
-// HTML, shared CSS and manifest are copied unchanged; scripts are compiled into
+// HTML and shared CSS are copied unchanged; scripts are compiled into
 // `<entry>.js`, and any CSS imported by a page (Svelte component styles, library
-// styles) is extracted into `<entry>.css` next to it.
+// styles) is extracted into `<entry>.css` next to it. The manifest version comes
+// from package.json, which Knope keeps in step with the server and SPA.
 
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
@@ -18,7 +19,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = resolve(root, "dist");
 const entries = ["background", "popup", "options"];
 const svelteEntries = new Set(["popup", "options"]);
-const staticFiles = ["manifest.json", "popup.html", "options.html", "style.css"];
+const staticFiles = ["popup.html", "options.html", "style.css"];
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -53,5 +54,12 @@ for (const entry of entries) {
 for (const file of staticFiles) {
   await copyFile(resolve(root, "src", file), resolve(dist, file));
 }
+
+const manifest = JSON.parse(await readFile(resolve(root, "src", "manifest.json"), "utf8"));
+const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+// Chrome accepts 1-4 dot-separated integers and rejects SemVer pre-release
+// suffixes, so a pre-release build uses its base version in the manifest.
+manifest.version = version.split(/[-+]/)[0];
+await writeFile(resolve(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
 console.log(`built ${dist}`);

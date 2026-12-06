@@ -10,7 +10,9 @@ async function text(name: string): Promise<string> {
 describe("built extension/dist", () => {
   it("has a manifest that points at the bundled worker and pages", async () => {
     const manifest = JSON.parse(await text("manifest.json"));
+    const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe(pkg.version.split(/[-+]/)[0]);
     expect(manifest.background.service_worker).toBe("background.js");
     expect(manifest.action.default_popup).toBe("popup.html");
     expect(manifest.options_ui.page).toBe("options.html");

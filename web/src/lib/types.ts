@@ -1,5 +1,6 @@
 export interface Health {
   ok: boolean;
+  version: string;
   schema_version: number;
   db_backend: string;
   embedding_model: string;
