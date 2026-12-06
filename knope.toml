@@ -2,16 +2,17 @@
 #
 # One package covers the server, SPA, docs and browser extension. Every
 # `versioned_files` entry must hold the same version; `knope check` fails when
-# they drift. Cargo.lock is updated through its `mem2` package entry, and the
-# extension manifest is updated with a regex because it is not a standard
-# manifest.
+# they drift. Cargo.lock is updated through its `mem2` package entry. The JSON
+# files use a regex rather than a plain path: rewriting them as JSON drops the
+# trailing newline, which fails `format:check`. The extension manifest and
+# flake.nix are regexes for the same reason.
 
 [package]
 versioned_files = [
-  "package.json",
-  "web/package.json",
-  "docs/package.json",
-  "extension/package.json",
+  { path = "package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  { path = "web/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  { path = "docs/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  { path = "extension/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },
