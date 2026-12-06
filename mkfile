@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 
 d:
-    cargo run
+    mkdir -p data
+    cargo run &
+    backend=$!
+    trap 'kill "$backend" 2>/dev/null || true' EXIT INT TERM
+    pnpm --filter mem2-web run dev
 
 b:
     cargo build --release

@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 description = "mem2: a private, searchable second memory for what you read"
 license = "MIT"
+default-run = "mem2"
 
 [dependencies]
 anyhow = "1"

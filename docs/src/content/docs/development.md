@@ -6,11 +6,11 @@ description: "Build, test, benchmark and work on mem2."
 ```sh
 nix develop path:.
 
-mk d        # cargo run on 127.0.0.1:8799
+mk d        # backend on 127.0.0.1:8799 + SvelteKit dev server on :5173
 mk t        # unit tests, no network
 mk c        # fmt + clippy + tests
 mk w        # format check, type check, lint and build for the SPA
-mk wd       # SvelteKit dev server, proxying the API to 127.0.0.1:8799
+mk wd       # SvelteKit dev server alone, proxying the API to 127.0.0.1:8799
 mk docs     # type-check and build the documentation site
 mk docsd    # Starlight dev server on 127.0.0.1:4321
 mk e        # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real endpoints)

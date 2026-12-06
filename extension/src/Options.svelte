@@ -250,7 +250,7 @@
         });
         if (meResponse.status === 401 || meResponse.status === 403) {
           throw new Error(
-            "the API key was rejected — create a new one in mem2 → Keys",
+            "the API key was rejected — create a new one in mem2 → Settings",
           );
         }
         if (!meResponse.ok) {
@@ -455,10 +455,10 @@
     if (file) guard(() => importSettings(file));
   }
 
-  function openKeys(): void {
+  function openSettings(): void {
     try {
       const serverUrl = parseServer();
-      chrome.tabs.create({ url: `${serverUrl}/keys` }, () => {
+      chrome.tabs.create({ url: `${serverUrl}/account` }, () => {
         void chrome.runtime.lastError;
       });
     } catch (error) {
@@ -509,8 +509,8 @@
         bind:value={apiKey}
       />
       <span class="hint">
-        Create one in mem2 under <strong>Keys</strong>. The key can capture and
-        search; it cannot manage other keys.
+        Create one in mem2 under <strong>Settings → API keys</strong>. The key can
+        capture and search; it cannot manage other keys.
       </span>
     </label>
 
@@ -519,8 +519,8 @@
       <button class="secondary" onclick={() => guard(test)}>
         Test connection
       </button>
-      <button class="secondary" type="button" onclick={openKeys}>
-        Open Keys
+      <button class="secondary" type="button" onclick={openSettings}>
+        Open Settings
       </button>
     </div>
   </section>
