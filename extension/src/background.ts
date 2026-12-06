@@ -1,4 +1,4 @@
-// mem2 collector: read pages at the edge and POST them to /capture.
+// mem2 Capture: read pages at the edge and POST them to /capture.
 //
 // The server never fetches a URL. This worker extracts the readable text of a
 // page with chrome.scripting and sends the same JSON a person pasting into the
@@ -22,6 +22,7 @@ import {
   recordLast,
   saveSettings,
   seenRecently,
+  SETTINGS_KEY,
 } from "./settings";
 import {
   REGISTRIES_KEY,
@@ -37,6 +38,16 @@ import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
 import { startHighlighter } from "./highlighter";
 import { youtubeVideoId } from "./youtube";
+import {
+  actionIcon,
+  capturedStatus,
+  errorStatus,
+  offStatus,
+  pageStatus,
+  queuedStatus,
+  skippedStatus,
+  type ActionState,
+} from "./status";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -134,6 +145,77 @@ async function autoVerdict(
   };
 }
 
+/// Applies one toolbar state to a tab: icon, badge and tooltip together. The
+/// action API is optional in stripped-down browsers, so a failure here must
+/// never affect capture.
+async function applyActionState(
+  tabId: number | null | undefined,
+  state: ActionState,
+): Promise<void> {
+  if (!Number.isInteger(tabId)) return;
+  const id = tabId as number;
+  try {
+    await chrome.action.setTitle({ tabId: id, title: state.title });
+    await chrome.action.setIcon({ tabId: id, path: actionIcon(state.status) });
+    await chrome.action.setBadgeBackgroundColor({
+      tabId: id,
+      color: state.badgeColor,
+    });
+    await chrome.action.setBadgeText({ tabId: id, text: state.badge });
+    await chrome.action.setBadgeTextColor({ tabId: id, color: "#ffffff" });
+  } catch (_) {
+    // The toolbar is feedback, not a dependency.
+  }
+}
+
+/// Recomputes the icon from the settings and the URL-only pipeline. This is what
+/// runs when the user switches tabs, before any page is read.
+async function refreshTabStatus(
+  tabId: number,
+  rawUrl?: string,
+): Promise<void> {
+  try {
+    let url = normalizedUrl(rawUrl);
+    if (!url) {
+      const tab = await chrome.tabs.get(tabId);
+      url = normalizedUrl(tab.url);
+    }
+    const [settings, registries] = await Promise.all([
+      getSettings(),
+      getCompiledRegistries(),
+    ]);
+    const hasPermission = await hasServerAccess(settings.serverUrl);
+    const auth = await authBlocked(settings.apiKey, settings.serverUrl);
+    const verdict =
+      url && settings.autoCapture && settings.apiKey && hasPermission && !auth
+        ? await autoVerdict(settings, url, registries)
+        : null;
+    await applyActionState(
+      tabId,
+      pageStatus({
+        configured: Boolean(parseUrl(settings.serverUrl)),
+        hasPermission,
+        apiKeySet: Boolean(settings.apiKey),
+        autoCapture: settings.autoCapture,
+        authError: auth ? auth.message : null,
+        supported: Boolean(url),
+        verdict,
+      }),
+    );
+  } catch (_) {
+    // A closed tab or a storage hiccup leaves the previous icon in place.
+  }
+}
+
+function refreshActiveTabStatus(): void {
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+    const tab = tabs[0];
+    if (tab && Number.isInteger(tab.id)) {
+      void refreshTabStatus(tab.id as number, tab.url);
+    }
+  });
+}
+
 class CaptureRequestError extends Error {
   status: number;
   retryable: boolean;
@@ -207,7 +289,7 @@ async function postCapture(
     if (isAuthStatus(response.status)) {
       // The key is revoked or belongs to a different server. Keep the page in
       // the outbox but stop retrying until the key changes.
-      const message = "API key revoked or invalid — open mem2 → Settings";
+      const message = "API key revoked or invalid — open mem2 → Settings → API keys";
       await blockAuth(settings.apiKey, settings.serverUrl, message);
       if (chrome.alarms) {
         try {
@@ -369,38 +451,24 @@ async function capture(
   };
 }
 
-async function flashBadge(
-  tabId: number | null | undefined,
-  text: string,
-  ok: boolean,
-): Promise<void> {
-  if (!Number.isInteger(tabId)) return;
-  try {
-    await chrome.action.setBadgeBackgroundColor({
-      tabId: tabId as number,
-      color: ok ? "#2e7d32" : "#c62828",
-    });
-    await chrome.action.setBadgeText({ tabId: tabId as number, text });
-    setTimeout(() => {
-      chrome.action
-        .setBadgeText({ tabId: tabId as number, text: "" })
-        .catch(() => {});
-    }, 5000);
-  } catch (_) {
-    // Badge feedback is optional; a missing badge must not fail the capture.
-  }
-}
-
 async function captureAndFlash(
   tabId: number,
   mode: "page" | "selection",
 ): Promise<CaptureMessageResponse["result"]> {
   try {
     const result = await capture(tabId, mode, 0);
-    await flashBadge(
+    const chunks = result.chunk_count;
+    await applyActionState(
       tabId,
-      result.queued ? "…" : result.status === "created" ? "✓" : "↻",
-      true,
+      result.queued
+        ? queuedStatus()
+        : capturedStatus(
+            result.status === "updated"
+              ? "updated this page"
+              : mode === "page"
+                ? `captured ${chunks} chunk${chunks === 1 ? "" : "s"}`
+                : "saved the selection",
+          ),
     );
     if (mode === "page" && result.url) {
       await markSeen(normalizedUrl(result.url));
@@ -418,7 +486,10 @@ async function captureAndFlash(
     });
     return result;
   } catch (error) {
-    await flashBadge(tabId, "!", false);
+    await applyActionState(
+      tabId,
+      errorStatus(String((error && (error as Error).message) || error)),
+    );
     throw error;
   }
 }
@@ -441,13 +512,32 @@ async function autoCapture(
       getSettings(),
       getCompiledRegistries(),
     ]);
-    if (!settings.apiKey) return;
+    if (!settings.apiKey) {
+      await applyActionState(
+        tabId,
+        offStatus("no API key set; add one in Settings"),
+      );
+      return;
+    }
     // A revoked key would otherwise earn a 401 on every page. Stay idle until
     // the user saves a new key, which clears the block.
-    if (await authBlocked(settings.apiKey, settings.serverUrl)) return;
+    const auth = await authBlocked(settings.apiKey, settings.serverUrl);
+    if (auth) {
+      await applyActionState(
+        tabId,
+        errorStatus(
+          auth.message || "API key revoked or invalid — open mem2 → Settings → API keys",
+        ),
+      );
+      return;
+    }
 
-    if (!settings.autoCapture) return;
+    if (!settings.autoCapture) {
+      await applyActionState(tabId, offStatus("automatic capture is off"));
+      return;
+    }
 
+    await applyActionState(tabId, queuedStatus("reading this page"));
     const expectedVideo = youtubeVideoId(key);
     let loadedPage: PageDocument | null = null;
     let loadedText = "";
@@ -484,13 +574,21 @@ async function autoCapture(
       decide: (page, text) => decideCapture(settings, page, text),
     });
     if (outcome.action === "skip") {
+      await applyActionState(tabId, skippedStatus(outcome.reason));
       if (!outcome.silent) await markSkipped(key, outcome.reason);
       return;
     }
-    if (!loadedPage) return;
+    if (!loadedPage) {
+      await applyActionState(
+        tabId,
+        skippedStatus("the page navigated away before it could be read"),
+      );
+      return;
+    }
     const page: PageDocument = loadedPage;
     const text = loadedText;
 
+    await applyActionState(tabId, queuedStatus("capturing this page"));
     const { payload, truncated } = payloadFor(page, "page", text);
     let delivery: Delivery;
     try {
@@ -511,6 +609,17 @@ async function autoCapture(
       throw error;
     }
     const result = delivery.result;
+    const chunks = result ? result.chunk_count : 0;
+    await applyActionState(
+      tabId,
+      delivery.queued
+        ? queuedStatus()
+        : capturedStatus(
+            result && result.status === "updated"
+              ? "updated this page"
+              : `captured ${chunks} chunk${chunks === 1 ? "" : "s"}`,
+          ),
+    );
 
     await markSeen(key);
     if (page.url && normalizedUrl(page.url) !== key) {
@@ -528,10 +637,12 @@ async function autoCapture(
   } catch (error) {
     // A page can disappear mid-capture, and the server may be down. Neither is
     // worth a notification; the popup shows the last failure.
+    const message = String((error && (error as Error).message) || error);
+    await applyActionState(tabId, errorStatus(message));
     await recordLast({
       mode: "auto",
       url: rawUrl,
-      error: String((error && (error as Error).message) || error),
+      error: message,
     });
   } finally {
     inFlight.delete(key);
@@ -658,6 +769,7 @@ async function setSiteRule(
   const registries = await getCompiledRegistries();
   const verdict = await autoVerdict(settings, url, registries);
   const policy = verdict.policy || policyFor(url, registries);
+  await refreshTabStatus(tabId, url);
   return {
     host,
     action,
@@ -725,7 +837,16 @@ async function saveHighlights(
 
   const tabId = sender && sender.tab ? sender.tab.id : null;
   if (Number.isInteger(tabId)) {
-    await flashBadge(tabId, delivery.queued ? "…" : "✓", true);
+    await applyActionState(
+      tabId,
+      delivery.queued
+        ? queuedStatus()
+        : capturedStatus(
+            `saved ${highlights.length} highlight${
+              highlights.length === 1 ? "" : "s"
+            }`,
+          ),
+    );
   }
   await recordLast({
     mode: "highlights",
@@ -787,10 +908,24 @@ async function preview(tabId: number): Promise<Preview> {
     blockedBy: matchingSiteRule(settings.pipeline, page.url, "block"),
     allowedBy: matchingSiteRule(settings.pipeline, page.url, "allow"),
   };
+  const hasPermission = await hasServerAccess(settings.serverUrl);
+  const auth = await authBlocked(settings.apiKey, settings.serverUrl);
+  await applyActionState(
+    tabId,
+    pageStatus({
+      configured: Boolean(parseUrl(settings.serverUrl)),
+      hasPermission,
+      apiKeySet: Boolean(settings.apiKey),
+      autoCapture: settings.autoCapture,
+      authError: auth ? auth.message : null,
+      supported: Boolean(normalizedUrl(page.url)),
+      verdict,
+    }),
+  );
 
   return {
     configured: Boolean(parseUrl(settings.serverUrl)),
-    hasPermission: await hasServerAccess(settings.serverUrl),
+    hasPermission,
     apiKeySet: Boolean(settings.apiKey),
     autoCapture: settings.autoCapture,
     serverUrl: settings.serverUrl,
@@ -890,7 +1025,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // next page uses the new rules without a restart.
 if (chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[REGISTRIES_KEY]) invalidateRegistries();
+    if (area !== "local") return;
+    if (changes[REGISTRIES_KEY]) invalidateRegistries();
+    if (changes[SETTINGS_KEY] || changes[REGISTRIES_KEY]) {
+      refreshActiveTabStatus();
+    }
   });
 }
 
@@ -898,11 +1037,24 @@ if (chrome.storage && chrome.storage.onChanged) {
 // host permissions; chrome://, extension pages and local files never match.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.url) {
-    autoCapture(tabId, tab.url);
+    if (normalizedUrl(tab.url)) {
+      void autoCapture(tabId, tab.url);
+    } else {
+      void refreshTabStatus(tabId, tab.url);
+    }
   } else if (changeInfo.url && changeInfo.status === undefined) {
     // A client-side history change (SPA route) has a URL but no loading state.
-    autoCapture(tabId, changeInfo.url, 800);
+    if (normalizedUrl(changeInfo.url)) {
+      void autoCapture(tabId, changeInfo.url, 800);
+    } else {
+      void refreshTabStatus(tabId, changeInfo.url);
+    }
   }
+});
+
+// Switching tabs must not leave the icon from the previous page in place.
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void refreshTabStatus(tabId);
 });
 
 function createMenus(): void {
@@ -922,6 +1074,7 @@ function createMenus(): void {
 
 function wake(): void {
   createMenus();
+  refreshActiveTabStatus();
   drainQueue().catch((error) => {
     console.warn("mem2 outbox", error);
   });
@@ -949,7 +1102,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = info.menuItemId === "mem2-selection" ? "selection" : "page";
   captureAndFlash(tab.id as number, mode).catch((error) => {
-    console.warn("mem2 capture failed", error);
+    console.warn("mem2 Capture failed", error);
   });
 });
 
@@ -959,6 +1112,6 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = command === "capture-selection" ? "selection" : "page";
   captureAndFlash(tab.id as number, mode).catch((error) => {
-    console.warn("mem2 capture failed", error);
+    console.warn("mem2 Capture failed", error);
   });
 });

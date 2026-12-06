@@ -28,7 +28,14 @@
   let selectionChars = $derived(page?.selectionChars || 0);
   let showSite = $derived(Boolean(page?.rule?.host));
   let titleText = $derived(page ? page.title || "Untitled page" : "Reading the page…");
-  let auto = $derived(page ? autoLine(page) : ["", ""]);
+  let auto = $derived(
+    page
+      ? autoLine(page)
+      : { label: "Reading the page…", detail: "", kind: "" },
+  );
+  // The connection strip already explains a missing server, key or permission.
+  // The callout is only for the page itself, so it does not repeat that error.
+  let showCallout = $derived(Boolean(page) && statusKind !== "err");
   let sizeDetail = $derived(page ? sizeLine(page) : "");
   let ruleText = $derived(page ? describeRule(page) : "");
   let previewText = $derived(page?.preview || "(no readable text)");
@@ -90,7 +97,7 @@
       return `${count} capture${
         count === 1 ? "" : "s"
       } waiting · ${
-        info.authError || "API key revoked or invalid — open mem2 → Settings"
+        info.authError || "API key revoked or invalid — open mem2 → Settings → API keys"
       }`;
     }
     const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
@@ -132,14 +139,51 @@
     };
   }
 
-  function autoLine(entry: Preview): [string, string] {
+  function autoLine(entry: Preview): {
+    label: string;
+    detail: string;
+    kind: string;
+  } {
+    if (!entry.configured) {
+      return {
+        label: "Not connected",
+        detail: "Capture is paused until a server is configured.",
+        kind: "off",
+      };
+    }
+    if (!entry.hasPermission) {
+      return {
+        label: "No page access",
+        detail: "Capture is paused until the extension can read pages.",
+        kind: "off",
+      };
+    }
+    if (!entry.apiKeySet) {
+      return {
+        label: "No API key",
+        detail: "Capture is paused until a key is configured.",
+        kind: "off",
+      };
+    }
     if (!entry.autoCapture) {
-      return ["Automatic capture is off.", "off"];
+      return {
+        label: "Automatic capture is off",
+        detail: "Manual capture still works from the buttons below.",
+        kind: "off",
+      };
     }
     if (!entry.auto.allowed) {
-      return [`Automatic capture skips this page: ${entry.auto.reason}.`, "off"];
+      return {
+        label: "Not capturing this page",
+        detail: entry.auto.reason || "not eligible for automatic capture",
+        kind: "skip",
+      };
     }
-    return ["Automatic capture is on and this page qualifies.", "ok"];
+    return {
+      label: "Will capture this page",
+      detail: "Automatic capture is on and this page passed the local rules.",
+      kind: "ok",
+    };
   }
 
   function sizeLine(entry: Preview): string {
@@ -304,7 +348,7 @@
       if (response.authBlocked) {
         setResult(
           response.authError ||
-            "API key revoked or invalid — open mem2 → Settings and save a new one.",
+            "API key revoked or invalid — open mem2 → Settings → API keys and save a new one.",
           "err",
         );
       } else {
@@ -370,19 +414,14 @@
     if (status.authBlocked) {
       setStatus(
         status.authError ||
-          "API key revoked or invalid — open mem2 → Keys and save a new one.",
+          "API key revoked or invalid — open mem2 → Settings → API keys and save a new one.",
         "err",
       );
     } else if (status.apiKeySet) {
-      setStatus(
-        `Connected to ${serverUrl} · automatic capture ${
-          status.autoCapture ? "on" : "off"
-        }`,
-        "ok",
-      );
+      setStatus(`Connected to ${serverUrl}`, "ok");
     } else {
       setStatus(
-        "No API key set. Create one in mem2 → Settings, then add it here.",
+        "No API key set. Create one in mem2 → Settings → API keys, then add it here.",
         "err",
       );
     }
@@ -406,7 +445,7 @@
 </script>
 
 <header>
-  <strong>◈ mem2</strong>
+  <strong>◈ mem2 Capture</strong>
   <button
     class="link-button"
     type="button"
@@ -414,10 +453,18 @@
   >
 </header>
 
-<p class="meta {statusKind}">{statusText}</p>
-
 <main>
-  <p class="auto {auto[1]}">{auto[0]}</p>
+  <p class="connection {statusKind}">{statusText}</p>
+
+  {#if showCallout}
+    <div class="callout {auto.kind}">
+      <span class="callout-dot" aria-hidden="true"></span>
+      <div class="callout-copy">
+        <strong>{auto.label}</strong>
+        {#if auto.detail}<span>{auto.detail}</span>{/if}
+      </div>
+    </div>
+  {/if}
 
   <h1>{titleText}</h1>
   <p class="url" title={page?.url || ""}>{page?.url || ""}</p>
@@ -442,38 +489,52 @@
     </section>
   {/if}
 
-  <div class="actions">
-    <button disabled={busy || pageChars === 0} onclick={() => void run("page")}>
+  <section class="capture-actions">
+    <button
+      class="primary"
+      disabled={busy || pageChars === 0}
+      onclick={() => void run("page")}
+    >
       Capture now
     </button>
-    <button
-      class="secondary"
-      disabled={busy || selectionChars === 0}
-      onclick={() => void run("selection")}
-    >
-      {selectionChars
-        ? `Save selection (${selectionChars.toLocaleString()})`
-        : "Save selection"}
-    </button>
-    <button
-      class="secondary"
-      type="button"
-      disabled={busy || pageChars === 0}
-      onclick={() => void runHighlight()}>Highlight page</button
-    >
-  </div>
+    <div class="action-row">
+      <button
+        class="secondary"
+        disabled={busy || selectionChars === 0}
+        onclick={() => void run("selection")}
+        title={selectionChars
+          ? "Save the selected text as a note"
+          : "Select text on the page first"}
+      >
+        {selectionChars
+          ? `Save selection (${selectionChars.toLocaleString()})`
+          : "Save selection"}
+      </button>
+      <button
+        class="secondary"
+        type="button"
+        disabled={busy || pageChars === 0}
+        onclick={() => void runHighlight()}
+        title="Mark passages and save them as one note"
+      >
+        Highlight page
+      </button>
+    </div>
+  </section>
 
-  <p class="status {resultKind}">{resultText}</p>
+  {#if resultText}
+    <p class="status {resultKind}" role="status">{resultText}</p>
+  {/if}
 
   {#if queue && queue.count > 0}
-    <p class="meta">
-      <span>{queueText(queue)}</span> ·
+    <div class="queue-row">
+      <span>{queueText(queue)}</span>
       <button
         class="link-button"
         type="button"
         onclick={() => void drainOutbox()}>Retry now</button
       >
-    </p>
+    </div>
   {/if}
 
   {#if last}
@@ -484,14 +545,13 @@
   {/if}
 
   {#if showOpen}
-    <p class="meta">
+    <footer class="popup-footer">
       <button class="link-button" type="button" onclick={openMem2}>
         Open mem2</button
       >
-      ·
       <button class="link-button" type="button" onclick={openWebSettings}>
-        Settings</button
+        Account</button
       >
-    </p>
+    </footer>
   {/if}
 </main>

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 const dist = new URL("../dist/", import.meta.url);
@@ -12,10 +12,28 @@ describe("built extension/dist", () => {
     const manifest = JSON.parse(await text("manifest.json"));
     const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.name).toBe("mem2 Capture");
     expect(manifest.version).toBe(pkg.version.split(/[-+]/)[0]);
     expect(manifest.background.service_worker).toBe("background.js");
     expect(manifest.action.default_popup).toBe("popup.html");
     expect(manifest.options_ui.page).toBe("options.html");
+  });
+
+  it("ships the docs favicon and every toolbar status variant", async () => {
+    const manifest = JSON.parse(await text("manifest.json"));
+    for (const size of [16, 32, 48, 128]) {
+      expect(manifest.icons[String(size)]).toBe(`icons/base-${size}.png`);
+      expect(manifest.action.default_icon[String(size)]).toBe(
+        `icons/base-${size}.png`,
+      );
+    }
+    for (const variant of ["base", "ready", "skip", "queued", "error"]) {
+      for (const size of [16, 32, 48, 128]) {
+        await expect(
+          stat(new URL(`icons/${variant}-${size}.png`, dist)),
+        ).resolves.toBeTruthy();
+      }
+    }
   });
 
   it("ships the worker as one self-contained file", async () => {

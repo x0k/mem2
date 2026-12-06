@@ -186,7 +186,7 @@ export function defaultPipeline(): Pipeline {
 export const DEFAULT_SETTINGS: Settings = {
   serverUrl: "http://127.0.0.1:8799",
   apiKey: "",
-  // Automatic capture is the point of the collector. It stays idle until an API
+  // Automatic capture is the point of the extension. It stays idle until an API
   // key is set; the pipeline decides which pages qualify.
   autoCapture: true,
   // Give client-rendered pages a moment to settle before extracting.

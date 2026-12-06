@@ -81,7 +81,7 @@ export function ensureCsrf(): Promise<void> {
 
 /**
  * Exchanges a bearer token for an opaque server-side session. API keys are
- * deliberately rejected by the server: they are for collectors and the browser
+ * deliberately rejected by the server: they are for clients and the browser
  * extension, not for signing in to the web UI.
  */
 export async function createSession(token: string): Promise<void> {

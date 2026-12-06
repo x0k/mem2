@@ -1,6 +1,6 @@
 // Durable outbox for captures that could not reach the server.
 //
-// An always-on collector has to survive a sleeping laptop, a restart or a server
+// An always-on extension has to survive a sleeping laptop, a restart or a server
 // that is briefly down. A capture that fails with a retryable error is stored
 // here with its idempotency key, so the eventual retry is the same request the
 // server may already have accepted. The worker drains the queue on an alarm and
@@ -68,7 +68,7 @@ function isItem(value: unknown): value is QueueItem {
 }
 
 /// The queue, newest first. Corrupt entries are ignored rather than breaking the
-/// collector on every load.
+/// extension on every load.
 export async function readQueue(): Promise<QueueItem[]> {
   try {
     const stored = await chrome.storage.local.get(QUEUE_KEY);
@@ -198,7 +198,7 @@ export async function queueInfo(): Promise<QueueInfo> {
 }
 
 /// One alarm for the next due item, not a permanent once-a-minute wakeup. On a
-/// low-end machine an idle collector should cost nothing.
+/// low-end machine an idle extension should cost nothing.
 export async function scheduleAlarm(items: QueueItem[]): Promise<void> {
   if (!chrome.alarms) return;
   // A rejected key pauses the outbox. Clearing the alarm here is what stops the

@@ -31,7 +31,7 @@ socket peer addresses in `MEM2_TRUSTED_PROXIES` — `X-Forwarded-For` is not
 trusted. `/health` reports the active mode in `auth_mode`.
 
 The web UI signs in through `POST /api/session` and then uses an opaque
-server-side session cookie; API keys stay collector credentials and cannot
+server-side session cookie; API keys stay client credentials and cannot
 create a session. Sessions expire after `MEM2_SESSION_IDLE_SECS` without a
 request or `MEM2_SESSION_MAX_SECS` after creation, whichever comes first. In
 `static` mode the session is also tied to `MEM2_TOKEN`, so rotating the token

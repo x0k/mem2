@@ -11,7 +11,7 @@
 // release build also receives `MEM2_EXTENSION_KEY` (base64 SPKI) so the zip and
 // the signed CRX share one extension id.
 
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
@@ -63,6 +63,12 @@ for (const entry of entries) {
 for (const file of staticFiles) {
   await copyFile(resolve(root, "src", file), resolve(dist, file));
 }
+
+// The toolbar icon is the docs favicon plus a small status dot. The manifest
+// names the base variants; the worker swaps in the others per tab.
+await cp(resolve(root, "src", "icons"), resolve(dist, "icons"), {
+  recursive: true,
+});
 
 const manifest = JSON.parse(await readFile(resolve(root, "src", "manifest.json"), "utf8"));
 const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
