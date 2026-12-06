@@ -45,11 +45,11 @@ answer `404`.
 | `GET /tags` | Tag labels and document counts. |
 | `POST /tags/rename` | `{"kind", "from", "to"}`: rename a label on every document. |
 | `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
+| `GET /topics` | The caller's topic list, seeded from `MEM2_TOPICS` on first use. |
+| `PUT /topics` | `{"topics": [{"label", "description"}]}`: replace the caller's topic list. |
 | `GET /documents` | List newest first. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
-| `POST /documents/{id}/tags` | `{"label"}`: add a manual tag (`kind=user`). |
-| `DELETE /documents/{id}/tags?kind=user&label=…` | Remove one tag from a document. |
 | `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |
 | `GET /api/session` | Rotate and return the CSRF token for an existing session. |
 | `DELETE /api/session` | Delete the server-side session and clear the cookie. |
@@ -101,7 +101,7 @@ the collector, before the request.
 If the embedding endpoint is unavailable, semantic search answers `503`, while
 hybrid falls back to full text with `degraded: true` and an explanatory note.
 
-## Keys and manual tags
+## Keys and topics
 
 `POST /api/keys` returns `{"secret": "mem2_…", "key": {…}}`. The secret is the
 only copy: the database stores a SHA-256 hash and a short prefix for display.
@@ -111,10 +111,10 @@ the next login. Managing keys requires a browser session; an API key cannot list
 mint or revoke keys.
 
 Tags written by the tagging worker are derived from the document body and are
-replaced whenever it is captured again. A tag added through
-`POST /documents/{id}/tags` has `kind: "user"` and is kept across recaptures;
-rename and delete apply to it like any other label, and the tag list shows the
-count per kind.
+replaced whenever it is captured again. The worker chooses `topic` from the
+document owner's list, so `PUT /topics` changes what future captures can become;
+it does not relabel existing documents. The list starts from `MEM2_TOPICS` the
+first time a user reads or edits it.
 
 ## Discover and decisions
 

@@ -21,7 +21,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use crate::capture::{CaptureOutcome, Prepared};
-use crate::config::Config;
+use crate::config::{Config, Topic};
 use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
 use crate::store::{
     ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session, Tag,
@@ -108,23 +108,12 @@ pub trait Store: TextIndex + VectorIndex {
 
     async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>>;
     async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>>;
+    /// The caller's topic labels. `defaults` seeds a list that was never edited.
+    async fn list_topics(&self, user_id: i64, defaults: Vec<Topic>) -> Result<Vec<Topic>>;
+    async fn replace_topics(&self, user_id: i64, topics: Vec<Topic>) -> Result<Vec<Topic>>;
     async fn rename_tag(&self, user_id: i64, kind: String, from: String, to: String)
     -> Result<u64>;
     async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64>;
-    async fn add_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool>;
-    async fn remove_document_tag(
-        &self,
-        user_id: i64,
-        document_id: String,
-        kind: String,
-        label: String,
-    ) -> Result<bool>;
 
     async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>>;
     async fn finish_tags(

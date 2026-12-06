@@ -5,6 +5,7 @@
 //! No HTTP happens in this module.
 
 use crate::chunk::Chunk;
+use crate::config::Topic;
 use crate::time;
 use crate::vec;
 use anyhow::{Context as _, Result, anyhow};
@@ -443,57 +444,6 @@ pub fn delete_tag(conn: &Connection, user_id: i64, kind: &str, label: &str) -> R
     Ok(changed as u64)
 }
 
-/// Adds one manual tag to a document the user owns.
-///
-/// Returns false when the document is missing or belongs to someone else, so the
-/// route can answer 404 without revealing that the id exists. A duplicate tag is
-/// not an error: the document keeps the one it already has.
-pub fn add_document_tag(
-    conn: &Connection,
-    user_id: i64,
-    document_id: &str,
-    kind: &str,
-    label: &str,
-) -> Result<bool> {
-    let owned: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM document WHERE id = ?1 AND user_id = ?2)",
-            params![document_id, user_id],
-            |r| r.get(0),
-        )
-        .context("check document owner")?;
-    if !owned {
-        return Ok(false);
-    }
-    conn.execute(
-        "INSERT OR IGNORE INTO document_tag (document_id, kind, label, created_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![document_id, kind, label, time::now_iso()],
-    )
-    .context("insert manual tag")?;
-    Ok(true)
-}
-
-/// Removes one tag from a document the user owns. Returns whether a row was
-/// removed; the route treats a missing tag as already done.
-pub fn remove_document_tag(
-    conn: &Connection,
-    user_id: i64,
-    document_id: &str,
-    kind: &str,
-    label: &str,
-) -> Result<bool> {
-    let changed = conn
-        .execute(
-            "DELETE FROM document_tag
-             WHERE document_id = ?1 AND kind = ?2 AND label = ?3
-               AND document_id IN (SELECT id FROM document WHERE user_id = ?4)",
-            params![document_id, kind, label, user_id],
-        )
-        .context("delete manual tag")?;
-    Ok(changed > 0)
-}
-
 /// What a capture request carries, after validation.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CaptureInput {
@@ -646,16 +596,11 @@ pub fn insert_rows(
     let now = time::now_iso();
     let words = crate::chunk::word_count(doc.body) as i64;
 
-    // A refresh replaces the body, so labels derived from the old text are no
-    // longer true. Manual tags are the user's own and survive a recapture, so only
-    // the worker's kinds are cleared. Clearing them here (in the capture
-    // transaction) means the worker's body-hash guard is a second line of defence,
-    // not the only one.
-    tx.execute(
-        "DELETE FROM document_tag WHERE document_id = ?1 AND kind <> 'user'",
-        [id],
-    )
-    .context("clear stale tags")?;
+    // A refresh replaces the body, so every label derived from the old text is no
+    // longer true. Clearing them here (in the capture transaction) means the
+    // worker's body-hash guard is a second line of defence, not the only one.
+    tx.execute("DELETE FROM document_tag WHERE document_id = ?1", [id])
+        .context("clear stale tags")?;
 
     tx.execute(
         "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain, source_type,
@@ -1307,12 +1252,109 @@ pub fn list_tags(conn: &Connection, user_id: i64) -> Result<Vec<TagCount>> {
 #[derive(Debug, Clone)]
 pub struct PendingTag {
     pub document_id: String,
+    pub user_id: i64,
     pub body: String,
     pub body_hash: String,
     pub title: Option<String>,
     pub url: Option<String>,
     /// Attempt count including this claim (1 on the first try).
     pub attempts: i64,
+}
+
+/// The caller's topic labels, in display order.
+pub fn list_topics(conn: &Connection, user_id: i64) -> Result<Vec<Topic>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT label, description FROM user_topic
+             WHERE user_id = ?1
+             ORDER BY position, label",
+        )
+        .context("prepare topic list")?;
+    let rows = stmt
+        .query_map([user_id], |r| {
+            Ok(Topic {
+                label: r.get(0)?,
+                description: r.get(1)?,
+            })
+        })
+        .context("read topics")?;
+    rows.collect::<Result<_, _>>().context("collect topics")
+}
+
+/// Seeds a user who has never edited their list from the configured defaults,
+/// then returns the stored list. Converted manual tags may already occupy part of
+/// the list, so only enough defaults are added to reach the cap.
+pub fn ensure_topics(conn: &Connection, user_id: i64, defaults: &[Topic]) -> Result<Vec<Topic>> {
+    let seeded: bool = conn
+        .query_row(
+            "SELECT topics_seeded FROM user WHERE id = ?1",
+            [user_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .context("read topic seed marker")?
+        .unwrap_or(false);
+    if seeded {
+        return list_topics(conn, user_id);
+    }
+
+    let existing = list_topics(conn, user_id)?;
+    let room = crate::config::MAX_TOPICS.saturating_sub(existing.len());
+    let tx = conn.unchecked_transaction().context("begin topic seed")?;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT OR IGNORE INTO user_topic (user_id, label, description, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .context("prepare topic seed insert")?;
+        for (offset, topic) in defaults.iter().take(room).enumerate() {
+            insert
+                .execute(params![
+                    user_id,
+                    topic.label,
+                    topic.description,
+                    (existing.len() + offset) as i64
+                ])
+                .with_context(|| format!("seed topic {}", topic.label))?;
+        }
+    }
+    tx.execute("UPDATE user SET topics_seeded = 1 WHERE id = ?1", [user_id])
+        .context("mark topics seeded")?;
+    tx.commit().context("commit topic seed")?;
+    list_topics(conn, user_id)
+}
+
+/// Replaces the caller's topic list in one transaction. Validation (2–12 labels,
+/// allowed characters) happens in the HTTP layer.
+pub fn replace_topics(conn: &Connection, user_id: i64, topics: &[Topic]) -> Result<()> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin topic replace")?;
+    tx.execute("DELETE FROM user_topic WHERE user_id = ?1", [user_id])
+        .context("clear topics")?;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO user_topic (user_id, label, description, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .context("prepare topic insert")?;
+        for (position, topic) in topics.iter().enumerate() {
+            insert
+                .execute(params![
+                    user_id,
+                    topic.label,
+                    topic.description,
+                    position as i64
+                ])
+                .with_context(|| format!("insert topic {}", topic.label))?;
+        }
+    }
+    tx.execute("UPDATE user SET topics_seeded = 1 WHERE id = ?1", [user_id])
+        .context("mark topics seeded")?;
+    tx.commit().context("commit topic replace")?;
+    Ok(())
 }
 
 /// Atomically selects and claims up to `limit` documents that need tags.
@@ -1327,7 +1369,7 @@ pub fn claim_tags(conn: &Connection, limit: usize) -> Result<Vec<PendingTag>> {
 
     let mut stmt = tx
         .prepare(
-            "SELECT id, body, body_hash, title, url, tag_attempts FROM document
+            "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
              WHERE tag_state IN ('pending', 'failed')
                AND (tag_after IS NULL OR tag_after <= ?1)
              ORDER BY seq DESC LIMIT ?2",
@@ -1337,11 +1379,12 @@ pub fn claim_tags(conn: &Connection, limit: usize) -> Result<Vec<PendingTag>> {
         .query_map(params![now, limit as i64], |r| {
             Ok(PendingTag {
                 document_id: r.get(0)?,
-                body: r.get(1)?,
-                body_hash: r.get(2)?,
-                title: r.get(3)?,
-                url: r.get(4)?,
-                attempts: r.get::<_, i64>(5)? + 1,
+                user_id: r.get(1)?,
+                body: r.get(2)?,
+                body_hash: r.get(3)?,
+                title: r.get(4)?,
+                url: r.get(5)?,
+                attempts: r.get::<_, i64>(6)? + 1,
             })
         })
         .context("read tag queue")?
@@ -1388,10 +1431,10 @@ pub fn finish_tags(
         return Ok(false);
     }
 
-    // Manual tags belong to the user and are not derived from the body, so a new
-    // tagging pass replaces only the worker's own kinds.
+    // A tagging pass replaces every label on the document; the topic list is the
+    // only user-managed vocabulary.
     tx.execute(
-        "DELETE FROM document_tag WHERE document_id = ?1 AND kind <> 'user'",
+        "DELETE FROM document_tag WHERE document_id = ?1",
         [document_id],
     )
     .context("clear old tags")?;
@@ -1402,7 +1445,7 @@ pub fn finish_tags(
              VALUES (?1, ?2, ?3, ?4)",
         )
         .context("prepare tag insert")?;
-    for tag in tags.iter().filter(|tag| tag.kind != "user") {
+    for tag in tags {
         insert
             .execute(params![document_id, tag.kind, tag.label, now])
             .with_context(|| format!("insert tag {}:{}", tag.kind, tag.label))?;

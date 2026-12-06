@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
 
-  import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
+  import { api, failureText, isUnauthorized } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
@@ -10,7 +10,7 @@
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
-  import type { DocumentBody, Tag } from "#lib/types.ts";
+  import type { DocumentBody } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
 
@@ -30,40 +30,7 @@
     docQuery.error?.reason === "error" && isUnauthorized(docQuery.error.error),
   );
 
-  let newTag = $state("");
   let tagError = $state("");
-
-  const addTagTask = createTask({
-    execute: (signal: AbortSignal, label: string) =>
-      api(`/documents/${encodeURIComponent(id)}/tags`, {
-        ...jsonInit("POST", { label }),
-        signal,
-      }),
-    onSuccess() {
-      newTag = "";
-      tagError = "";
-      docQuery.run(id);
-    },
-    onFailure(failure) {
-      tagError = failureText(failure);
-    },
-  });
-
-  const removeTagTask = createTask({
-    execute(signal: AbortSignal, tag: Tag) {
-      const params = new URLSearchParams({ kind: tag.kind, label: tag.label });
-      return api(`/documents/${encodeURIComponent(id)}/tags?${params.toString()}`, {
-        method: "DELETE",
-        signal,
-      });
-    },
-    onSuccess() {
-      docQuery.run(id);
-    },
-    onFailure(failure) {
-      tagError = failureText(failure);
-    },
-  });
 
   const deleteTask = createTask({
     execute: (signal: AbortSignal) =>
@@ -76,21 +43,7 @@
     },
   });
 
-  let savingTag = $derived(addTagTask.isProcessing);
   let deleting = $derived(deleteTask.isProcessing);
-
-  function addTag(event?: SubmitEvent): void {
-    event?.preventDefault();
-    const label = newTag.trim();
-    if (!label) return;
-    tagError = "";
-    addTagTask.run(label);
-  }
-
-  function removeTag(tag: Tag): void {
-    tagError = "";
-    removeTagTask.run(tag);
-  }
 
   async function removeDocument(): Promise<void> {
     if (!doc) return;
@@ -156,22 +109,13 @@
       </Button>
     </div>
 
-    <div class="mt-4">
-      <TagChips tags={doc.tags} onremove={removeTag} />
-    </div>
+    {#if tagError}
+      <p class="text-err mt-2 text-sm">{tagError}</p>
+    {/if}
 
-    <form onsubmit={addTag} class="mt-2 mb-4 flex flex-wrap items-center gap-2">
-      <input
-        class="field-sm"
-        placeholder="add a manual tag"
-        bind:value={newTag}
-        aria-label="manual tag"
-      />
-      <Button type="submit" size="sm" disabled={savingTag}>
-        {savingTag ? "Adding…" : "Add tag"}
-      </Button>
-      {#if tagError}<span class="text-err text-sm">{tagError}</span>{/if}
-    </form>
+    <div class="mt-4 mb-4">
+      <TagChips tags={doc.tags} />
+    </div>
 
     <div class="prose-body">{doc.body}</div>
   </Panel>
