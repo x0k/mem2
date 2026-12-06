@@ -185,6 +185,10 @@ jobs:
             -C docker/release/linux/arm64 ./mem2
           ls -l docker/release/linux/*/mem2
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          # Do not cache the buildx binary as a workflow artifact: the release
+          # job downloads every artifact and cannot extract that one.
+          cache-binary: false
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -221,6 +225,10 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
+          # Only the release payload. A plain download also picks up buildkit's
+          # binary cache artifact from setup-buildx-action, which cannot be
+          # extracted by download-artifact.
+          pattern: mem2-*
           merge-multiple: true
       - name: Checksums
         run: |
