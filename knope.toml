@@ -66,10 +66,15 @@ type = "PrepareRelease"
 
 [[workflows.steps]]
 type = "Command"
-command = "git commit -m \"chore: release $version\" && git push --force --set-upstream origin release"
+command = "git commit -m \"chore: release $version\""
 
 [workflows.steps.variables]
 "$version" = "Version"
+
+# Knope runs commands without a shell, so `&&` would be passed as arguments.
+[[workflows.steps]]
+type = "Command"
+command = "git push --force --set-upstream origin release"
 
 [[workflows.steps]]
 type = "CreatePullRequest"

@@ -3,14 +3,12 @@ name: docs
 # The docs site is static and self-contained, so it deploys straight from CI to
 # GitHub Pages. Enable Pages with "GitHub Actions" as the source once in the
 # repository settings; this workflow cannot flip that switch itself.
+#
+# `release.yml` calls this workflow after every release, so the published site
+# always matches a released version and never shows unreleased changes.
+# `workflow_dispatch` publishes a docs-only fix before the next release.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".github/workflows/docs.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -28,6 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Build the released commit, not the synthetic pull request merge ref.
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

@@ -82,6 +82,11 @@ for the version, creates the `vX.Y.Z` tag at the merge commit, and publishes:
 The container is also tagged `X.Y` and `X`; stable releases update `latest`.
 Pre-release tags such as `v1.0.0-rc.1` do not.
 
+The documentation site is deployed to GitHub Pages from the same released
+commit, after the release completes, so the published pages always describe a
+released version. To publish a documentation-only fix before the next release,
+run the **docs** workflow by hand from the Actions tab.
+
 Download `SHA256SUMS` with the archives and verify them:
 
 ```sh

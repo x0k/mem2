@@ -250,3 +250,13 @@ jobs:
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+
+  # Publish the docs for the commit that was just released, after the release
+  # itself succeeded. `workflow_dispatch` on docs.yml covers docs-only fixes.
+  docs:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
