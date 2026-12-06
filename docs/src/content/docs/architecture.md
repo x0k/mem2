@@ -393,7 +393,13 @@ Middleware: `RequestBodyLimitLayer(cfg.max_body_bytes)`,
 `catch-panic` layer: a panic in a handler closes the connection and is visible in
 the trace, which is better than pretending it was a 500. `MEM2_CORS_ORIGINS` is an
 exact-origin allowlist (no wildcards); empty means same-origin only, which is all the
-bundled UI needs.
+bundled UI needs. When set, it is applied as a `CorsLayer` with credentials and the
+`X-Mem2-CSRF`, `Authorization`, `Content-Type` and `Idempotency-Key` headers allowed.
+Every response also carries `Content-Security-Policy`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer` and — except for the hashed `/_app/immutable/`
+assets — `Cache-Control: no-store`, so private notes do not linger in a browser
+or proxy cache.
 
 ## Error handling and logging
 

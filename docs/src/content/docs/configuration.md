@@ -109,6 +109,6 @@ URL path, title, source type and readability numbers, never page text.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `RUST_LOG` | `info,mem2=info,tower_http=info,reqwest=warn` | `tracing-subscriber` filter syntax. |
-| `MEM2_CORS_ORIGINS` | unset | Comma-separated exact origins, no wildcards. Empty means same-origin only. |
+| `MEM2_CORS_ORIGINS` | unset | Comma-separated exact origins, no wildcards, e.g. `https://mem.example`. Empty means same-origin only. Entries must be bare `http(s)` origins; the API then answers credentialed CORS for them. |
 
 Secrets are never logged: `Config`'s `Debug` prints only their lengths.

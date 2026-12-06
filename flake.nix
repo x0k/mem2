@@ -139,6 +139,7 @@
           pkgs.curl # the capture/search smoke test
           pkgs.jq
           pkgs.git
+          pkgs.openssl # `openssl genrsa` for the extension's CRX signing key
           pkgs.nodejs # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
           pkgs.knope # `knope check`, `knope prepare`, `knope tag`

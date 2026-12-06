@@ -32,6 +32,20 @@
   let server = $state(DEFAULT_SETTINGS.serverUrl);
   let apiKey = $state("");
   let auto = $state(DEFAULT_SETTINGS.autoCapture);
+  // A remote plain-http server would send the API key and every captured page
+  // in clear text. Loopback http is the documented local setup and is fine.
+  let insecureHint = $derived.by(() => {
+    let url: URL;
+    try {
+      url = new URL(server.trim());
+    } catch {
+      return "";
+    }
+    if (url.protocol !== "http:") return "";
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "";
+    return "This is a plain http:// URL for a remote host: the API key and captured pages would travel unencrypted. Use https://.";
+  });
   // The graph is the source of truth while it is being edited: SvelteFlow
   // updates the bound arrays in place, so the pipeline is a plain derivation.
   // Only loading, importing or resetting replaces the arrays from outside.
@@ -480,6 +494,9 @@
         placeholder="http://127.0.0.1:8799"
         bind:value={server}
       />
+      {#if insecureHint}
+        <span class="hint warn">{insecureHint}</span>
+      {/if}
     </label>
 
     <label>

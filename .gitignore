@@ -22,6 +22,10 @@ data/
 # Local config.
 .env
 
+# CRX signing key and packaged extension.
+mem2-crx.pem
+*.crx
+
 # Nix
 result
 .direnv/

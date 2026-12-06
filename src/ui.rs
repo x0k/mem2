@@ -33,6 +33,78 @@ pub fn render_index(token_required: bool) -> String {
     )
 }
 
+/// The Content-Security-Policy for the bundled SPA.
+///
+/// The policy is strict about scripts: the shell is static, so every inline
+/// script can be hashed once and named explicitly. `style-src` has to allow
+/// inline styles because the shell uses a `style` attribute for the hydration
+/// container. When OIDC is configured the issuer origin is added to
+/// `connect-src` for the discovery and token requests the SPA makes directly.
+pub fn content_security_policy(oidc_issuer: Option<&str>) -> String {
+    let mut scripts = String::from("'self'");
+    for hash in inline_script_hashes() {
+        scripts.push_str(" '");
+        scripts.push_str(&hash);
+        scripts.push('\'');
+    }
+
+    let mut connect = String::from("'self'");
+    if let Some(origin) = oidc_issuer.and_then(issuer_origin) {
+        connect.push(' ');
+        connect.push_str(&origin);
+    }
+
+    format!(
+        "default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self'; connect-src {connect}; object-src 'none'; \
+         base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+}
+
+/// SHA-256 hashes of the shell's inline scripts, in `sha256-<base64>` form.
+///
+/// Only scripts without a `src` attribute are hashed; external scripts are
+/// covered by `'self'`. The shell is embedded unchanged (only a meta tag is
+/// rewritten per request), so the bytes hashed here are the bytes the browser
+/// receives.
+fn inline_script_hashes() -> Vec<String> {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let mut hashes = Vec::new();
+    let mut rest = INDEX_HTML;
+    while let Some(start) = rest.find("<script") {
+        let after = &rest[start + "<script".len()..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let tag = &after[..open_end];
+        let body_start = open_end + 1;
+        let Some(close) = after[body_start..].find("</script>") else {
+            break;
+        };
+        let body = &after[body_start..body_start + close];
+        if !tag.contains("src") && !body.is_empty() {
+            let digest = Sha256::digest(body.as_bytes());
+            hashes.push(format!(
+                "sha256-{}",
+                base64::engine::general_purpose::STANDARD.encode(&digest[..])
+            ));
+        }
+        rest = &after[body_start + close + "</script>".len()..];
+    }
+    hashes
+}
+
+/// The exact origin of an OIDC issuer, as `connect-src` expects it.
+fn issuer_origin(issuer: &str) -> Option<String> {
+    let url = url::Url::parse(issuer).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
 /// Looks up a bundled asset by its request path (`_app/immutable/entry.js`).
 pub fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
     let path = path.trim_start_matches('/');
@@ -88,5 +160,32 @@ mod tests {
         // up inside it.
         let html = render_index(true);
         assert!(!html.contains("Bearer "), "{html}");
+    }
+
+    #[test]
+    fn the_policy_is_strict_and_hashes_the_inline_scripts() {
+        let policy = content_security_policy(None);
+        assert!(policy.contains("default-src 'self'"), "{policy}");
+        assert!(policy.contains("object-src 'none'"), "{policy}");
+        assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+        assert!(policy.contains("connect-src 'self'"), "{policy}");
+        if BUILT {
+            assert!(
+                policy.contains("'sha256-"),
+                "a built shell has inline scripts to hash: {policy}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_oidc_issuer_origin_is_allowed_to_connect() {
+        let policy = content_security_policy(Some("https://id.example.test/realms/mem2"));
+        assert!(
+            policy.contains("connect-src 'self' https://id.example.test;"),
+            "{policy}"
+        );
+        // Not an origin, so nothing is appended.
+        let policy = content_security_policy(Some("javascript:alert(1)"));
+        assert!(policy.contains("connect-src 'self';"), "{policy}");
     }
 }

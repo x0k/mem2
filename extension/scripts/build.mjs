@@ -7,7 +7,9 @@
 // HTML and shared CSS are copied unchanged; scripts are compiled into
 // `<entry>.js`, and any CSS imported by a page (Svelte component styles, library
 // styles) is extracted into `<entry>.css` next to it. The manifest version comes
-// from package.json, which Knope keeps in step with the server and SPA.
+// from package.json, which Knope keeps in step with the server and SPA. A
+// release build also receives `MEM2_EXTENSION_KEY` (base64 SPKI) so the zip and
+// the signed CRX share one extension id.
 
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -60,6 +62,18 @@ const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "ut
 // Chrome accepts 1-4 dot-separated integers and rejects SemVer pre-release
 // suffixes, so a pre-release build uses its base version in the manifest.
 manifest.version = version.split(/[-+]/)[0];
+
+// Pinning the public key gives the unpacked zip and the signed CRX the same
+// extension id, so storage and permissions survive switching install methods.
+// Local builds leave it out and keep Chrome's path-derived id.
+const key = process.env.MEM2_EXTENSION_KEY?.trim();
+if (key) {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key)) {
+    throw new Error("MEM2_EXTENSION_KEY must be the base64 SPKI public key");
+  }
+  manifest.key = key;
+}
+
 await writeFile(resolve(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
 console.log(`built ${dist}`);

@@ -313,6 +313,10 @@ fieldset.choice legend {
   font-weight: 400;
 }
 
+.hint.warn {
+  color: var(--err);
+}
+
 .registry-list {
   margin: 10px 0 0;
   padding: 0;

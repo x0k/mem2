@@ -437,6 +437,24 @@ impl Config {
         if !self.addr.contains(':') {
             bail!("MEM2_ADDR must be HOST:PORT (got {:?})", self.addr);
         }
+        for origin in &self.cors_origins {
+            let parsed = url::Url::parse(origin).with_context(|| {
+                format!("MEM2_CORS_ORIGINS entry must be an exact http(s) origin (got {origin:?})")
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || parsed.path() != "/"
+            {
+                bail!(
+                    "MEM2_CORS_ORIGINS entries must be exact origins like https://mem.example \
+                     (got {origin:?})"
+                );
+            }
+        }
         if self.base_url == "https:" || !self.base_url.starts_with("http") {
             bail!(
                 "OPENAI_BASE_URL must be an http(s) URL like https://api.openai.com/v1 \
@@ -982,5 +1000,19 @@ mod tests {
         assert!(!c.is_allowed_origin("https://mem.example.evil"));
         assert!(!c.is_allowed_origin("https://evil.example/mem"));
         assert!(!c.is_allowed_origin("*"));
+    }
+
+    #[test]
+    fn cors_origins_must_be_exact_origins() {
+        for bad in ["*", "https://mem.example/path", "file:///tmp/x"] {
+            let message = err(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_CORS_ORIGINS", bad),
+            ]);
+            assert!(
+                message.contains("MEM2_CORS_ORIGINS"),
+                "{bad:?} should be rejected: {message}"
+            );
+        }
     }
 }

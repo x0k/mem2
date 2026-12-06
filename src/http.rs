@@ -11,11 +11,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Extension, Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, routing::get};
 use serde::Deserialize;
+use std::time::Duration;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -171,7 +173,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
                 .delete(delete_session::<E>),
         );
 
-    Router::new()
+    let mut router = Router::new()
         .merge(open)
         .merge(api.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -186,7 +188,93 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             state.cfg.request_timeout,
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http());
+
+    // Only an explicit allowlist turns CORS on. Without one the service answers
+    // same-origin requests only, which is all the bundled SPA needs.
+    if !state.cfg.cors_origins.is_empty() {
+        router = router.layer(cors_layer(&state.cfg));
+    }
+
+    // Outermost, so every response — including a timeout — carries the headers.
+    router.layer(axum::middleware::from_fn_with_state(
+        SecurityHeaders::new(&state.cfg),
+        security_headers,
+    ))
+}
+
+/// Response headers built once, when the router is built.
+#[derive(Clone)]
+struct SecurityHeaders {
+    csp: HeaderValue,
+}
+
+impl SecurityHeaders {
+    fn new(cfg: &Config) -> Self {
+        let csp = ui::content_security_policy(cfg.oidc_issuer.as_deref());
+        Self {
+            csp: HeaderValue::from_str(&csp).expect("the generated CSP is a valid header value"),
+        }
+    }
+}
+
+/// Hardening that does not depend on the handler: MIME sniffing off, no
+/// referrer, no framing, and a CSP that names the shell's inline scripts.
+/// Everything except the hashed immutable assets is `no-store`, so private
+/// notes do not linger in a browser or proxy cache.
+async fn security_headers(
+    State(headers): State<SecurityHeaders>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let immutable = req.uri().path().starts_with("/_app/immutable/");
+    let mut response = next.run(req).await;
+    let out = response.headers_mut();
+    out.insert(header::CONTENT_SECURITY_POLICY, headers.csp);
+    out.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    out.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    out.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    out.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
+    out.insert(
+        header::CACHE_CONTROL,
+        if immutable {
+            HeaderValue::from_static("public, max-age=31536000, immutable")
+        } else {
+            HeaderValue::from_static("no-store")
+        },
+    );
+    response
+}
+
+/// Exact-origin CORS built from `MEM2_CORS_ORIGINS`. Credentials are allowed
+/// because the SPA authenticates with a cookie; the allowlist is exact, so the
+/// request origin can be echoed instead of wildcarded.
+fn cors_layer(cfg: &Config) -> CorsLayer {
+    let origins = cfg
+        .cors_origins
+        .iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok());
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::ACCEPT,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("x-mem2-csrf"),
+            HeaderName::from_static("idempotency-key"),
+        ])
+        .max_age(Duration::from_secs(600))
 }
 
 async fn require_auth<E: EmbedSource>(
@@ -2598,5 +2686,105 @@ mod tests {
 
         let bad_mode = call(&app, get_uri("/search?q=motor&mode=fuzzy")).await;
         assert_eq!(bad_mode.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_response_carries_the_hardening_headers() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let resp = call(&app, get_uri("/health")).await;
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(resp.headers()["x-frame-options"], "DENY");
+        assert_eq!(resp.headers()["referrer-policy"], "no-referrer");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        assert!(
+            resp.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+
+        // The SPA shell is never cached either.
+        let page = call(&app, get_uri("/")).await;
+        assert_eq!(page.headers()["cache-control"], "no-store");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cors_is_off_by_default_and_honours_the_exact_allowlist() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let bare = call(
+            &app,
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://app.example.test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert!(bare.headers().get("access-control-allow-origin").is_none());
+
+        let app = router(state(
+            config(&[("MEM2_CORS_ORIGINS", "https://app.example.test")]),
+            Deterministic::ok(),
+        ));
+
+        let allowed = call(
+            &app,
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://app.example.test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            allowed.headers()["access-control-allow-origin"],
+            "https://app.example.test"
+        );
+
+        // The preflight is answered before authentication and allows the CSRF
+        // header the SPA has to send.
+        let preflight = call(
+            &app,
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/capture")
+                .header("origin", "https://app.example.test")
+                .header("access-control-request-method", "POST")
+                .header(
+                    "access-control-request-headers",
+                    "content-type, x-mem2-csrf",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(preflight.status(), StatusCode::OK);
+        assert_eq!(
+            preflight.headers()["access-control-allow-origin"],
+            "https://app.example.test"
+        );
+        assert!(
+            preflight.headers()["access-control-allow-headers"]
+                .to_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("x-mem2-csrf")
+        );
+
+        let denied = call(
+            &app,
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            denied
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
     }
 }

@@ -1,9 +1,8 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { SvelteURLSearchParams } from "svelte/reactivity";
 
-  import { api, failureText, isUnauthorized } from "../api";
+  import { api, failureText, isUnauthorized, jsonInit } from "../api";
   import { abortPrevious, createTask } from "../task.svelte";
   import type { SearchResponse, TagCount } from "../types";
   import Alert from "./Alert.svelte";
@@ -28,9 +27,21 @@
   let actionError = $state("");
   let authError = $state(false);
 
+  /// The body of `POST /search`. A body keeps the query out of the URL, browser
+  /// history and any reverse-proxy access log.
+  interface SearchBody {
+    q: string;
+    mode: string;
+    source_type?: string;
+    domain?: string;
+    since?: string;
+    until?: string;
+    tag?: string;
+  }
+
   const searchTask = createTask({
-    execute: (signal: AbortSignal, params: URLSearchParams) =>
-      api<SearchResponse>(`/search?${params.toString()}`, { signal }),
+    execute: (signal: AbortSignal, body: SearchBody) =>
+      api<SearchResponse>("/search", { ...jsonInit("POST", body), signal }),
     combinator: abortPrevious,
     onSuccess: (data) => {
       results = data;
@@ -57,7 +68,7 @@
       actionError = "Type something you remember.";
       return;
     }
-    const params = new SvelteURLSearchParams({ q: q.trim(), mode });
+    const body: SearchBody = { q: q.trim(), mode };
     for (const [key, value] of [
       ["source_type", sourceType],
       ["domain", domain.trim()],
@@ -65,9 +76,9 @@
       ["until", until],
       ["tag", tag],
     ] as const) {
-      if (value) params.set(key, value);
+      if (value) body[key] = value;
     }
-    searchTask.run(params);
+    searchTask.run(body);
   }
 </script>
 

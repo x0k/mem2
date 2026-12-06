@@ -93,6 +93,7 @@ has a section for this version. It then publishes:
 | `mem2-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 binary, `README.md`, `LICENSE` |
 | `mem2-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | Linux arm64 binary, `README.md`, `LICENSE` |
 | `mem2-extension-X.Y.Z.zip` | the contents of `extension/dist/` |
+| `mem2-extension-X.Y.Z.crx` | the same extension, signed with the release key |
 | `SHA256SUMS` | checksums for every archive |
 | `ghcr.io/x0k/mem2:X.Y.Z` | multi-arch container image (`linux/amd64`, `linux/arm64`) |
 
@@ -120,6 +121,34 @@ pnpm --filter mem2-extension run build
 
 The build writes the version from `extension/package.json` into the generated
 manifest, so the loaded extension always matches the release version.
+
+### Signed CRX
+
+Each release also publishes `mem2-extension-X.Y.Z.crx`, signed with the
+maintainer's RSA key. It is byte-for-byte the same extension as the zip and is
+covered by `SHA256SUMS`. Chrome does not install an off-store CRX by opening it;
+the CRX is for managed deployments that serve their own update manifest
+(`update.xml`) through enterprise policy. Everyone else keeps using the zip.
+
+The signing key lives in the `MEM2_CRX_PRIVATE_KEY` GitHub secret and is never in
+the repository. To set it up:
+
+```sh
+openssl genrsa -out mem2-crx.pem 4096
+# Store the contents of mem2-crx.pem in the GitHub secret, with the BEGIN/END lines.
+```
+
+Back the key up: the extension id is derived from it, and changing the key
+changes the id, which breaks updates and loses extension storage for anyone who
+already installed the CRX. The release workflow prints the id while signing; you
+can also derive it locally:
+
+```sh
+node extension/scripts/crx.mjs public-key --key mem2-crx.pem
+```
+
+The workflow passes the matching public key to the build, so the zip and the CRX
+share the same id and switching between them keeps settings.
 
 ## Changelog
 
