@@ -1,7 +1,10 @@
 name: rust
 
 on:
+  # Pull requests cover review. `main` is checked after merge so the branch
+  # stays green without running every feature branch twice.
   push:
+    branches: [main]
   pull_request:
 
 jobs:

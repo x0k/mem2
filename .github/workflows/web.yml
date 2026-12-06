@@ -1,7 +1,9 @@
 name: web, docs and extension
 
 on:
+  # See rust.yml: PRs for review, `main` so the merge result is verified.
   push:
+    branches: [main]
   pull_request:
 
 jobs:
