@@ -31,6 +31,13 @@ for (const entry of entries) {
     root,
     configFile: false,
     logLevel: "warn",
+    // Vite does not replace process.env.NODE_ENV in library mode, and
+    // @xyflow/svelte reads it at runtime, so the options page would throw
+    // "process is not defined" in the browser. The extension is not a library
+    // for other bundlers; pin the value to the production branch.
+    define: {
+      "process.env.NODE_ENV": JSON.stringify("production"),
+    },
     plugins: svelteEntries.has(entry)
       ? [svelte({ configFile: resolve(root, "svelte.config.js") })]
       : [],
