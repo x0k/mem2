@@ -3,7 +3,7 @@
   import { resolve } from "$app/paths";
 
   import { api, failureText, isUnauthorized, jsonInit } from "../api";
-  import { abortPrevious, createTask } from "../task.svelte";
+  import { createQuery, debounce } from "../task.svelte";
   import type { SearchResponse, TagCount } from "../types";
   import Alert from "./Alert.svelte";
   import Button from "./Button.svelte";
@@ -23,9 +23,6 @@
   let since = $state("");
   let until = $state("");
   let tag = $state("");
-  let results = $state<SearchResponse | null>(null);
-  let actionError = $state("");
-  let authError = $state(false);
 
   /// The body of `POST /search`. A body keeps the query out of the URL, browser
   /// history and any reverse-proxy access log.
@@ -39,36 +36,8 @@
     tag?: string;
   }
 
-  const searchTask = createTask({
-    execute: (signal: AbortSignal, body: SearchBody) =>
-      api<SearchResponse>("/search", { ...jsonInit("POST", body), signal }),
-    combinator: abortPrevious,
-    onSuccess: (data) => {
-      results = data;
-      actionError = "";
-      authError = false;
-    },
-    onFailure: (failure) => {
-      results = null;
-      actionError = failureText(failure);
-      authError = failure.reason === "error" && isUnauthorized(failure.error);
-    },
-  });
-
-  let searching = $derived(searchTask.isProcessing);
-  let summary = $derived.by(() => {
-    if (!results) return "";
-    const matches = results.total === 1 ? "match" : "matches";
-    return `${results.total} ${matches} · ${results.mode} · ${results.took_ms} ms`;
-  });
-
-  function runSearch(event?: SubmitEvent): void {
-    event?.preventDefault();
-    if (!q.trim()) {
-      actionError = "Type something you remember.";
-      return;
-    }
-    const body: SearchBody = { q: q.trim(), mode };
+  function searchBody(query: string): SearchBody {
+    const body: SearchBody = { q: query, mode };
     for (const [key, value] of [
       ["source_type", sourceType],
       ["domain", domain.trim()],
@@ -78,15 +47,50 @@
     ] as const) {
       if (value) body[key] = value;
     }
-    searchTask.run(body);
+    return body;
   }
+
+  const runSearch = debounce(
+    (signal: AbortSignal, body: SearchBody) =>
+      api<SearchResponse>("/search", { ...jsonInit("POST", body), signal }),
+    () => 300,
+  );
+
+  // `deps` re-runs the query when the text, mode, or any filter changes. An
+  // empty query resolves to null instead of hitting the API.
+  const searchQuery = createQuery({
+    execute: (signal: AbortSignal, body: SearchBody) =>
+      body.q ? runSearch(signal, body) : Promise.resolve(null),
+    initialValue: null as SearchResponse | null,
+    deps: (): [SearchBody] => [searchBody(q.trim())],
+  });
+
+  let results = $derived(
+    searchQuery.error && searchQuery.error.reason !== "aborted" ? null : searchQuery.current,
+  );
+  let actionError = $derived.by(() => {
+    const failure = searchQuery.error;
+    if (!failure || failure.reason === "aborted") return "";
+    return failureText(failure);
+  });
+  let authError = $derived.by(() => {
+    const failure = searchQuery.error;
+    if (failure?.reason !== "error") return false;
+    return isUnauthorized(failure.error);
+  });
+  let searching = $derived(searchQuery.isProcessing);
+  let summary = $derived.by(() => {
+    if (!results) return "";
+    const matches = results.total === 1 ? "match" : "matches";
+    return `${results.total} ${matches} · ${results.mode} · ${results.took_ms} ms`;
+  });
 </script>
 
 <Panel
   title="Search"
-  description="Find a memory by exact words, meaning, or both. Filters are optional."
+  description="Find a memory by exact words, meaning, or both. Results update as you type; filters are optional."
 >
-  <form onsubmit={runSearch} class="space-y-3">
+  <form class="space-y-3">
     <div class="flex flex-wrap gap-2">
       <input
         type="search"
@@ -100,9 +104,9 @@
         <option value="text">text</option>
         <option value="semantic">semantic</option>
       </select>
-      <Button type="submit" variant="primary" disabled={searching}>
-        {searching ? "Searching…" : "Search"}
-      </Button>
+      {#if searching}
+        <span class="text-muted self-center text-sm" aria-live="polite">Searching…</span>
+      {/if}
     </div>
 
     <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">

@@ -103,9 +103,11 @@
     <Button onclick={refresh} disabled={loading}>Refresh</Button>
   </div>
   <p class="text-muted mt-2 text-sm leading-6">
-    Labels extracted by the tagging worker are cleaned up when a page is captured again. Manual tags
-    (<span class="border-accent/40 text-accent rounded-full border px-2 py-0.5 text-xs">user</span>)
-    stay attached to the document.
+    Tags live on documents, so there is nothing to create here. The tagging worker extracts them on
+    capture and refreshes them on recapture; manual tags (<span
+      class="border-accent/40 text-accent rounded-full border px-2 py-0.5 text-xs">user</span
+    >) are added from a document page and persist. Rename or remove a label here to change it
+    everywhere it appears.
   </p>
 
   {#if loadError || actionError}
@@ -123,8 +125,8 @@
     <p class="text-muted mt-3 text-sm">loading…</p>
   {:else if tags.length === 0}
     <p class="text-muted mt-3 text-sm">
-      No tags yet. Capture something and let the tagging worker run, or add a manual tag from a
-      document.
+      No tags yet. Capture a page and let the tagging worker run, or open a document and add a
+      manual tag there.
     </p>
   {:else}
     <div class="mt-4 overflow-x-auto">

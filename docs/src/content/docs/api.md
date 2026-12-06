@@ -32,8 +32,9 @@ OIDC and forward-auth sessions have no comparable shared secret.
 keys. Scripts and the browser extension keep using `Authorization` directly.
 
 The SPA is served at `/`; client-side routes (`/document/{id}`, `/labels`,
-`/keys`, `/account`, `/auth/callback`) fall back to the same shell, so a deep
-link or a reload works. Unknown API and asset paths still answer `404`.
+`/account`, `/auth/callback`) fall back to the same shell, so a deep link or a
+reload works. `/keys` redirects to `/account`. Unknown API and asset paths still
+answer `404`.
 
 | Route | Purpose |
 | --- | --- |

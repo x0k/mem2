@@ -207,7 +207,7 @@ async function postCapture(
     if (isAuthStatus(response.status)) {
       // The key is revoked or belongs to a different server. Keep the page in
       // the outbox but stop retrying until the key changes.
-      const message = "API key revoked or invalid — open mem2 → Keys";
+      const message = "API key revoked or invalid — open mem2 → Settings";
       await blockAuth(settings.apiKey, settings.serverUrl, message);
       if (chrome.alarms) {
         try {

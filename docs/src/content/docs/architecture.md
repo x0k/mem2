@@ -271,9 +271,10 @@ spend all 8 attempts on every chunk and mark the corpus `dead` for nothing.
 to `{OPENAI_BASE_URL}/search`, returning `{query, results: [{title, url, content,
 score}], took_ms}`. It writes nothing, has no cache, and deliberately logs neither
 the query nor the result text. Failures are explicit: `503` without a key, `502` for
-an upstream error or unreadable response, `504` when the proxy times out. The UI's
-Discover section shows the results and offers a per-result **Capture** button, which
-is an ordinary `POST /capture` with the result's `content`, `title` and `url`.
+an upstream error or unreadable response, `504` when the proxy times out. The
+Discover page (`/discover`) shows the results and offers a per-result **Capture**
+button, which is an ordinary `POST /capture` with the result's `content`, `title`
+and `url`.
 
 Tagging is a second background worker on the same runtime. A document starts
 `tag_state = 'pending'`; the worker claims one at a time (`running`, attempts

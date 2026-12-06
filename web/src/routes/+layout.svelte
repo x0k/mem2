@@ -11,9 +11,10 @@
 
   const links = [
     { href: "/", label: "Search" },
+    { href: "/capture", label: "Capture" },
+    { href: "/discover", label: "Discover" },
     { href: "/labels", label: "Tags" },
-    { href: "/keys", label: "Keys" },
-    { href: "/account", label: "Account" },
+    { href: "/account", label: "Settings" },
   ] as const;
 
   function isActive(href: string): boolean {
@@ -51,10 +52,11 @@
   </header>
 
   <p class="text-muted mb-6 text-sm">
-    Capture what you read, find it again by exact words or by meaning.
+    Capture what you read, find it again by exact words or by meaning, or discover something new on
+    the web.
   </p>
 
-  <main id="main">
+  <main id="main" class="space-y-4">
     {@render children()}
   </main>
 </div>

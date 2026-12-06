@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { resolve } from "$app/paths";
-
   import { api, clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
+  import KeysPanel from "#lib/components/KeysPanel.svelte";
   import Panel from "#lib/components/Panel.svelte";
   import { beginOidcLogin } from "#lib/oidc.ts";
   import { createQuery } from "#lib/task.svelte.ts";
@@ -71,38 +70,6 @@
     }
   }
 </script>
-
-<Panel>
-  <h1 class="text-lg font-semibold">Account</h1>
-  {#if healthError}
-    <div class="mt-3"><Alert variant="error">{healthError}</Alert></div>
-  {/if}
-  {#if health}
-    <div class="mt-3 overflow-x-auto">
-      <table class="table-base">
-        <tbody>
-          <tr><th>Version</th><td>{health.version}</td></tr>
-          <tr><th>Authentication</th><td>{health.auth_mode}</td></tr>
-          <tr><th>Backend</th><td>{health.db_backend}</td></tr>
-          <tr><th>Schema</th><td>{health.schema_version}</td></tr>
-          <tr>
-            <th>Embeddings</th>
-            <td>{health.embedding_model} · {health.embedding_dim} dims</td>
-          </tr>
-          {#if health.counts}
-            <tr>
-              <th>Archive</th>
-              <td>{health.counts.documents} documents · {health.counts.chunks} chunks</td>
-            </tr>
-          {/if}
-          {#if health.oidc_issuer}
-            <tr><th>OIDC issuer</th><td class="font-mono text-xs">{health.oidc_issuer}</td></tr>
-          {/if}
-        </tbody>
-      </table>
-    </div>
-  {/if}
-</Panel>
 
 <Panel>
   <h2 class="text-lg font-semibold">Session</h2>
@@ -176,10 +143,36 @@
   {/if}
 </Panel>
 
+<KeysPanel />
+
 <Panel>
-  <h2 class="text-lg font-semibold">Keys</h2>
-  <p class="text-muted mt-2 text-sm">
-    Manage API keys for the browser extension and other clients.
-  </p>
-  <p class="mt-3"><a href={resolve("/keys")}>Open Keys →</a></p>
+  <h2 class="text-lg font-semibold">Instance</h2>
+  {#if healthError}
+    <div class="mt-3"><Alert variant="error">{healthError}</Alert></div>
+  {/if}
+  {#if health}
+    <div class="mt-3 overflow-x-auto">
+      <table class="table-base">
+        <tbody>
+          <tr><th>Version</th><td>{health.version}</td></tr>
+          <tr><th>Authentication</th><td>{health.auth_mode}</td></tr>
+          <tr><th>Backend</th><td>{health.db_backend}</td></tr>
+          <tr><th>Schema</th><td>{health.schema_version}</td></tr>
+          <tr>
+            <th>Embeddings</th>
+            <td>{health.embedding_model} · {health.embedding_dim} dims</td>
+          </tr>
+          {#if health.counts}
+            <tr>
+              <th>Archive</th>
+              <td>{health.counts.documents} documents · {health.counts.chunks} chunks</td>
+            </tr>
+          {/if}
+          {#if health.oidc_issuer}
+            <tr><th>OIDC issuer</th><td class="font-mono text-xs">{health.oidc_issuer}</td></tr>
+          {/if}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 </Panel>

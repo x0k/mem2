@@ -90,7 +90,7 @@
       return `${count} capture${
         count === 1 ? "" : "s"
       } waiting · ${
-        info.authError || "API key revoked or invalid — open mem2 → Keys"
+        info.authError || "API key revoked or invalid — open mem2 → Settings"
       }`;
     }
     const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
@@ -199,8 +199,8 @@
     if (serverUrl) chrome.tabs.create({ url: serverUrl });
   }
 
-  function openKeys(): void {
-    if (serverUrl) chrome.tabs.create({ url: `${serverUrl}/keys` });
+  function openWebSettings(): void {
+    if (serverUrl) chrome.tabs.create({ url: `${serverUrl}/account` });
   }
 
   async function run(mode: CaptureMode): Promise<void> {
@@ -304,7 +304,7 @@
       if (response.authBlocked) {
         setResult(
           response.authError ||
-            "API key revoked or invalid — open mem2 → Keys and save a new one.",
+            "API key revoked or invalid — open mem2 → Settings and save a new one.",
           "err",
         );
       } else {
@@ -382,7 +382,7 @@
       );
     } else {
       setStatus(
-        "No API key set. Create one in mem2 → Keys, then add it in Settings.",
+        "No API key set. Create one in mem2 → Settings, then add it here.",
         "err",
       );
     }
@@ -489,8 +489,8 @@
         Open mem2</button
       >
       ·
-      <button class="link-button" type="button" onclick={openKeys}>
-        Keys</button
+      <button class="link-button" type="button" onclick={openWebSettings}>
+        Settings</button
       >
     </p>
   {/if}

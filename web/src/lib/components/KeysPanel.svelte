@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { resolve } from "$app/paths";
-
   import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
@@ -101,7 +99,7 @@
 </script>
 
 <Panel>
-  <h1 class="text-lg font-semibold">API keys</h1>
+  <h2 class="text-lg font-semibold">API keys</h2>
   <p class="text-muted mt-2 text-sm leading-6">
     Use these in the browser extension and scripts: <code>Authorization: Bearer &lt;key&gt;</code>.
     A key is shown once. Revocation is immediate; the key list keeps a revoked entry so you can see
@@ -113,7 +111,8 @@
       <Alert variant="error">
         {actionError || loadError}
         {#if authError}
-          · <a href={resolve("/account")}>open Account</a>{/if}
+          · sign in above
+        {/if}
       </Alert>
     </div>
   {/if}
