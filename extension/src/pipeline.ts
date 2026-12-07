@@ -134,13 +134,16 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
       };
     }
     case "youtube":
-      return isYouTubeUrl(context.url) && !youtubeVideoId(context.url)
-        ? {
-            handle: "fail",
-            reason: "not a YouTube video page",
-            silent: true,
-          }
-        : { handle: "pass" };
+      // Pass only real video pages. Everything else continues down the fail
+      // branch, so a site switch is not needed to route other sites around it.
+      // YouTube's own feed/search/channel pages are expected noise and stay
+      // out of the skip log; other sites are ordinary pages, not silent skips.
+      if (youtubeVideoId(context.url)) return { handle: "pass" };
+      return {
+        handle: "fail",
+        reason: "not a YouTube video page",
+        silent: isYouTubeUrl(context.url),
+      };
     case "seen": {
       const videoId = youtubeVideoId(context.url);
       const canonical = videoId ? canonicalWatchUrl(videoId) : "";

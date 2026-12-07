@@ -102,11 +102,11 @@ and stored with the rest of the settings in `chrome.storage.local`. A fresh
 install starts with a small graph that only contains nodes that do something:
 
 ```
-Page loaded → Recapture window → Site switch ─ YouTube ──────────────┐
-                                      └ Other → Readability          │
-                                                  → Decision model ─┤
-                                                                     ├→ Capture
-                                                                     └→ Skip
+Page loaded → Recapture window → YouTube video ─ video ───────────────┐
+                                       └ everything else → Readability │
+                                                         → Decision ──┤
+                                                                      ├→ Capture
+                                                                      └→ Skip
 ```
 
 Each node has named outputs. Drag from an output dot to the next node; a filter
@@ -122,14 +122,14 @@ read, which gives client-rendered pages time to settle.
   do not match. An empty allow rule fails every page.
 - **Site switch** — an ordered list of routes, each with a name and URL patterns.
   The first matching case wins; pages that match no case follow the **Other**
-  output. Use it to give YouTube (or any other site) its own branch. A case with
-  no patterns is dropped on save.
+  output. Use it to give one site its own branch. A case with no patterns is
+  dropped on save.
 - **Site list** — applies an uploaded registry (see below). A registry match
   fails the node unless the URL also matches one of the node's override patterns.
   Upload and remove registries in this node's settings panel; there is no
   separate Site registries section.
-- **YouTube video** — fails YouTube home, search, channel and other non-video
-  pages.
+- **YouTube video** — passes YouTube video pages and fails everything else, so
+  non-video pages normally continue to **Readability**.
 - **Recapture window** — fails pages already captured within the configured
   window. This failure is silent and is not written to the skip log.
 - **Minimum characters** and **Readability** — read the page and fail short or
@@ -292,8 +292,9 @@ a manual track over an auto-generated one. Videos without captions are stored wi
 their metadata and `Transcript: unavailable`; the popup shows
 `transcript: en (auto)`, `transcript: de`, or `no transcript`.
 
-Automatic capture ignores YouTube home, search, channel, playlist and other
-non-video pages. The transcript is read from the player response and
+YouTube home, search, channel, playlist and other non-video pages fall through
+the YouTube node's `Fail` output; the default Readability gate rejects them as
+link-heavy. The transcript is read from the player response and
 `get_panel` data inside the page, not by scraping the visible panel, so it also
 works during in-page navigation between videos. A short video is captured even
 below the readability threshold, because the transcript is more meaningful than

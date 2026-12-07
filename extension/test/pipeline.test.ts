@@ -68,19 +68,18 @@ describe("defaultPipeline", () => {
     expect(parsePipeline(pipeline)).toEqual(pipeline);
   });
 
-  it("routes sites without empty no-op filters", () => {
+  it("routes sites without empty no-op filters or a site switch", () => {
     const pipeline = defaultPipeline();
     const kinds = pipeline.nodes.map((entry) => entry.kind);
-    expect(kinds).toContain("switch");
+    expect(kinds).toContain("youtube");
+    expect(kinds).not.toContain("switch");
     expect(kinds).not.toContain("url");
     expect(kinds).not.toContain("registry");
-    const siteSwitch = pipeline.nodes.find((entry) => entry.kind === "switch");
-    expect(siteSwitch?.cases?.map((entry) => entry.id)).toEqual(["youtube"]);
-    expect(
-      pipeline.edges.some(
-        (entry) => entry.source === siteSwitch?.id && entry.sourceHandle === "default",
-      ),
-    ).toBe(true);
+    const youtube = pipeline.nodes.find((entry) => entry.kind === "youtube");
+    const failEdge = pipeline.edges.find(
+      (entry) => entry.source === youtube?.id && entry.sourceHandle === "fail",
+    );
+    expect(pipeline.nodes.find((entry) => entry.id === failEdge?.target)?.kind).toBe("quality");
   });
 });
 
@@ -213,7 +212,7 @@ describe("runPipeline", () => {
     ).toBe("skip");
   });
 
-  it("keeps YouTube on its own default branch", async () => {
+  it("keeps YouTube videos out of the readability gate", async () => {
     const pipeline = defaultPipeline();
     const context = { settings: settings(pipeline), registries: [] };
     const video = await runPipeline(pipeline, {
@@ -230,8 +229,31 @@ describe("runPipeline", () => {
       url: "https://example.com/an-article",
     });
     const articleSteps = article.steps.map((step) => step.nodeId);
+    expect(articleSteps).toContain("youtube");
     expect(articleSteps).toContain("quality");
-    expect(articleSteps).not.toContain("youtube");
+    expect(articleSteps).toContain("decision");
+  });
+
+  it("keeps YouTube hub pages silent but logs other non-video pages", async () => {
+    const pipeline = defaultPipeline();
+    const hub = await runPipeline(pipeline, {
+      settings: settings(pipeline),
+      url: "https://www.youtube.com/feed/subscriptions",
+      registries: [],
+      page: page(),
+      text: "some readable text",
+    });
+    expect(hub.silent).toBe(true);
+
+    const article = await runPipeline(pipeline, {
+      settings: settings(pipeline),
+      url: "https://example.com/an-article",
+      registries: [],
+      page: page({ quality: { root: "body", linkDensity: 0, paragraphs: 0 }, text: "" }),
+      text: "short",
+    });
+    expect(article.action).toBe("skip");
+    expect(article.silent).toBeFalsy();
   });
 
   it("routes through a switch by first matching case and default", async () => {

@@ -61,11 +61,11 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 }
 
 /**
- * The initial graph. It starts with the recapture window, then a site switch
- * sends YouTube to its own branch while everything else goes through the
+ * The initial graph. It starts with the recapture window, then a YouTube video
+ * gate captures videos directly while every other page goes through the
  * readability gate and the decision model. Only nodes that do something are
- * included: there is no empty blocklist or registry node. Quick site rules
- * from the popup add a blocklist node when they need one.
+ * included: there is no empty blocklist, registry or site switch node. Quick
+ * site rules from the popup add a blocklist node when they need one.
  */
 export function defaultPipeline(): Pipeline {
   const nodes: PipelineNode[] = [
@@ -82,53 +82,34 @@ export function defaultPipeline(): Pipeline {
       label: "Recapture window",
     },
     {
-      id: "switch",
-      kind: "switch",
-      position: { x: 520, y: 220 },
-      label: "Site",
-      cases: [
-        {
-          id: "youtube",
-          label: "YouTube",
-          patterns: [
-            "*://*.youtube.com/*",
-            "*://youtube.com/*",
-            "*://youtu.be/*",
-            "*://*.youtube-nocookie.com/*",
-            "*://youtube-nocookie.com/*",
-          ],
-        },
-      ],
-    },
-    {
       id: "youtube",
       kind: "youtube",
-      position: { x: 790, y: 40 },
+      position: { x: 520, y: 140 },
       label: "YouTube video",
     },
     {
       id: "quality",
       kind: "quality",
-      position: { x: 790, y: 260 },
+      position: { x: 780, y: 300 },
       label: "Readability",
       minChars: DEFAULT_MIN_CHARS,
     },
     {
       id: "decision",
       kind: "decision",
-      position: { x: 1050, y: 260 },
+      position: { x: 1040, y: 300 },
       label: "Decision model",
     },
     {
       id: "capture",
       kind: "capture",
-      position: { x: 1310, y: 150 },
+      position: { x: 1300, y: 180 },
       label: "Capture",
     },
     {
       id: "skip",
       kind: "skip",
-      position: { x: 1310, y: 460 },
+      position: { x: 1300, y: 480 },
       label: "Skip",
     },
   ];
@@ -144,12 +125,10 @@ export function defaultPipeline(): Pipeline {
   };
 
   connect("entry", "seen", "out");
-  connect("seen", "switch", "pass");
+  connect("seen", "youtube", "pass");
   connect("seen", "skip", "fail");
-  connect("switch", "youtube", "case-youtube");
-  connect("switch", "quality", "default");
   connect("youtube", "capture", "pass");
-  connect("youtube", "skip", "fail");
+  connect("youtube", "quality", "fail");
   connect("quality", "decision", "pass");
   connect("quality", "skip", "fail");
   connect("decision", "capture", "keep");

@@ -178,25 +178,26 @@
     );
   }
 
-  function connect(connection: Connection): void {
-    if (!isValidConnection(connection)) return;
-    const source = connection.source as string;
-    const target = connection.target as string;
-    const handle = connection.sourceHandle as string;
+  // Svelte Flow adds the edge itself before calling `onconnect`, so decorating
+  // or rejecting a connection has to happen in `onbeforeconnect`; adding it in
+  // `onconnect` would store every edge twice.
+  function beforeConnect(connection: Connection): Edge | null {
+    if (!isValidConnection(connection)) return null;
+    const source = connection.source;
+    const target = connection.target;
+    const handle = connection.sourceHandle;
+    if (!source || !target || !handle) return null;
     const sourceNode = nodes.find((node) => node.id === source);
-    if (!sourceNode) return;
-    edges = [
-      ...edges,
-      flowEdgeFor(
-        {
-          id: `${source}-${handle}-${target}`,
-          source,
-          target,
-          sourceHandle: handle,
-        },
-        sourceNode.data.node,
-      ),
-    ];
+    if (!sourceNode) return null;
+    return flowEdgeFor(
+      {
+        id: `${source}-${handle}-${target}`,
+        source,
+        target,
+        sourceHandle: handle,
+      },
+      sourceNode.data.node,
+    );
   }
 
   function onRegistryFile(event: Event): void {
@@ -302,7 +303,7 @@
         onpaneclick={() => selectNode(null)}
         onbeforedelete={async ({ nodes: toDelete }) =>
           !toDelete.some((node) => node.data.node.kind === "entry")}
-        onconnect={connect}
+        onbeforeconnect={beforeConnect}
         {isValidConnection}
       >
         <FlowFit {active} />
@@ -493,8 +494,8 @@
             </p>
           {:else if selectedNode.kind === "youtube"}
             <p class="hint">
-              Passes video pages and fails channel, playlist, home and search pages. Use a Site
-              switch before it to keep other sites on their own branch.
+              Passes YouTube video pages and fails everything else, so non-video pages normally
+              continue to Readability.
             </p>
           {:else if selectedNode.kind === "seen"}
             <p class="hint">
