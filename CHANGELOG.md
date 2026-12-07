@@ -2,6 +2,38 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.0.3 (2026-12-07)
+
+### Features
+
+#### Redesign the extension options and pipeline editor
+
+The options page is now a desktop-first tabbed window — Connection, Capture, Backup and About — with a readable narrow layout. Automatic capture and the pipeline share one tab, and switching tabs no longer resets the graph viewport or loses edges.
+
+The capture pipeline gains a **Site switch** node with ordered URLPattern cases and a required Other output, so YouTube or any other site can take its own branch. Creating a site rule builds the matching site-list and blocklist nodes on demand, and site lists, registries and node settings are managed in the inspector with a clear selection state and a single delete action.
+
+Development builds are marked with a `[dev]` prefix in the toolbar tooltip and page titles, and page icons are generated from the Lucide set instead of being loaded at runtime.
+
+_By [@x0k](https://github.com/x0k) in [#11](https://github.com/x0k/mem2/pull/11) ([`3044117`](https://github.com/x0k/mem2/commit/3044117))._
+
+#### Show the newest captures by default
+
+The home page now opens on a single **Latest** panel below Search: newest captures first, with infinite scroll and the same card layout as search results. Typing a query turns that panel into **Results**; clearing it brings the archive back.
+
+`GET /documents` now accepts the same `source_type`, `domain`, `since`, `until` and `tag` filters as `/search`, so a filtered archive listing narrows the same way a filtered search does. Both endpoints share one filter parser.
+
+_By [@x0k](https://github.com/x0k) in [#13](https://github.com/x0k/mem2/pull/13) ([`83c4d01`](https://github.com/x0k/mem2/commit/83c4d01))._
+
+#### Editable tag kinds and variants
+
+The Topics page now edits the whole tagging taxonomy instead of one label list. Each kind has a slug, a title, instructions, a required flag and a closed set of variants; users can add, remove and reorder kinds and variants. The tagging worker asks one choice question per kind and stores only the configured variants.
+
+The Tags page keeps the observed tags, so renaming or removing a label still changes every document that carries it. `/topics` manages configuration and `/labels` manages what is actually attached.
+
+`GET /taxonomy` and `PUT /taxonomy` replace the old `/topics` endpoints. The built-in seed is unchanged: the `topic` kind from `MEM2_TOPICS`, plus durability and language. Existing databases migrate their topic list into the new tables without relabelling documents.
+
+_By [@x0k](https://github.com/x0k) in [#14](https://github.com/x0k/mem2/pull/14) ([`2067b86`](https://github.com/x0k/mem2/commit/2067b86))._
+
 ## 0.0.2 (2026-12-07)
 
 ### Fixes
