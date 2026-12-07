@@ -21,7 +21,7 @@
       lib = pkgs.lib;
 
       # The SPA is a pnpm workspace package. Build it in the sandbox, then copy
-      # the result into the Rust tree where `build.rs` embeds it.
+      # the result into the workspace root where `server/build.rs` embeds it.
       webSrc = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
@@ -66,15 +66,15 @@
         '';
       });
 
-      # Only the Rust crate belongs in the build source: data/ holds local
-      # databases and target/ is build output. The SPA arrives through `web`.
+      # Only the Rust workspace belongs in the build source: data/ holds local
+      # databases and target/ is build output. The crate itself is under server/.
+      # The SPA arrives through `web`.
       source = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
           ./Cargo.toml
           ./Cargo.lock
-          ./build.rs
-          ./src
+          ./server
         ];
       };
 

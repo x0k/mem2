@@ -138,9 +138,15 @@ impl Service {
             )
             .env("MEM2_CORS_ORIGINS", "")
             .env("MEM2_TRUSTED_PROXIES", "")
+            // An empty RUST_LOG means "log nothing" to tracing, and Nix's build
+            // environment exports exactly that. The shutdown assertion reads the
+            // log, so fall back to `info` unless the caller asked for a filter.
             .env(
                 "RUST_LOG",
-                std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+                std::env::var("RUST_LOG")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "info".into()),
             )
             .stdout(stdout)
             .stderr(stderr);

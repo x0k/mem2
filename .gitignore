@@ -1,7 +1,7 @@
 # Rust build output.
 target/
 
-# SPA build output. `build.rs` embeds `web/dist` when it exists; Docker, Nix and
+# SPA build output. `server/build.rs` embeds `web/dist` when it exists; Docker, Nix and
 # CI run `pnpm --filter mem2-web run build` before Cargo. The dev server uses
 # `web/src` directly.
 node_modules/

@@ -2,7 +2,8 @@
 //!
 //! The frontend is a pnpm workspace package. `pnpm --filter mem2-web run build`
 //! (or the Docker/CI stage) writes the SPA shell and hashed files under
-//! `web/dist/`; this script turns that directory into `include_bytes!` constants
+//! `web/dist/` at the repository root; this script turns that directory into
+//! `include_bytes!` constants
 //! so the server keeps shipping as one executable. When the directory is absent
 //! — a fresh checkout or a plain `cargo test` without Node — it writes a small
 //! placeholder page instead, so the crate still compiles and the missing step is
@@ -11,21 +12,24 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // The crate lives in `server/`; the SPA is a sibling package at the
+    // repository root. Build-script paths are relative to the crate root.
     for path in [
-        "package.json",
-        "pnpm-lock.yaml",
-        "pnpm-workspace.yaml",
-        "web/dist",
-        "web/src",
-        "web/package.json",
-        "web/tsconfig.json",
-        "web/vite.config.ts",
+        "../package.json",
+        "../pnpm-lock.yaml",
+        "../pnpm-workspace.yaml",
+        "../web/dist",
+        "../web/src",
+        "../web/package.json",
+        "../web/tsconfig.json",
+        "../web/vite.config.ts",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let dist = manifest.join("web/dist");
+    let root = manifest.parent().expect("the crate lives in a workspace");
+    let dist = root.join("web/dist");
     let index = dist.join("index.html");
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("spa.rs");
