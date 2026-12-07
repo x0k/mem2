@@ -319,7 +319,4 @@ export interface ResponseMap {
   "save-highlights": SaveHighlightsResponse;
 }
 
-export type MessageOf<K extends keyof ResponseMap> = Extract<
-  Message,
-  { type: K }
->;
+export type MessageOf<K extends keyof ResponseMap> = Extract<Message, { type: K }>;

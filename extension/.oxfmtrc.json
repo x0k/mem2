@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "svelte": true,
+  "sortImports": true,
+  "ignorePatterns": ["dist/**", "node_modules/**"]
+}

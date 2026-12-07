@@ -23,12 +23,7 @@
     <FailedIcon class="icon-sm toast-icon" aria-hidden="true" />
   {/if}
   <span class="toast-text">{text}</span>
-  <button
-    type="button"
-    class="toast-close"
-    aria-label="Dismiss"
-    onclick={ondismiss}
-  >
+  <button type="button" class="toast-close" aria-label="Dismiss" onclick={ondismiss}>
     <CloseIcon class="icon-sm" aria-hidden="true" />
   </button>
 </div>

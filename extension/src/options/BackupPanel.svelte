@@ -29,8 +29,8 @@
 </script>
 
 <PanelHead icon={BackupIcon} title="Backup">
-  Move your pipeline, connection settings and uploaded site lists to another
-  browser profile. The API key is never included in an export.
+  Move your pipeline, connection settings and uploaded site lists to another browser profile. The
+  API key is never included in an export.
 </PanelHead>
 
 <div class="panel-body">
@@ -38,8 +38,8 @@
     <div class="action-copy">
       <strong>Export settings</strong>
       <span class="meta">
-        Downloads a JSON file with the pipeline, site lists and connection
-        settings — without the API key.
+        Downloads a JSON file with the pipeline, site lists and connection settings — without the
+        API key.
       </span>
     </div>
     <button class="secondary with-icon" type="button" onclick={onexport}>
@@ -51,8 +51,8 @@
     <div class="action-copy">
       <strong>Import settings</strong>
       <span class="meta">
-        Replaces the pipeline and, when present, the site lists. The API key
-        already configured in this profile is kept.
+        Replaces the pipeline and, when present, the site lists. The API key already configured in
+        this profile is kept.
       </span>
     </div>
     <button class="secondary with-icon" type="button" onclick={pickFile}>

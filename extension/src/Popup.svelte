@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+
   import type {
     CaptureMode,
     LastCapture,
@@ -28,11 +29,7 @@
   let selectionChars = $derived(page?.selectionChars || 0);
   let showSite = $derived(Boolean(page?.rule?.host));
   let titleText = $derived(page ? page.title || "Untitled page" : "Reading the page…");
-  let auto = $derived(
-    page
-      ? autoLine(page)
-      : { label: "Reading the page…", detail: "", kind: "" },
-  );
+  let auto = $derived(page ? autoLine(page) : { label: "Reading the page…", detail: "", kind: "" });
   // The connection strip already explains a missing server, key or permission.
   // The callout is only for the page itself, so it does not repeat that error.
   let showCallout = $derived(Boolean(page) && statusKind !== "err");
@@ -41,9 +38,7 @@
   let previewText = $derived(page?.preview || "(no readable text)");
   let lastInfo = $derived(last ? lastLine(last) : { text: "", kind: "" });
 
-  function send<K extends keyof ResponseMap>(
-    message: MessageOf<K>,
-  ): Promise<ResponseMap[K]> {
+  function send<K extends keyof ResponseMap>(message: MessageOf<K>): Promise<ResponseMap[K]> {
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage(message as any, (response: any) => {
         const error = chrome.runtime.lastError;
@@ -94,16 +89,12 @@
   function queueText(info: QueueInfo): string {
     const count = Number(info.count) || 0;
     if (info.authBlocked) {
-      return `${count} capture${
-        count === 1 ? "" : "s"
-      } waiting · ${
+      return `${count} capture${count === 1 ? "" : "s"} waiting · ${
         info.authError || "API key revoked or invalid — open mem2 → Settings → API keys"
       }`;
     }
     const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
-    return `${count} capture${
-      count === 1 ? "" : "s"
-    } waiting to sync${next}`;
+    return `${count} capture${count === 1 ? "" : "s"} waiting to sync${next}`;
   }
 
   function lastLine(entry: LastCapture): { text: string; kind: string } {
@@ -122,11 +113,7 @@
           : entry.mode === "highlights"
             ? "Highlights"
             : "Manual";
-    const saved = entry.queued
-      ? "queued"
-      : entry.status === "updated"
-        ? "updated"
-        : "saved";
+    const saved = entry.queued ? "queued" : entry.status === "updated" ? "updated" : "saved";
     const chunks =
       !entry.queued && typeof entry.chunks === "number"
         ? ` · ${entry.chunks} chunk${entry.chunks === 1 ? "" : "s"}`
@@ -256,18 +243,11 @@
       const response = await send({ type: "capture", tabId: id, mode });
       const result = response.result;
       if (result.queued) {
-        setResult(
-          "Saved to the outbox — it will sync when the server is reachable.",
-          "ok",
-        );
+        setResult("Saved to the outbox — it will sync when the server is reachable.", "ok");
       } else {
         const saved = result.status === "updated" ? "Updated" : "Saved";
-        const chunks = `${result.chunk_count} chunk${
-          result.chunk_count === 1 ? "" : "s"
-        }`;
-        const truncated = result.truncated
-          ? " · truncated to fit the body limit"
-          : "";
+        const chunks = `${result.chunk_count} chunk${result.chunk_count === 1 ? "" : "s"}`;
+        const truncated = result.truncated ? " · truncated to fit the body limit" : "";
         setResult(`${saved} · ${chunks}${truncated}`, "ok");
       }
       showOpen = true;
@@ -354,9 +334,7 @@
       } else {
         setResult(
           response.drained
-            ? `Synced ${response.drained} queued capture${
-                response.drained === 1 ? "" : "s"
-              }.`
+            ? `Synced ${response.drained} queued capture${response.drained === 1 ? "" : "s"}.`
             : "Nothing could be synced yet; it will retry automatically.",
           response.drained ? "ok" : "",
         );
@@ -403,10 +381,7 @@
       return;
     }
     if (!status.hasPermission) {
-      setStatus(
-        "The extension has no access to web pages. Check its site access.",
-        "err",
-      );
+      setStatus("The extension has no access to web pages. Check its site access.", "err");
       setResult("Allow access on http(s) pages and reopen this popup.", "err");
       renderLast(status.last);
       return;
@@ -446,11 +421,7 @@
 
 <header>
   <strong>◈ mem2 Capture</strong>
-  <button
-    class="link-button"
-    type="button"
-    onclick={openSettings}>Settings</button
-  >
+  <button class="link-button" type="button" onclick={openSettings}>Settings</button>
 </header>
 
 <main>
@@ -475,26 +446,18 @@
     <section class="site">
       <p class="meta">{ruleText}</p>
       <div class="actions compact">
-        <button
-          class="secondary"
-          type="button"
-          onclick={() => void setRule("allow")}>Always allow</button
+        <button class="secondary" type="button" onclick={() => void setRule("allow")}
+          >Always allow</button
         >
-        <button
-          class="secondary"
-          type="button"
-          onclick={() => void setRule("block")}>Never capture</button
+        <button class="secondary" type="button" onclick={() => void setRule("block")}
+          >Never capture</button
         >
       </div>
     </section>
   {/if}
 
   <section class="capture-actions">
-    <button
-      class="primary"
-      disabled={busy || pageChars === 0}
-      onclick={() => void run("page")}
-    >
+    <button class="primary" disabled={busy || pageChars === 0} onclick={() => void run("page")}>
       Capture now
     </button>
     <div class="action-row">
@@ -506,9 +469,7 @@
           ? "Save the selected text as a note"
           : "Select text on the page first"}
       >
-        {selectionChars
-          ? `Save selection (${selectionChars.toLocaleString()})`
-          : "Save selection"}
+        {selectionChars ? `Save selection (${selectionChars.toLocaleString()})` : "Save selection"}
       </button>
       <button
         class="secondary"
@@ -529,10 +490,7 @@
   {#if queue && queue.count > 0}
     <div class="queue-row">
       <span>{queueText(queue)}</span>
-      <button
-        class="link-button"
-        type="button"
-        onclick={() => void drainOutbox()}>Retry now</button
+      <button class="link-button" type="button" onclick={() => void drainOutbox()}>Retry now</button
       >
     </div>
   {/if}
@@ -546,12 +504,8 @@
 
   {#if showOpen}
     <footer class="popup-footer">
-      <button class="link-button" type="button" onclick={openMem2}>
-        Open mem2</button
-      >
-      <button class="link-button" type="button" onclick={openWebSettings}>
-        Account</button
-      >
+      <button class="link-button" type="button" onclick={openMem2}> Open mem2</button>
+      <button class="link-button" type="button" onclick={openWebSettings}> Account</button>
     </footer>
   {/if}
 </main>

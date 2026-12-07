@@ -48,9 +48,7 @@ function crxId(spki) {
 /// Chrome's extension id: each nibble of `crx_id` mapped onto `a`–`p`.
 function extensionIdOf(spki) {
   const alphabet = "abcdefghijklmnop";
-  return [...crxId(spki)]
-    .map((byte) => alphabet[byte >> 4] + alphabet[byte & 0x0f])
-    .join("");
+  return [...crxId(spki)].map((byte) => alphabet[byte >> 4] + alphabet[byte & 0x0f]).join("");
 }
 
 /// Base64 SPKI, the value a manifest's `key` field holds.
@@ -72,11 +70,7 @@ function varint(value) {
 }
 
 function field(number, wireType, payload) {
-  return Buffer.concat([
-    varint((number << 3) | wireType),
-    varint(payload.length),
-    payload,
-  ]);
+  return Buffer.concat([varint((number << 3) | wireType), varint(payload.length), payload]);
 }
 
 function lengthPrefixed32(value) {
@@ -102,15 +96,9 @@ export function packCrx(zip, privateKeyPem) {
   const signature = sign("sha256", signedBytes, privateKey);
 
   // AsymmetricKeyProof { public_key = 1, signature = 2 }
-  const proof = Buffer.concat([
-    field(1, 2, spki),
-    field(2, 2, signature),
-  ]);
+  const proof = Buffer.concat([field(1, 2, spki), field(2, 2, signature)]);
   // CrxFileHeader { sha256_with_rsa = 2, signed_header_data = 10000 }
-  const header = Buffer.concat([
-    field(2, 2, proof),
-    field(10000, 2, signedHeader),
-  ]);
+  const header = Buffer.concat([field(2, 2, proof), field(10000, 2, signedHeader)]);
 
   return Buffer.concat([
     MAGIC,

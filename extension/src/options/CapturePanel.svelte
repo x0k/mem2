@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import PipelineEditor from "../PipelineEditor.svelte";
+
   import { icons } from "../icons";
   import type { FlowNode } from "../pipeline-ui";
+  import PipelineEditor from "../PipelineEditor.svelte";
   import type { Registry } from "../types";
   import PanelHead from "./PanelHead.svelte";
 
@@ -39,8 +40,8 @@
 </script>
 
 <PanelHead icon={CaptureIcon} title="Automatic capture" split>
-  Choose when pages are read, then shape the rules that decide which pages are
-  kept. Manual captures always work.
+  Choose when pages are read, then shape the rules that decide which pages are kept. Manual captures
+  always work.
   {#snippet actions()}
     <button class="with-icon" onclick={onsave}>
       <SaveIcon class="icon-sm" aria-hidden="true" /> Save
@@ -81,8 +82,8 @@
         oninput={(event) => (recaptureMinutes = event.currentTarget.value)}
       />
       <span class="hint">
-        Minutes. 0 means once per browser session; reloads within the window are
-        skipped. mem2 also dedupes unchanged text.
+        Minutes. 0 means once per browser session; reloads within the window are skipped. mem2 also
+        dedupes unchanged text.
       </span>
     </label>
   </div>
@@ -93,12 +94,12 @@
     <div>
       <h2><PipelineIcon class="heading-icon" /> Capture pipeline</h2>
       <p class="meta">
-        A graph decides whether an automatically loaded page is captured. It
-        starts at <strong>Page loaded</strong>, follows one output per node, and
-        ends at <strong>Capture</strong> or <strong>Skip</strong>. Use a
-        <strong>Site switch</strong> to give YouTube or any other site its own
-        branch. Manual captures bypass the graph. Local and private addresses and
-        the mem2 server itself are always skipped.
+        A graph decides whether an automatically loaded page is captured. It starts at <strong
+          >Page loaded</strong
+        >, follows one output per node, and ends at <strong>Capture</strong> or
+        <strong>Skip</strong>. Use a
+        <strong>Site switch</strong> to give YouTube or any other site its own branch. Manual captures
+        bypass the graph. Local and private addresses and the mem2 server itself are always skipped.
       </p>
     </div>
     <div class="actions section-actions">

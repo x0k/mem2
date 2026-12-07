@@ -10,12 +10,12 @@
 // background.ts needs a site branch. The page-side functions are still serialised
 // by executeScript, so each adapter keeps its extractor self-contained.
 
+import type { PageDocument } from "../types";
 import { extractSelection, genericAdapter } from "./generic";
 import type { SelectionInfo } from "./generic";
-import { youtubeAdapter } from "./youtube";
 import { runInTab } from "./run";
 import type { Adapter } from "./types";
-import type { PageDocument } from "../types";
+import { youtubeAdapter } from "./youtube";
 
 const ADAPTERS: Adapter<any>[] = [youtubeAdapter, genericAdapter];
 
@@ -38,12 +38,7 @@ export async function readDocument(
     }
   }
   const adapter = adapterFor(url);
-  const info = await runInTab(
-    tabId,
-    adapter.func,
-    adapter.args(delayMs),
-    adapter.world,
-  );
+  const info = await runInTab(tabId, adapter.func, adapter.args(delayMs), adapter.world);
   return adapter.format(info, url);
 }
 

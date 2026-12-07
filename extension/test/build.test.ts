@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+
 import { describe, expect, it } from "vitest";
 
 const dist = new URL("../dist/", import.meta.url);
@@ -23,15 +24,11 @@ describe("built extension/dist", () => {
     const manifest = JSON.parse(await text("manifest.json"));
     for (const size of [16, 32, 48, 128]) {
       expect(manifest.icons[String(size)]).toBe(`icons/base-${size}.png`);
-      expect(manifest.action.default_icon[String(size)]).toBe(
-        `icons/base-${size}.png`,
-      );
+      expect(manifest.action.default_icon[String(size)]).toBe(`icons/base-${size}.png`);
     }
     for (const variant of ["base", "ready", "skip", "queued", "error"]) {
       for (const size of [16, 32, 48, 128]) {
-        await expect(
-          stat(new URL(`icons/${variant}-${size}.png`, dist)),
-        ).resolves.toBeTruthy();
+        await expect(stat(new URL(`icons/${variant}-${size}.png`, dist))).resolves.toBeTruthy();
       }
     }
   });

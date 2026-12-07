@@ -16,14 +16,8 @@ vi.stubGlobal("chrome", {
   },
 });
 
-const {
-  MAX_ATTEMPTS,
-  enqueue,
-  isAuthStatus,
-  isRetryableStatus,
-  readQueue,
-  retryDelay,
-} = await import("../src/queue");
+const { MAX_ATTEMPTS, enqueue, isAuthStatus, isRetryableStatus, readQueue, retryDelay } =
+  await import("../src/queue");
 
 beforeEach(() => {
   for (const key of Object.keys(store)) delete store[key];

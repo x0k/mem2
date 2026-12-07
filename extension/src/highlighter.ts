@@ -100,9 +100,7 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
   document.documentElement.appendChild(host);
 
   const marks = (): HTMLElement[] =>
-    Array.from(document.querySelectorAll<HTMLElement>(MARK)).filter(
-      (mark) => !host.contains(mark),
-    );
+    Array.from(document.querySelectorAll<HTMLElement>(MARK)).filter((mark) => !host.contains(mark));
 
   const update = (): void => {
     const total = marks().length;
@@ -129,10 +127,7 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
 
   const inMark = (node: Node | null): boolean => {
     if (!node) return false;
-    const element =
-      node.nodeType === Node.ELEMENT_NODE
-        ? (node as Element)
-        : node.parentElement;
+    const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
     return Boolean(element && element.closest(MARK));
   };
 
@@ -214,9 +209,7 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
           save.disabled = false;
           save.textContent = "Save to mem2";
           setStatus(
-            (response && response.error) ||
-              (error && error.message) ||
-              "Save failed.",
+            (response && response.error) || (error && error.message) || "Save failed.",
             true,
           );
           return;
@@ -224,9 +217,7 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
         setStatus(
           response.queued
             ? "Saved to the outbox."
-            : `Saved ${response.count} highlight${
-                response.count === 1 ? "" : "s"
-              }.`,
+            : `Saved ${response.count} highlight${response.count === 1 ? "" : "s"}.`,
           false,
         );
         clearMarks();

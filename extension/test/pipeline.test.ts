@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { runPipeline, applySiteRule, matchingSiteRule } from "../src/pipeline";
 import { defaultPipeline, markSeen, parsePipeline, validatePipeline } from "../src/settings";
 import type {
@@ -18,11 +19,7 @@ function node(
   return { id, kind, position: { x: 0, y: 0 }, ...extra };
 }
 
-function edge(
-  source: string,
-  sourceHandle: string,
-  target: string,
-): PipelineEdge {
+function edge(source: string, sourceHandle: string, target: string): PipelineEdge {
   return {
     id: `${source}-${sourceHandle}-${target}`,
     source,
@@ -63,9 +60,7 @@ describe("defaultPipeline", () => {
     expect(validatePipeline(pipeline)).toEqual([]);
     const decision = pipeline.nodes.find((entry) => entry.kind === "decision");
     expect(decision).toBeTruthy();
-    expect(
-      pipeline.edges.filter((entry) => entry.source === decision?.id),
-    ).toHaveLength(3);
+    expect(pipeline.edges.filter((entry) => entry.source === decision?.id)).toHaveLength(3);
   });
 
   it("round-trips through parsePipeline", () => {
@@ -83,8 +78,7 @@ describe("defaultPipeline", () => {
     expect(siteSwitch?.cases?.map((entry) => entry.id)).toEqual(["youtube"]);
     expect(
       pipeline.edges.some(
-        (entry) =>
-          entry.source === siteSwitch?.id && entry.sourceHandle === "default",
+        (entry) => entry.source === siteSwitch?.id && entry.sourceHandle === "default",
       ),
     ).toBe(true);
   });
@@ -97,20 +91,13 @@ describe("switch validation", () => {
       nodes: [
         node("entry", "entry"),
         node("switch", "switch", {
-          cases: [
-            { id: "video", label: "Video", patterns: ["*://*.youtube.com/*"] },
-          ],
+          cases: [{ id: "video", label: "Video", patterns: ["*://*.youtube.com/*"] }],
         }),
         node("capture", "capture"),
       ],
-      edges: [
-        edge("entry", "out", "switch"),
-        edge("switch", "case-video", "capture"),
-      ],
+      edges: [edge("entry", "out", "switch"), edge("switch", "case-video", "capture")],
     };
-    expect(validatePipeline(pipeline)).toContain(
-      "The switch node switch needs an Other edge.",
-    );
+    expect(validatePipeline(pipeline)).toContain("The switch node switch needs an Other edge.");
   });
 
   it("rejects duplicate case ids", () => {

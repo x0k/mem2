@@ -55,16 +55,9 @@ function stringList(value: unknown): string[] {
   return value.map((entry) => String(entry).trim()).filter(Boolean);
 }
 
-function clampInt(
-  value: unknown,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const number = Number(value);
-  return Number.isFinite(number)
-    ? Math.min(max, Math.max(min, Math.round(number)))
-    : fallback;
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
 }
 
 /**
@@ -141,11 +134,7 @@ export function defaultPipeline(): Pipeline {
   ];
 
   const edges: PipelineEdge[] = [];
-  const connect = (
-    source: string,
-    target: string,
-    sourceHandle: string,
-  ): void => {
+  const connect = (source: string, target: string, sourceHandle: string): void => {
     edges.push({
       id: `${source}-${sourceHandle}-${target}`,
       source,
@@ -256,7 +245,9 @@ function parseNode(value: unknown): PipelineNode {
     node.minChars = clampInt(raw.minChars, 0, 0, 1_000_000);
   }
   if (kind === "skip") {
-    const reason = String(raw.reason || "").trim().slice(0, 160);
+    const reason = String(raw.reason || "")
+      .trim()
+      .slice(0, 160);
     if (reason) node.reason = reason;
   }
   return node;
@@ -340,16 +331,11 @@ export function validatePipeline(pipeline: Pipeline): string[] {
       errors.push(`Edge ${edge.id} points at a missing node.`);
       continue;
     }
-    const handles =
-      source.kind === "switch"
-        ? switchHandles(source)
-        : FILTER_HANDLES[source.kind];
+    const handles = source.kind === "switch" ? switchHandles(source) : FILTER_HANDLES[source.kind];
     if (!handles) {
       errors.push(`${source.kind} node ${source.id} cannot have outgoing edges.`);
     } else if (!handles.includes(edge.sourceHandle || "")) {
-      errors.push(
-        `${source.kind} node ${source.id} has no "${edge.sourceHandle || ""}" output.`,
-      );
+      errors.push(`${source.kind} node ${source.id} has no "${edge.sourceHandle || ""}" output.`);
     }
     const handleKey = `${source.id}:${edge.sourceHandle || ""}`;
     if (usedHandles.has(handleKey)) {
@@ -396,16 +382,12 @@ export function validatePipeline(pipeline: Pipeline): string[] {
         if (!id) {
           errors.push(`A switch case on ${node.label || node.id} has no id.`);
         } else if (ids.has(id)) {
-          errors.push(
-            `Duplicate switch case id on ${node.label || node.id}: ${id}`,
-          );
+          errors.push(`Duplicate switch case id on ${node.label || node.id}: ${id}`);
         }
         ids.add(id);
       }
       if (!usedHandles.has(`${node.id}:default`)) {
-        errors.push(
-          `The switch node ${node.label || node.id} needs an Other edge.`,
-        );
+        errors.push(`The switch node ${node.label || node.id} needs an Other edge.`);
       }
       continue;
     }
@@ -482,18 +464,8 @@ export async function getSettings(): Promise<Settings> {
     serverUrl,
     apiKey,
     autoCapture: raw.autoCapture === undefined ? true : Boolean(raw.autoCapture),
-    delaySeconds: clampInt(
-      raw.delaySeconds,
-      DEFAULT_SETTINGS.delaySeconds,
-      0,
-      15,
-    ),
-    recaptureMinutes: clampInt(
-      raw.recaptureMinutes,
-      DEFAULT_SETTINGS.recaptureMinutes,
-      0,
-      10_080,
-    ),
+    delaySeconds: clampInt(raw.delaySeconds, DEFAULT_SETTINGS.delaySeconds, 0, 15),
+    recaptureMinutes: clampInt(raw.recaptureMinutes, DEFAULT_SETTINGS.recaptureMinutes, 0, 10_080),
     pipeline,
   };
 }
@@ -505,18 +477,13 @@ export async function saveSettings(settings: Settings): Promise<void> {
 /// A stable, non-reversible fingerprint of a server and API key. It remembers
 /// which credential the server rejected without keeping a second copy of the
 /// key, and a new server URL is a different credential.
-export async function keyFingerprint(
-  key: string,
-  serverUrl: string,
-): Promise<string> {
+export async function keyFingerprint(key: string, serverUrl: string): Promise<string> {
   const bytes = new TextEncoder().encode(
     `${String(serverUrl || "").replace(/\/+$/, "")}\n${String(key || "")}`,
   );
   try {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   } catch (_) {
     // Extension contexts have WebCrypto; the fallback only keeps the block
     // functional if a stripped-down browser ever lacks it.
@@ -544,11 +511,7 @@ export async function readAuthBlock(): Promise<AuthBlock | null> {
 
 /// Remembers that the server rejected this key. The outbox stays queued but
 /// stops retrying until the key changes, so a revoked key cannot spin.
-export async function blockAuth(
-  key: string,
-  serverUrl: string,
-  message: string,
-): Promise<void> {
+export async function blockAuth(key: string, serverUrl: string, message: string): Promise<void> {
   try {
     await chrome.storage.local.set({
       [AUTH_BLOCK_KEY]: {
@@ -572,10 +535,7 @@ export async function clearAuthBlock(): Promise<void> {
 
 /// The active block, or null when there is none or the configured key or
 /// server changed.
-export async function authBlocked(
-  key: string,
-  serverUrl: string,
-): Promise<AuthBlock | null> {
+export async function authBlocked(key: string, serverUrl: string): Promise<AuthBlock | null> {
   const block = await readAuthBlock();
   if (!block) return null;
   if (block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
@@ -585,10 +545,7 @@ export async function authBlocked(
   return block;
 }
 
-async function clearAuthBlockIfChanged(
-  key: string,
-  serverUrl: string,
-): Promise<void> {
+async function clearAuthBlockIfChanged(key: string, serverUrl: string): Promise<void> {
   const block = await readAuthBlock();
   if (block && block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
     await clearAuthBlock();
@@ -617,11 +574,7 @@ export function isPrivateHost(hostname: string): boolean {
   const host = String(hostname || "")
     .toLowerCase()
     .replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local")
-  ) {
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
     return true;
   }
   if (host === "::1" || host === "0.0.0.0") return true;
@@ -700,10 +653,7 @@ async function writeSeen(seen: Record<string, number>): Promise<void> {
   for (const [key, value] of Object.entries(seen)) memorySeen.set(key, value);
 }
 
-export async function seenRecently(
-  url: string,
-  minutes: number,
-): Promise<boolean> {
+export async function seenRecently(url: string, minutes: number): Promise<boolean> {
   if (!url) return false;
   const seen = await readSeen();
   const at = seen[url];
@@ -783,7 +733,9 @@ export async function clearSkipped(url: string): Promise<void> {
 
 export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> {
   try {
-    await chrome.storage.local.set({ [LAST_KEY]: { ...entry, at: Date.now() } });
+    await chrome.storage.local.set({
+      [LAST_KEY]: { ...entry, at: Date.now() },
+    });
   } catch (_) {
     // Last-capture feedback is optional.
   }

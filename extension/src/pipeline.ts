@@ -6,19 +6,9 @@
 // only reads a page once a URL-only node allows it, while the editor is free to
 // put filters in any order.
 
-import { assessQuality } from "./quality";
 import { policyFor } from "./policy";
-import {
-  isPrivateHost,
-  matchingPattern,
-  parseUrl,
-  seenRecently,
-} from "./settings";
-import {
-  canonicalWatchUrl,
-  isYouTubeUrl,
-  youtubeVideoId,
-} from "./youtube";
+import { assessQuality } from "./quality";
+import { isPrivateHost, matchingPattern, parseUrl, seenRecently } from "./settings";
 import type {
   CaptureDecision,
   CompiledRegistry,
@@ -31,6 +21,7 @@ import type {
   Settings,
   SiteAction,
 } from "./types";
+import { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "./youtube";
 
 export interface PipelinePage {
   page: PageDocument;
@@ -77,11 +68,7 @@ interface NodeOutcome {
   policy?: PolicyVerdict;
 }
 
-function edgeFor(
-  pipeline: Pipeline,
-  source: string,
-  handle: string,
-): PipelineEdge | undefined {
+function edgeFor(pipeline: Pipeline, source: string, handle: string): PipelineEdge | undefined {
   return pipeline.edges.find(
     (edge) => edge.source === source && (edge.sourceHandle || "") === handle,
   );
@@ -91,9 +78,7 @@ function patternMatch(patterns: string[] | undefined, url: string): string | nul
   return matchingPattern(patterns || [], url);
 }
 
-async function ensurePage(
-  context: PipelineContext,
-): Promise<PipelinePage | null> {
+async function ensurePage(context: PipelineContext): Promise<PipelinePage | null> {
   if (context.page && context.text !== undefined) {
     return { page: context.page, text: context.text };
   }
@@ -111,10 +96,7 @@ function reasonForDecision(decision: CaptureDecision): string {
   return "";
 }
 
-async function evaluateNode(
-  node: PipelineNode,
-  context: PipelineContext,
-): Promise<NodeOutcome> {
+async function evaluateNode(node: PipelineNode, context: PipelineContext): Promise<NodeOutcome> {
   switch (node.kind) {
     case "entry":
       return { handle: "out" };
@@ -124,13 +106,9 @@ async function evaluateNode(
         if (!node.patterns || !node.patterns.length) {
           return { handle: "fail", reason: "the allowlist is empty" };
         }
-        return matched
-          ? { handle: "pass" }
-          : { handle: "fail", reason: "not on the allowlist" };
+        return matched ? { handle: "pass" } : { handle: "fail", reason: "not on the allowlist" };
       }
-      return matched
-        ? { handle: "fail", reason: `blocked by ${matched}` }
-        : { handle: "pass" };
+      return matched ? { handle: "fail", reason: `blocked by ${matched}` } : { handle: "pass" };
     }
     case "switch": {
       for (const entry of node.cases || []) {
@@ -168,8 +146,7 @@ async function evaluateNode(
       const canonical = videoId ? canonicalWatchUrl(videoId) : "";
       if (
         (await seenRecently(context.url, context.settings.recaptureMinutes)) ||
-        (canonical &&
-          (await seenRecently(canonical, context.settings.recaptureMinutes)))
+        (canonical && (await seenRecently(canonical, context.settings.recaptureMinutes)))
       ) {
         return {
           handle: "fail",
@@ -214,14 +191,8 @@ async function evaluateNode(
         }
         return { handle: "pass", pendingPage: true };
       }
-      const quality = assessQuality(
-        { minChars: node.minChars || 0 },
-        loaded.page,
-        loaded.text,
-      );
-      return quality.ok
-        ? { handle: "pass" }
-        : { handle: "fail", reason: quality.reason };
+      const quality = assessQuality({ minChars: node.minChars || 0 }, loaded.page, loaded.text);
+      return quality.ok ? { handle: "pass" } : { handle: "fail", reason: quality.reason };
     }
     case "decision": {
       const loaded = await ensurePage(context);
@@ -290,7 +261,6 @@ export async function runPipeline(
   }
 
   let current: PipelineNode | undefined = entry;
-  let handle = "out";
   let policy: PolicyVerdict | undefined;
   let pendingPage = false;
   let silent = false;
@@ -330,9 +300,7 @@ export async function runPipeline(
       if (outcome.action === "skip" && current.kind === "skip" && !current.reason) {
         // The default Skip terminal has no message of its own; keep the reason
         // from the filter that sent the page here so the popup stays useful.
-        const previous = [...steps]
-          .reverse()
-          .find((step) => step.reason && step.kind !== "skip");
+        const previous = [...steps].reverse().find((step) => step.reason && step.kind !== "skip");
         reason = previous?.reason || "the pipeline skipped this page";
       }
       return {
@@ -345,7 +313,7 @@ export async function runPipeline(
       };
     }
 
-    handle = outcome.handle || "";
+    const handle = outcome.handle || "";
     let edge = edgeFor(pipeline, current.id, handle);
     if (!edge && current.kind === "decision" && handle === "unsure") {
       // An unsure decision is not a reason to drop the page.
@@ -420,10 +388,7 @@ function withFilterNode(pipeline: Pipeline, filter: PipelineNode): Pipeline {
   const outEdge = edges.find(
     (edge) => edge.source === entry.id && (edge.sourceHandle || "out") === "out",
   );
-  const target =
-    outEdge?.target ||
-    nodes.find((node) => node.kind === "capture")?.id ||
-    skip.id;
+  const target = outEdge?.target || nodes.find((node) => node.kind === "capture")?.id || skip.id;
   edges = edges.filter((edge) => edge !== outEdge);
   edges.push({
     id: `${entry.id}-out-${filter.id}`,
@@ -493,9 +458,7 @@ export function applySiteRule(
   const hasBlockNode = pipeline.nodes.some(
     (node) => node.kind === "url" && node.action === "block",
   );
-  const hasRegistryNode = pipeline.nodes.some(
-    (node) => node.kind === "registry",
-  );
+  const hasRegistryNode = pipeline.nodes.some((node) => node.kind === "registry");
   const nodes = pipeline.nodes.map((node) => {
     if (node.kind === "url") {
       if (action === "block") {

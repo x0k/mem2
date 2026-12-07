@@ -1,5 +1,7 @@
 <script lang="ts">
   import { Handle, Position, type NodeProps } from "@xyflow/svelte";
+
+  import { nodeIcons } from "./icons";
   import {
     kindLabel,
     nodeDoesNothing,
@@ -8,7 +10,6 @@
     outputsFor,
     type PipelineNodeData,
   } from "./pipeline-ui";
-  import { nodeIcons } from "./icons";
 
   let { data, selected }: NodeProps = $props();
   const node = $derived((data as PipelineNodeData).node);
@@ -69,12 +70,11 @@
     padding: 10px 12px 12px;
     border: 1px solid color-mix(in srgb, var(--node-accent) 42%, #334155);
     border-radius: 11px;
-    background:
-      linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--node-accent) 12%, #151a21),
-        #151a21 58%
-      );
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--node-accent) 12%, #151a21),
+      #151a21 58%
+    );
     box-shadow: 0 4px 16px rgb(0 0 0 / 28%);
     color: #e8eaed;
     font-size: 12px;

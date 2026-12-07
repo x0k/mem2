@@ -1,20 +1,8 @@
 <script lang="ts">
+  import type { Edge } from "@xyflow/svelte";
   import { onMount } from "svelte";
-  import {
-    DEFAULT_SETTINGS,
-    defaultPipeline,
-    getSettings,
-    parsePipeline,
-    saveSettings,
-    validatePipeline,
-  } from "./settings";
-  import {
-    MAX_REGISTRY_BYTES,
-    parseStoredRegistry,
-    readRegistries,
-    registryFromFile,
-    saveRegistries,
-  } from "./policy";
+
+  import { icons, type UiIcon } from "./icons";
   import AboutPanel from "./options/AboutPanel.svelte";
   import BackupPanel from "./options/BackupPanel.svelte";
   import CapturePanel from "./options/CapturePanel.svelte";
@@ -26,8 +14,21 @@
     pipelineFromFlow,
     type FlowNode,
   } from "./pipeline-ui";
-  import { icons, type UiIcon } from "./icons";
-  import type { Edge } from "@xyflow/svelte";
+  import {
+    MAX_REGISTRY_BYTES,
+    parseStoredRegistry,
+    readRegistries,
+    registryFromFile,
+    saveRegistries,
+  } from "./policy";
+  import {
+    DEFAULT_SETTINGS,
+    defaultPipeline,
+    getSettings,
+    parsePipeline,
+    saveSettings,
+    validatePipeline,
+  } from "./settings";
   import type { Registry, Settings } from "./types";
 
   type TabId = "connection" | "capture" | "backup" | "about";
@@ -47,8 +48,7 @@
   const ExternalIcon = icons.external;
 
   function tabFromHash(): TabId {
-    const hash =
-      typeof location === "undefined" ? "" : location.hash.replace(/^#/, "");
+    const hash = typeof location === "undefined" ? "" : location.hash.replace(/^#/, "");
     const id = TAB_ALIASES[hash] ?? (hash as TabId);
     return TABS.some((entry) => entry.id === id) ? id : "connection";
   }
@@ -87,16 +87,16 @@
   let edges = $state.raw<Edge[]>(initialFlow.edges);
   let pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   let delaySeconds = $state(String(DEFAULT_SETTINGS.delaySeconds));
-  let recaptureMinutes = $state(
-    String(DEFAULT_SETTINGS.recaptureMinutes),
-  );
+  let recaptureMinutes = $state(String(DEFAULT_SETTINGS.recaptureMinutes));
 
   let registries = $state<Registry[]>([]);
 
   let testing = $state(false);
-  let testResult = $state<{ ok: boolean; title: string; detail: string } | null>(
-    null,
-  );
+  let testResult = $state<{
+    ok: boolean;
+    title: string;
+    detail: string;
+  } | null>(null);
 
   function setStatus(text: string, kind = ""): void {
     statusText = text;
@@ -139,9 +139,7 @@
   }
 
   function guard(task: () => Promise<void> | void): void {
-    Promise.resolve()
-      .then(task)
-      .catch(handleError);
+    Promise.resolve().then(task).catch(handleError);
   }
 
   /// Parses and normalises the entered URL. mem2 serves its API at the root, so
@@ -152,16 +150,14 @@
     let url: URL;
     try {
       url = new URL(raw);
-    } catch (_) {
-      throw new Error("That is not a valid URL.");
+    } catch (error) {
+      throw new Error("That is not a valid URL.", { cause: error });
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error("The server URL must start with http:// or https://.");
     }
     if (url.username || url.password || url.search || url.hash) {
-      throw new Error(
-        "Use the base URL only; no credentials, query or fragment.",
-      );
+      throw new Error("Use the base URL only; no credentials, query or fragment.");
     }
     if (url.pathname !== "/" && url.pathname !== "") {
       throw new Error("Use the origin only: mem2 serves its API at the root.");
@@ -263,26 +259,16 @@
     if (
       settings.autoCapture &&
       settings.pipeline.nodes.some(
-        (node) =>
-          node.kind === "url" &&
-          node.action === "allow" &&
-          !(node.patterns || []).length,
+        (node) => node.kind === "url" && node.action === "allow" && !(node.patterns || []).length,
       )
     ) {
-      notes.push(
-        "A URL allow node has no patterns, so pages that reach it are skipped.",
-      );
+      notes.push("A URL allow node has no patterns, so pages that reach it are skipped.");
     }
     if (!(await hostAccess())) {
-      notes.push(
-        "Host access was not granted; enable site access for the extension.",
-      );
+      notes.push("Host access was not granted; enable site access for the extension.");
     }
 
-    setStatus(
-      notes.length ? `Saved. ${notes.join(" ")}` : "Saved.",
-      notes.length ? "err" : "ok",
-    );
+    setStatus(notes.length ? `Saved. ${notes.join(" ")}` : "Saved.", notes.length ? "err" : "ok");
   }
 
   async function test(): Promise<void> {
@@ -306,9 +292,7 @@
       }
       const health: any = await response.json();
       const documents =
-        health.counts && typeof health.counts.documents === "number"
-          ? health.counts.documents
-          : 0;
+        health.counts && typeof health.counts.documents === "number" ? health.counts.documents : 0;
 
       let credential = "no API key set";
       if (key) {
@@ -316,18 +300,14 @@
           headers: { authorization: `Bearer ${key}` },
         });
         if (meResponse.status === 401 || meResponse.status === 403) {
-          throw new Error(
-            "the API key was rejected — create a new one in mem2 → Settings",
-          );
+          throw new Error("the API key was rejected — create a new one in mem2 → Settings");
         }
         if (!meResponse.ok) {
           throw new Error(`the key check answered HTTP ${meResponse.status}`);
         }
         const me: any = await meResponse.json();
         const user = (me && me.user) || {};
-        credential = `key for ${
-          user.display_name || user.subject || "this user"
-        }`;
+        credential = `key for ${user.display_name || user.subject || "this user"}`;
       }
 
       testResult = {
@@ -346,10 +326,7 @@
         title: "Connection failed",
         detail: String((error as Error).message || error),
       };
-      setStatus(
-        `Connection check failed: ${(error as Error).message || error}`,
-        "err",
-      );
+      setStatus(`Connection check failed: ${(error as Error).message || error}`, "err");
     } finally {
       testing = false;
     }
@@ -370,9 +347,7 @@
   }
 
   async function removeRegistry(id: string): Promise<void> {
-    const next = (await readRegistries()).filter(
-      (registry) => registry.id !== id,
-    );
+    const next = (await readRegistries()).filter((registry) => registry.id !== id);
     await saveRegistries(next);
     await renderRegistries();
     setStatus("Site list removed.", "ok");
@@ -380,15 +355,13 @@
 
   async function uploadRegistry(file: File): Promise<void> {
     if (file.size > MAX_REGISTRY_BYTES) {
-      throw new Error(
-        `That file is larger than ${Math.round(MAX_REGISTRY_BYTES / 1024)} KiB.`,
-      );
+      throw new Error(`That file is larger than ${Math.round(MAX_REGISTRY_BYTES / 1024)} KiB.`);
     }
     let data: unknown;
     try {
       data = JSON.parse(await file.text());
-    } catch (_) {
-      throw new Error("That file is not valid JSON.");
+    } catch (error) {
+      throw new Error("That file is not valid JSON.", { cause: error });
     }
     const registry = registryFromFile(data, file.name);
     const existing = await readRegistries();
@@ -405,9 +378,7 @@
     await saveRegistries(next);
     await renderRegistries();
     setStatus(
-      `${
-        replaced ? "Replaced" : "Added"
-      } “${registry.name}” · ${registry.patterns.length} pattern${
+      `${replaced ? "Replaced" : "Added"} “${registry.name}” · ${registry.patterns.length} pattern${
         registry.patterns.length === 1 ? "" : "s"
       }.`,
       "ok",
@@ -423,10 +394,7 @@
   }
 
   async function exportSettings(): Promise<void> {
-    const [settings, savedRegistries] = await Promise.all([
-      getSettings(),
-      readRegistries(),
-    ]);
+    const [settings, savedRegistries] = await Promise.all([getSettings(), readRegistries()]);
     const data = {
       version: 3,
       exportedAt: new Date().toISOString(),
@@ -449,15 +417,11 @@
     let data: any;
     try {
       data = JSON.parse(await file.text());
-    } catch (_) {
-      throw new Error("That file is not valid JSON.");
+    } catch (error) {
+      throw new Error("That file is not valid JSON.", { cause: error });
     }
     const incoming = data && data.settings ? data.settings : data;
-    if (
-      !incoming ||
-      typeof incoming !== "object" ||
-      Array.isArray(incoming)
-    ) {
+    if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
       throw new Error("That file does not contain settings.");
     }
     if (incoming.pipeline === undefined) {
@@ -466,11 +430,9 @@
     try {
       incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
     } catch (error) {
-      throw new Error(
-        `The imported pipeline is not valid: ${
-          (error as Error).message || error
-        }`,
-      );
+      throw new Error(`The imported pipeline is not valid: ${(error as Error).message || error}`, {
+        cause: error,
+      });
     }
     let importedRegistries: Registry[] | null = null;
     if (data && data.registries !== undefined) {

@@ -28,9 +28,7 @@ export interface SelectionInfo {
 }
 
 /// Runs inside the page. Self-contained: executeScript serialises it.
-export async function extractGenericPage(
-  delayMs: number,
-): Promise<GenericPageInfo> {
+export async function extractGenericPage(delayMs: number): Promise<GenericPageInfo> {
   if (delayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
@@ -92,9 +90,7 @@ export async function extractGenericPage(
   ]);
 
   const meta = (name: string): string => {
-    const el = document.querySelector(
-      `meta[property="${name}"], meta[name="${name}"]`,
-    );
+    const el = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`);
     return el ? String((el as HTMLMetaElement).content || "").trim() : "";
   };
 
@@ -106,9 +102,7 @@ export async function extractGenericPage(
     return { title, url, text: "", quality: { root: "none", chars: 0 } };
   }
 
-  (source as Element)
-    .querySelectorAll(NOISE)
-    .forEach((el) => el.remove());
+  (source as Element).querySelectorAll(NOISE).forEach((el) => el.remove());
 
   // Prefer the page's main region, then the largest <article> (some sites mark up
   // every card as an article), then the whole body.
@@ -118,9 +112,7 @@ export async function extractGenericPage(
   ].filter((el): el is Element => Boolean(el));
   const articles = Array.from((source as Element).querySelectorAll("article"));
   if (articles.length) {
-    articles.sort(
-      (a, b) => (b.textContent || "").length - (a.textContent || "").length,
-    );
+    articles.sort((a, b) => (b.textContent || "").length - (a.textContent || "").length);
     candidates.push(articles[0]);
   }
   const root: Element = candidates[0] || articles[0] || (source as Element);
@@ -159,9 +151,7 @@ export async function extractGenericPage(
   );
   const paragraphs = root.querySelectorAll("p, li, blockquote, pre").length;
   const password = Boolean(
-    document.querySelector(
-      'input[type="password"], input[autocomplete="current-password"]',
-    ),
+    document.querySelector('input[type="password"], input[autocomplete="current-password"]'),
   );
 
   return {

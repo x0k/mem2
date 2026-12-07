@@ -34,8 +34,8 @@
 </script>
 
 <PanelHead icon={ConnectionIcon} title="Connection">
-  Point the extension at your mem2 server. Pages are read in this browser; mem2
-  receives the extracted text, title and URL and never fetches the page itself.
+  Point the extension at your mem2 server. Pages are read in this browser; mem2 receives the
+  extracted text, title and URL and never fetches the page itself.
 </PanelHead>
 
 <div class="panel-body form-grid">
@@ -68,8 +68,8 @@
       oninput={ondirty}
     />
     <span class="hint">
-      Create one in mem2 under <strong>Settings → API keys</strong>. The key can
-      capture and search; it cannot manage other keys.
+      Create one in mem2 under <strong>Settings → API keys</strong>. The key can capture and search;
+      it cannot manage other keys.
     </span>
   </label>
 
@@ -91,10 +91,7 @@
 
   {#if testResult}
     {@const ResultIcon = testResult.ok ? CheckIcon : FailedIcon}
-    <div
-      class="test-result {testResult.ok ? 'ok' : 'err'} span-all"
-      role="status"
-    >
+    <div class="test-result {testResult.ok ? 'ok' : 'err'} span-all" role="status">
       <span class="test-icon" aria-hidden="true">
         <ResultIcon class="icon-md" />
       </span>

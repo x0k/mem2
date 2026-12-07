@@ -5,13 +5,8 @@
 // MV3 bundle.
 
 import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
-import type {
-  Pipeline,
-  PipelineEdge,
-  PipelineNode,
-  PipelineNodeKind,
-  SwitchCase,
-} from "./types";
+
+import type { Pipeline, PipelineEdge, PipelineNode, PipelineNodeKind, SwitchCase } from "./types";
 
 export interface PipelineNodeData extends Record<string, unknown> {
   node: PipelineNode;
@@ -195,10 +190,7 @@ function edgeStyle(handle: string): string {
 }
 
 /** Converts one stored edge to SvelteFlow, with a readable label and colour. */
-export function flowEdgeFor(
-  edge: PipelineEdge,
-  source?: PipelineNode,
-): Edge {
+export function flowEdgeFor(edge: PipelineEdge, source?: PipelineNode): Edge {
   const handle = edge.sourceHandle || "";
   return {
     id: edge.id,
@@ -233,10 +225,7 @@ export function newNodeId(kind: PipelineNodeKind): string {
   return `${kind}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-export function newNode(
-  kind: PipelineNodeKind,
-  position: { x: number; y: number },
-): PipelineNode {
+export function newNode(kind: PipelineNodeKind, position: { x: number; y: number }): PipelineNode {
   const node: PipelineNode = { id: newNodeId(kind), kind, position };
   if (kind === "url") {
     node.action = "block";
@@ -272,11 +261,7 @@ export function normalisePipeline(pipeline: Pipeline): Pipeline {
 }
 
 function cleanList(value: string[] | undefined): string[] {
-  return [
-    ...new Set(
-      (value || []).map((entry) => String(entry).trim()).filter(Boolean),
-    ),
-  ];
+  return [...new Set((value || []).map((entry) => String(entry).trim()).filter(Boolean))];
 }
 
 function cleanCases(value: SwitchCase[] | undefined): SwitchCase[] {
@@ -290,7 +275,9 @@ function cleanCases(value: SwitchCase[] | undefined): SwitchCase[] {
     let id = String(entry.id || "").trim() || `case-${crypto.randomUUID().slice(0, 8)}`;
     while (seen.has(id)) id = `case-${crypto.randomUUID().slice(0, 8)}`;
     seen.add(id);
-    const label = String(entry.label || "").trim().slice(0, 80);
+    const label = String(entry.label || "")
+      .trim()
+      .slice(0, 80);
     cases.push({ id, ...(label ? { label } : {}), patterns });
   }
   return cases;

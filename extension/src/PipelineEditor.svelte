@@ -7,15 +7,9 @@
     type Connection,
     type Edge,
   } from "@xyflow/svelte";
+
   import "@xyflow/svelte/style.css";
-  import PipelineNode from "./PipelineNode.svelte";
   import FlowFit from "./FlowFit.svelte";
-  import { validatePipeline } from "./settings";
-  import type {
-    PipelineNode as PipelineNodeModel,
-    Registry,
-    SwitchCase,
-  } from "./types";
   import { icons, nodeIcons } from "./icons";
   import {
     NODE_KINDS,
@@ -30,6 +24,9 @@
     pipelineFromFlow,
     type FlowNode,
   } from "./pipeline-ui";
+  import PipelineNode from "./PipelineNode.svelte";
+  import { validatePipeline } from "./settings";
+  import type { PipelineNode as PipelineNodeModel, Registry, SwitchCase } from "./types";
 
   // The parent owns the graph while it is being edited. SvelteFlow updates
   // `nodes` and `edges` directly (drag, connect, delete); the parent derives the
@@ -66,15 +63,11 @@
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   const errors = $derived(validatePipeline(pipeline));
-  const noopCount = $derived(
-    nodes.filter((node) => nodeDoesNothing(node.data.node)).length,
-  );
+  const noopCount = $derived(nodes.filter((node) => nodeDoesNothing(node.data.node)).length);
 
   function selectNode(id: string | null): void {
     nodes = nodes.map((node) =>
-      Boolean(node.selected) === (node.id === id)
-        ? node
-        : { ...node, selected: node.id === id },
+      Boolean(node.selected) === (node.id === id) ? node : { ...node, selected: node.id === id },
     );
   }
 
@@ -82,9 +75,7 @@
     if (!selected || !selectedNode) return;
     const id = selected.id;
     const updated: PipelineNodeModel = { ...selectedNode, ...patch };
-    nodes = nodes.map((node) =>
-      node.id === id ? { ...node, data: { node: updated } } : node,
-    );
+    nodes = nodes.map((node) => (node.id === id ? { ...node, data: { node: updated } } : node));
     // Case names double as output labels, so keep the edges in sync while the
     // inspector is edited instead of waiting for a reload.
     if (patch.cases) {
@@ -96,10 +87,7 @@
     }
   }
 
-  function updatePatterns(
-    field: "patterns" | "allowPatterns",
-    value: string,
-  ): void {
+  function updatePatterns(field: "patterns" | "allowPatterns", value: string): void {
     updateNode({
       [field]: value.split(/\r?\n/).map((line) => line.trim()),
     } as Partial<PipelineNodeModel>);
@@ -136,8 +124,7 @@
       cases: (selectedNode.cases || []).filter((entry) => entry.id !== id),
     });
     edges = edges.filter(
-      (edge) =>
-        !(edge.source === source && (edge.sourceHandle || "") === `case-${id}`),
+      (edge) => !(edge.source === source && (edge.sourceHandle || "") === `case-${id}`),
     );
   }
 
@@ -152,13 +139,10 @@
   }
 
   function addNode(kind: PipelineNodeModel["kind"]): void {
-    const base = selected?.position ||
-      nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
+    const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
     const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
     nodes = [
-      ...nodes.map((entry) =>
-        entry.selected ? { ...entry, selected: false } : entry,
-      ),
+      ...nodes.map((entry) => (entry.selected ? { ...entry, selected: false } : entry)),
       {
         id: node.id,
         type: "pipeline",
@@ -174,9 +158,7 @@
     const node = selected;
     if (!node || node.data.node.kind === "entry") return;
     nodes = nodes.filter((entry) => entry.id !== node.id);
-    edges = edges.filter(
-      (edge) => edge.source !== node.id && edge.target !== node.id,
-    );
+    edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
   }
 
   function isValidConnection(connection: Connection | Edge): boolean {
@@ -187,17 +169,12 @@
     if (!source || !target) return false;
     if (target.data.node.kind === "entry") return false;
     if (!connection.sourceHandle) return false;
-    if (
-      !outputsFor(source.data.node).some(
-        (output) => output.id === connection.sourceHandle,
-      )
-    ) {
+    if (!outputsFor(source.data.node).some((output) => output.id === connection.sourceHandle)) {
       return false;
     }
     return !edges.some(
       (edge) =>
-        edge.source === connection.source &&
-        (edge.sourceHandle || "") === connection.sourceHandle,
+        edge.source === connection.source && (edge.sourceHandle || "") === connection.sourceHandle,
     );
   }
 
@@ -235,11 +212,7 @@
     <div class="site-lists-head">
       <strong>Site lists</strong>
       {#if onuploadregistry}
-        <button
-          type="button"
-          class="link-button with-icon"
-          onclick={() => registryInput?.click()}
-        >
+        <button type="button" class="link-button with-icon" onclick={() => registryInput?.click()}>
           <UploadIcon class="icon-sm" aria-hidden="true" /> Upload</button
         >
       {/if}
@@ -249,8 +222,7 @@
         {#each registries as registry (registry.id)}
           <li>
             <span>
-              {registry.name} · {registry.patterns.length} pattern{registry.patterns
-                .length === 1
+              {registry.name} · {registry.patterns.length} pattern{registry.patterns.length === 1
                 ? ""
                 : "s"}
             </span>
@@ -270,8 +242,8 @@
       </ul>
     {:else}
       <p class="hint">
-        No site lists uploaded. They are optional; a Site list node uses them to
-        skip whole groups of sites.
+        No site lists uploaded. They are optional; a Site list node uses them to skip whole groups
+        of sites.
       </p>
     {/if}
     <input
@@ -293,11 +265,7 @@
       <div class="add-menu" role="menu">
         {#each NODE_KINDS as kind (kind)}
           {@const KindIcon = nodeIcons[kind]}
-          <button
-            type="button"
-            role="menuitem"
-            onclick={() => addNode(kind)}
-          >
+          <button type="button" role="menuitem" onclick={() => addNode(kind)}>
             <KindIcon class="menu-icon" aria-hidden="true" />
             <span>{kindLabel(kind)}</span>
           </button>
@@ -309,16 +277,14 @@
 
     <span class="validation {errors.length ? 'err' : 'ok'}">
       <span class="validation-dot" aria-hidden="true"></span>
-      {errors.length
-        ? `${errors.length} issue${errors.length === 1 ? "" : "s"}`
-        : "Pipeline ready"}
+      {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Pipeline ready"}
     </span>
   </div>
 
   {#if noopCount}
     <p class="pipeline-warning">
-      {noopCount} node{noopCount === 1 ? "" : "s"} cannot change the outcome
-      yet — add a rule or remove {noopCount === 1 ? "it" : "them"}.
+      {noopCount} node{noopCount === 1 ? "" : "s"} cannot change the outcome yet — add a rule or remove
+      {noopCount === 1 ? "it" : "them"}.
     </p>
   {/if}
 
@@ -337,7 +303,7 @@
         onbeforedelete={async ({ nodes: toDelete }) =>
           !toDelete.some((node) => node.data.node.kind === "entry")}
         onconnect={connect}
-        isValidConnection={isValidConnection}
+        {isValidConnection}
       >
         <FlowFit {active} />
         <Background gap={20} size={1.2} bgColor="#0f1318" patternColor="#2b3747" />
@@ -381,8 +347,7 @@
                 value={selectedNode.action || "block"}
                 onchange={(event) =>
                   updateNode({
-                    action:
-                      event.currentTarget.value === "allow" ? "allow" : "block",
+                    action: event.currentTarget.value === "allow" ? "allow" : "block",
                   })}
               >
                 <option value="block">Skip matching pages</option>
@@ -396,12 +361,11 @@
                 spellcheck="false"
                 placeholder="*://example.com/*&#10;*://*.example.com/*"
                 value={(selectedNode.patterns || []).join("\n")}
-                oninput={(event) =>
-                  updatePatterns("patterns", event.currentTarget.value)}
+                oninput={(event) => updatePatterns("patterns", event.currentTarget.value)}
               ></textarea>
               <span class="hint">
-                One URLPattern per line. An empty allow list fails every page;
-                an empty block list does nothing.
+                One URLPattern per line. An empty allow list fails every page; an empty block list
+                does nothing.
               </span>
             </label>
           {:else if selectedNode.kind === "switch"}
@@ -461,8 +425,7 @@
                       spellcheck="false"
                       placeholder="*://*.youtube.com/*"
                       value={entry.patterns.join("\n")}
-                      oninput={(event) =>
-                        updateCasePatterns(entry.id, event.currentTarget.value)}
+                      oninput={(event) => updateCasePatterns(entry.id, event.currentTarget.value)}
                     ></textarea>
                   </label>
                 </div>
@@ -472,8 +435,8 @@
               </button>
               <p class="hint">
                 The first matching case wins. Pages that match no case follow
-                <strong>Other</strong>. Connect each case output; an unconnected
-                case skips the page.
+                <strong>Other</strong>. Connect each case output; an unconnected case skips the
+                page.
               </p>
             </div>
           {:else if selectedNode.kind === "registry"}
@@ -484,12 +447,11 @@
                 spellcheck="false"
                 placeholder="*://example.com/*"
                 value={(selectedNode.allowPatterns || []).join("\n")}
-                oninput={(event) =>
-                  updatePatterns("allowPatterns", event.currentTarget.value)}
+                oninput={(event) => updatePatterns("allowPatterns", event.currentTarget.value)}
               ></textarea>
               <span class="hint">
-                Pages matching an uploaded site list are skipped unless they
-                also match one of these patterns.
+                Pages matching an uploaded site list are skipped unless they also match one of these
+                patterns.
               </span>
             </label>
             {@render registryPanel()}
@@ -503,18 +465,15 @@
                 value={selectedNode.minChars ?? 500}
                 oninput={(event) =>
                   updateNode({
-                    minChars: Math.max(
-                      0,
-                      Number(event.currentTarget.value) || 0,
-                    ),
+                    minChars: Math.max(0, Number(event.currentTarget.value) || 0),
                   })}
               />
               <span class="hint">0 disables the length check.</span>
             </label>
             {#if selectedNode.kind === "quality"}
               <p class="hint">
-                Readability also rejects link-heavy pages, login forms and pages
-                with no article-like text.
+                Readability also rejects link-heavy pages, login forms and pages with no
+                article-like text.
               </p>
             {/if}
           {:else if selectedNode.kind === "skip"}
@@ -524,31 +483,27 @@
                 type="text"
                 value={selectedNode.reason || ""}
                 placeholder="why this page was skipped"
-                oninput={(event) =>
-                  updateNode({ reason: event.currentTarget.value })}
+                oninput={(event) => updateNode({ reason: event.currentTarget.value })}
               />
             </label>
           {:else if selectedNode.kind === "decision"}
             <p class="hint">
-              Sends the URL, title and readability numbers to the server for a
-              keep, skip or unsure answer. Only pages that reach this node are
-              sent.
+              Sends the URL, title and readability numbers to the server for a keep, skip or unsure
+              answer. Only pages that reach this node are sent.
             </p>
           {:else if selectedNode.kind === "youtube"}
             <p class="hint">
-              Passes video pages and fails channel, playlist, home and search
-              pages. Use a Site switch before it to keep other sites on their
-              own branch.
+              Passes video pages and fails channel, playlist, home and search pages. Use a Site
+              switch before it to keep other sites on their own branch.
             </p>
           {:else if selectedNode.kind === "seen"}
             <p class="hint">
-              Fails pages captured within the recapture window. The skip is
-              silent and is not written to the skip log.
+              Fails pages captured within the recapture window. The skip is silent and is not
+              written to the skip log.
             </p>
           {:else if selectedNode.kind === "entry"}
             <p class="hint">
-              The graph starts here when a page finishes loading. There is
-              exactly one entry node.
+              The graph starts here when a page finishes loading. There is exactly one entry node.
             </p>
           {:else if selectedNode.kind === "capture"}
             <p class="hint">Reaching this node saves the page to mem2.</p>
@@ -566,8 +521,8 @@
         <div class="config-empty">
           <h3>Node settings</h3>
           <p class="hint">
-            Select a node to edit it. Drag from an output dot to connect two
-            nodes. <kbd>Delete</kbd> removes a selected node.
+            Select a node to edit it. Drag from an output dot to connect two nodes. <kbd>Delete</kbd
+            > removes a selected node.
           </p>
           <div class="legend">
             <span><i class="legend-dot pass"></i> Pass / Keep</span>
@@ -783,9 +738,7 @@
   }
 
   .pipeline-config.empty {
-    background:
-      linear-gradient(180deg, rgb(122 162 247 / 5%), transparent 40%),
-      var(--panel);
+    background: linear-gradient(180deg, rgb(122 162 247 / 5%), transparent 40%), var(--panel);
   }
 
   .config-head {

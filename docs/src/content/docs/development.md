@@ -11,7 +11,7 @@ mk t        # unit tests, no network
 mk c        # fmt + clippy + tests
 mk w        # format check, type check, lint and build for the SPA
 mk wd       # SvelteKit dev server alone, proxying the API to 127.0.0.1:8799
-mk ext      # type-check, build and test the browser extension
+mk ext      # format check, type-check, lint, build and test the extension
 mk extd     # watch build for the browser extension
 mk docs     # type-check and build the documentation site
 mk docsd    # Starlight dev server on 127.0.0.1:4321
@@ -22,13 +22,15 @@ mk ben      # offline 20 000-document benchmark
 The `mkfile` is just a list of those cargo and pnpm commands.
 
 The frontend is a SvelteKit (static adapter) + TypeScript workspace package in
-`web/`, styled with Tailwind CSS. `oxfmt` formats it and ESLint checks it;
-`pnpm --filter mem2-web run verify` runs the formatter check, `svelte-check`,
-ESLint and the production build. `pnpm --filter mem2-web run build` writes
-`web/dist/`; `build.rs` embeds that directory into the Rust binary. A plain
-`cargo test` without Node still compiles and serves a small placeholder page
-that names the missing build step, so the Rust tests do not depend on Node. The
-package manager is pnpm 12 (the root `package.json` pins the exact version); run
+`web/`, styled with Tailwind CSS. `pnpm --filter mem2-web run verify` runs the
+formatter check, `svelte-check`, ESLint and the production build. The browser
+extension in `extension/` uses the same `oxfmt` and ESLint setup (without the
+Tailwind class sorting), plus `tsc` and Vitest;
+`pnpm --filter mem2-extension run verify` runs all of it.
+`pnpm --filter mem2-web run build` writes `web/dist/`; `build.rs` embeds that
+directory into the Rust binary. A plain `cargo test` without Node still compiles
+and serves a small placeholder page that names the missing build step, so the
+Rust tests do not depend on Node. The package manager is pnpm 12 (the root `package.json` pins the exact version); run
 `pnpm install` at the repository root after changing `pnpm-lock.yaml`.
 
 `mk extd` watch-builds the browser extension into `extension/dist/`. Chrome does
