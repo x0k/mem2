@@ -29,9 +29,17 @@ export interface TagCount extends Tag {
   count: number;
 }
 
-export interface Topic {
+export interface TagVariant {
   label: string;
   description: string;
+}
+
+export interface TagKind {
+  kind: string;
+  title: string;
+  instructions: string;
+  required: boolean;
+  variants: TagVariant[];
 }
 
 export interface Hit {

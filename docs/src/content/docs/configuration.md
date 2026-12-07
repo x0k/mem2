@@ -95,15 +95,16 @@ scores would no longer mean anything. Re-embedding means a fresh `MEM2_DB`.
 | `MEM2_TAGGING` | `1` | `0` leaves documents untagged. |
 | `MEM2_TAG_MAX_CHARS` | `6000` | Body characters sent to the decisions endpoint, 500–50 000. |
 | `MEM2_TAG_TIMEOUT_SECS` | `20` | One tagging call. |
-| `MEM2_TOPICS` | `technology,science,health,money,culture,other` | `label` or `label=description`, 2–12 entries. Seeds each user's topic list; they can edit it in the UI afterwards. |
+| `MEM2_TOPICS` | `technology,science,health,money,culture,other` | `label` or `label=description`, 2–12 entries. Seeds the variants of each user's `topic` kind; they can edit the taxonomy in the UI afterwards. |
 | `MEM2_DECISIONS_MODEL` | unset | Optional model id for `/decisions`; unset uses the proxy default. |
 | `MEM2_CAPTURE_DECISIONS` | `ambiguous` | `off`, `ambiguous` or `all`; how much `/decide` may ask the model. |
 | `MEM2_DECIDE_TIMEOUT_SECS` | `8` | Capture-decision budget; a timeout falls back to local gates. |
 
-Topic labels are lowercased and restricted to letters, digits, `-` and `_`
-because they are used as `?tag=` filter values. `MEM2_TOPICS` is only a seed: a
-user who has edited their list keeps it across restarts. Capture decisions see
-only the URL path, title, source type and readability numbers, never page text.
+Kind slugs and variant labels are lowercased and restricted to letters, digits,
+`-` and `_` because labels are used as `?tag=` filter values. `MEM2_TOPICS` is only
+a seed: a user who has edited their taxonomy keeps it across restarts. Capture
+decisions see only the URL path, title, source type and readability numbers, never
+page text.
 
 ## Logging and origins
 

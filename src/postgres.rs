@@ -16,7 +16,7 @@ use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Row};
 
 use crate::capture::{CaptureOutcome, Prepared};
-use crate::config::{Config, Topic};
+use crate::config::Config;
 use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
@@ -26,6 +26,7 @@ use crate::store::{
     self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
     Tag, TagCount, User,
 };
+use crate::taxonomy::{self, TagKind, TagVariant};
 use crate::vec::Match as VectorMatch;
 
 /// A Postgres-backed [`Store`].
@@ -89,7 +90,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2];
+const MIGRATIONS: &[i64] = &[1, 2, 3];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -224,6 +225,98 @@ async fn apply_migration(
                 .execute(&mut **tx)
                 .await
                 .context("drop manual tags")?;
+        }
+        3 => {
+            sqlx::raw_sql(
+                "CREATE TABLE user_tag_kind (
+                   user_id      bigint  NOT NULL REFERENCES \"user\" (id) ON DELETE CASCADE,
+                   kind         text    NOT NULL,
+                   title        text    NOT NULL,
+                   instructions text    NOT NULL,
+                   required     boolean NOT NULL,
+                   position     integer NOT NULL,
+                   PRIMARY KEY (user_id, kind)
+                 );
+                 CREATE INDEX user_tag_kind_order ON user_tag_kind (user_id, position);
+                 CREATE TABLE user_tag_variant (
+                   user_id     bigint  NOT NULL,
+                   kind        text    NOT NULL,
+                   label       text    NOT NULL,
+                   description text    NOT NULL,
+                   position    integer NOT NULL,
+                   PRIMARY KEY (user_id, kind, label),
+                   FOREIGN KEY (user_id, kind)
+                     REFERENCES user_tag_kind (user_id, kind) ON DELETE CASCADE
+                 );
+                 CREATE INDEX user_tag_variant_order
+                   ON user_tag_variant (user_id, kind, position);
+                 ALTER TABLE \"user\"
+                   ADD COLUMN taxonomy_seeded boolean NOT NULL DEFAULT false;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("create taxonomy tables")?;
+
+            let users: Vec<i64> = sqlx::query_scalar("SELECT id FROM \"user\"")
+                .fetch_all(&mut **tx)
+                .await
+                .context("read taxonomy users")?;
+            for user_id in users {
+                let rows = sqlx::query(
+                    "SELECT label, description FROM user_topic
+                     WHERE user_id = $1 ORDER BY position, label",
+                )
+                .bind(user_id)
+                .fetch_all(&mut **tx)
+                .await
+                .context("read topics to migrate")?;
+                let topics: Vec<crate::config::Topic> = rows
+                    .into_iter()
+                    .map(|row| {
+                        Ok(crate::config::Topic {
+                            label: row.try_get("label")?,
+                            description: row.try_get("description")?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+                let kinds = crate::taxonomy::default_tag_kinds(&topics);
+                for (position, kind) in kinds.iter().enumerate() {
+                    sqlx::query(
+                        "INSERT INTO user_tag_kind
+                           (user_id, kind, title, instructions, required, position)
+                         VALUES ($1, $2, $3, $4, $5, $6)",
+                    )
+                    .bind(user_id)
+                    .bind(&kind.kind)
+                    .bind(&kind.title)
+                    .bind(&kind.instructions)
+                    .bind(kind.required)
+                    .bind(position as i32)
+                    .execute(&mut **tx)
+                    .await
+                    .with_context(|| format!("migrate kind {}", kind.kind))?;
+                    for (variant_position, variant) in kind.variants.iter().enumerate() {
+                        sqlx::query(
+                            "INSERT INTO user_tag_variant
+                               (user_id, kind, label, description, position)
+                             VALUES ($1, $2, $3, $4, $5)",
+                        )
+                        .bind(user_id)
+                        .bind(&kind.kind)
+                        .bind(&variant.label)
+                        .bind(&variant.description)
+                        .bind(variant_position as i32)
+                        .execute(&mut **tx)
+                        .await
+                        .with_context(|| format!("migrate variant {}", variant.label))?;
+                    }
+                }
+            }
+            sqlx::query("UPDATE \"user\" SET taxonomy_seeded = topics_seeded")
+                .execute(&mut **tx)
+                .await
+                .context("carry taxonomy seed marker")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1077,69 +1170,26 @@ impl Store for PostgresStore {
         tags_for(&self.pool, user_id, &ids).await
     }
 
-    async fn list_topics(&self, user_id: i64, defaults: Vec<Topic>) -> Result<Vec<Topic>> {
-        let seeded: bool = sqlx::query_scalar("SELECT topics_seeded FROM \"user\" WHERE id = $1")
+    async fn list_tag_kinds(&self, user_id: i64, defaults: Vec<TagKind>) -> Result<Vec<TagKind>> {
+        let seeded: bool = sqlx::query_scalar("SELECT taxonomy_seeded FROM \"user\" WHERE id = $1")
             .bind(user_id)
             .fetch_optional(&self.pool)
             .await
-            .context("read topic seed marker")?
+            .context("read taxonomy seed marker")?
             .unwrap_or(false);
-        if seeded {
-            return query_topics(&self.pool, user_id).await;
+        let existing = query_tag_kinds(&self.pool, user_id).await?;
+        if seeded && !existing.is_empty() {
+            return Ok(existing);
         }
 
-        let existing = query_topics(&self.pool, user_id).await?;
-        let room = crate::config::MAX_TOPICS.saturating_sub(existing.len());
-        let mut tx = self.pool.begin().await.context("begin topic seed")?;
-        for (offset, topic) in defaults.iter().take(room).enumerate() {
-            sqlx::query(
-                "INSERT INTO user_topic (user_id, label, description, position)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-            )
-            .bind(user_id)
-            .bind(&topic.label)
-            .bind(&topic.description)
-            .bind((existing.len() + offset) as i32)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("seed topic {}", topic.label))?;
-        }
-        sqlx::query("UPDATE \"user\" SET topics_seeded = true WHERE id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .context("mark topics seeded")?;
-        tx.commit().await.context("commit topic seed")?;
-        query_topics(&self.pool, user_id).await
+        let kinds = taxonomy::seed_kinds(existing, &defaults, seeded);
+        write_tag_kinds(&self.pool, user_id, &kinds).await?;
+        Ok(kinds)
     }
 
-    async fn replace_topics(&self, user_id: i64, topics: Vec<Topic>) -> Result<Vec<Topic>> {
-        let mut tx = self.pool.begin().await.context("begin topic replace")?;
-        sqlx::query("DELETE FROM user_topic WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .context("clear topics")?;
-        for (position, topic) in topics.iter().enumerate() {
-            sqlx::query(
-                "INSERT INTO user_topic (user_id, label, description, position)
-                 VALUES ($1, $2, $3, $4)",
-            )
-            .bind(user_id)
-            .bind(&topic.label)
-            .bind(&topic.description)
-            .bind(position as i32)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("insert topic {}", topic.label))?;
-        }
-        sqlx::query("UPDATE \"user\" SET topics_seeded = true WHERE id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .context("mark topics seeded")?;
-        tx.commit().await.context("commit topic replace")?;
-        query_topics(&self.pool, user_id).await
+    async fn replace_tag_kinds(&self, user_id: i64, kinds: Vec<TagKind>) -> Result<Vec<TagKind>> {
+        write_tag_kinds(&self.pool, user_id, &kinds).await?;
+        query_tag_kinds(&self.pool, user_id).await
     }
 
     async fn rename_tag(
@@ -1756,24 +1806,104 @@ async fn tags_for(
     Ok(out)
 }
 
-async fn query_topics(pool: &PgPool, user_id: i64) -> Result<Vec<Topic>> {
+async fn query_tag_kinds(pool: &PgPool, user_id: i64) -> Result<Vec<TagKind>> {
     let rows = sqlx::query(
-        "SELECT label, description FROM user_topic
+        "SELECT kind, title, instructions, required FROM user_tag_kind
          WHERE user_id = $1
-         ORDER BY position, label",
+         ORDER BY position, kind",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await
-    .context("list topics")?;
-    rows.into_iter()
+    .context("list kinds")?;
+    let mut kinds: Vec<TagKind> = rows
+        .into_iter()
         .map(|row| {
-            Ok(Topic {
-                label: row.try_get("label")?,
-                description: row.try_get("description")?,
+            Ok(TagKind {
+                kind: row.try_get("kind")?,
+                title: row.try_get("title")?,
+                instructions: row.try_get("instructions")?,
+                required: row.try_get("required")?,
+                variants: Vec::new(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+
+    let rows = sqlx::query(
+        "SELECT kind, label, description FROM user_tag_variant
+         WHERE user_id = $1
+         ORDER BY kind, position, label",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .context("list variants")?;
+    let mut by_kind: HashMap<String, Vec<TagVariant>> = HashMap::new();
+    for row in rows {
+        by_kind
+            .entry(row.try_get("kind")?)
+            .or_default()
+            .push(TagVariant {
+                label: row.try_get("label")?,
+                description: row.try_get("description")?,
+            });
+    }
+    for kind in &mut kinds {
+        kind.variants = by_kind.remove(&kind.kind).unwrap_or_default();
+    }
+    Ok(kinds)
+}
+
+async fn write_tag_kinds(pool: &PgPool, user_id: i64, kinds: &[TagKind]) -> Result<()> {
+    let mut tx = pool.begin().await.context("begin taxonomy replace")?;
+    sqlx::query("DELETE FROM user_tag_variant WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .context("clear variants")?;
+    sqlx::query("DELETE FROM user_tag_kind WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .context("clear kinds")?;
+    for (position, kind) in kinds.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO user_tag_kind
+               (user_id, kind, title, instructions, required, position)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(user_id)
+        .bind(&kind.kind)
+        .bind(&kind.title)
+        .bind(&kind.instructions)
+        .bind(kind.required)
+        .bind(position as i32)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("insert kind {}", kind.kind))?;
+        for (variant_position, variant) in kind.variants.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO user_tag_variant
+                   (user_id, kind, label, description, position)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(user_id)
+            .bind(&kind.kind)
+            .bind(&variant.label)
+            .bind(&variant.description)
+            .bind(variant_position as i32)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("insert variant {}", variant.label))?;
+        }
+    }
+    sqlx::query("UPDATE \"user\" SET taxonomy_seeded = true WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .context("mark taxonomy seeded")?;
+    tx.commit().await.context("commit taxonomy replace")?;
+    Ok(())
 }
 
 async fn refresh_embedded_count(

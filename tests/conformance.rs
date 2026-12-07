@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use mem2::capture::{self, Request};
-use mem2::config::{Config, Topic};
+use mem2::config::Config;
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
 use mem2::schema::Expect;
 use mem2::search::{SearchQuery, SearchRequest};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
 use mem2::store::{MatchedBy, Tag};
+use mem2::taxonomy::{self, TagVariant};
 use mem2::vec;
 
 const MODEL: &str = "test-model";
@@ -230,31 +231,39 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
     assert_eq!(store.list_tags(alice.id).await?.len(), 1);
 
-    // Topics are per user: both start from the configured defaults, and one
-    // user's edits do not leak into the other's list.
-    let alice_topics = store.list_topics(alice.id, cfg.topics.clone()).await?;
-    assert!(alice_topics.len() >= 2);
-    let bob_topics = store.list_topics(bob.id, cfg.topics.clone()).await?;
-    assert_eq!(alice_topics, bob_topics);
-    let replaced = store
-        .replace_topics(
-            alice.id,
-            vec![
-                Topic {
-                    label: "rust".into(),
-                    description: "systems".into(),
-                },
-                Topic {
-                    label: "cooking".into(),
-                    description: "food".into(),
-                },
-            ],
-        )
-        .await?;
-    assert_eq!(replaced[0].label, "rust");
-    let bob_topics = store.list_topics(bob.id, cfg.topics.clone()).await?;
-    assert!(bob_topics.iter().any(|topic| topic.label == "technology"));
-    assert!(!bob_topics.iter().any(|topic| topic.label == "rust"));
+    // The taxonomy is per user: both start from the configured defaults, and
+    // one user's edits do not leak into the other's list.
+    let defaults = taxonomy::default_tag_kinds(&cfg.topics);
+    let alice_kinds = store.list_tag_kinds(alice.id, defaults.clone()).await?;
+    assert!(alice_kinds.len() >= 2);
+    let bob_kinds = store.list_tag_kinds(bob.id, defaults.clone()).await?;
+    assert_eq!(alice_kinds, bob_kinds);
+    let mut custom = defaults.clone();
+    custom[0].variants = vec![
+        TagVariant {
+            label: "rust".into(),
+            description: "systems".into(),
+        },
+        TagVariant {
+            label: "cooking".into(),
+            description: "food".into(),
+        },
+    ];
+    let replaced = store.replace_tag_kinds(alice.id, custom).await?;
+    assert_eq!(replaced[0].variants[0].label, "rust");
+    let bob_kinds = store.list_tag_kinds(bob.id, defaults).await?;
+    assert!(
+        bob_kinds[0]
+            .variants
+            .iter()
+            .any(|variant| variant.label == "technology")
+    );
+    assert!(
+        !bob_kinds[0]
+            .variants
+            .iter()
+            .any(|variant| variant.label == "rust")
+    );
 
     // A canonical-URL refresh replaces the body and allocates a new `seq`.
     let refreshed = store

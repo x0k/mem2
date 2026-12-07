@@ -5,8 +5,8 @@
 //! No HTTP happens in this module.
 
 use crate::chunk::Chunk;
-use crate::config::Topic;
 use crate::search::Filters;
+use crate::taxonomy::{self, TagKind, TagVariant};
 use crate::time;
 use crate::vec;
 use anyhow::{Context as _, Result, anyhow};
@@ -1275,99 +1275,139 @@ pub struct PendingTag {
     pub attempts: i64,
 }
 
-/// The caller's topic labels, in display order.
-pub fn list_topics(conn: &Connection, user_id: i64) -> Result<Vec<Topic>> {
-    let mut stmt = conn
+/// The caller's tag kinds and their variants, in display order.
+pub fn list_tag_kinds(conn: &Connection, user_id: i64) -> Result<Vec<TagKind>> {
+    let mut kinds = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT kind, title, instructions, required FROM user_tag_kind
+                 WHERE user_id = ?1
+                 ORDER BY position, kind",
+            )
+            .context("prepare kind list")?;
+        let rows = stmt
+            .query_map([user_id], |r| {
+                Ok(TagKind {
+                    kind: r.get(0)?,
+                    title: r.get(1)?,
+                    instructions: r.get(2)?,
+                    required: r.get(3)?,
+                    variants: Vec::new(),
+                })
+            })
+            .context("read kinds")?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .context("collect kinds")?
+    };
+
+    let mut variants = conn
         .prepare(
-            "SELECT label, description FROM user_topic
-             WHERE user_id = ?1
+            "SELECT label, description FROM user_tag_variant
+             WHERE user_id = ?1 AND kind = ?2
              ORDER BY position, label",
         )
-        .context("prepare topic list")?;
-    let rows = stmt
-        .query_map([user_id], |r| {
-            Ok(Topic {
-                label: r.get(0)?,
-                description: r.get(1)?,
+        .context("prepare variant list")?;
+    for kind in &mut kinds {
+        let rows = variants
+            .query_map(params![user_id, kind.kind], |r| {
+                Ok(TagVariant {
+                    label: r.get(0)?,
+                    description: r.get(1)?,
+                })
             })
-        })
-        .context("read topics")?;
-    rows.collect::<Result<_, _>>().context("collect topics")
+            .context("read variants")?;
+        kind.variants = rows
+            .collect::<Result<Vec<_>, _>>()
+            .context("collect variants")?;
+    }
+    Ok(kinds)
 }
 
-/// Seeds a user who has never edited their list from the configured defaults,
-/// then returns the stored list. Converted manual tags may already occupy part of
-/// the list, so only enough defaults are added to reach the cap.
-pub fn ensure_topics(conn: &Connection, user_id: i64, defaults: &[Topic]) -> Result<Vec<Topic>> {
+/// Seeds a user who has never edited their taxonomy from the configured
+/// defaults, then returns the stored list. Labels that predate the taxonomy
+/// (migrated manual tags) may already be present, so only the missing defaults
+/// are added.
+pub fn ensure_tag_kinds(
+    conn: &Connection,
+    user_id: i64,
+    defaults: &[TagKind],
+) -> Result<Vec<TagKind>> {
     let seeded: bool = conn
         .query_row(
-            "SELECT topics_seeded FROM user WHERE id = ?1",
+            "SELECT taxonomy_seeded FROM user WHERE id = ?1",
             [user_id],
             |r| r.get(0),
         )
         .optional()
-        .context("read topic seed marker")?
+        .context("read taxonomy seed marker")?
         .unwrap_or(false);
-    if seeded {
-        return list_topics(conn, user_id);
+    let existing = list_tag_kinds(conn, user_id)?;
+    if seeded && !existing.is_empty() {
+        return Ok(existing);
     }
 
-    let existing = list_topics(conn, user_id)?;
-    let room = crate::config::MAX_TOPICS.saturating_sub(existing.len());
-    let tx = conn.unchecked_transaction().context("begin topic seed")?;
-    {
-        let mut insert = tx
-            .prepare(
-                "INSERT OR IGNORE INTO user_topic (user_id, label, description, position)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .context("prepare topic seed insert")?;
-        for (offset, topic) in defaults.iter().take(room).enumerate() {
-            insert
-                .execute(params![
-                    user_id,
-                    topic.label,
-                    topic.description,
-                    (existing.len() + offset) as i64
-                ])
-                .with_context(|| format!("seed topic {}", topic.label))?;
-        }
-    }
-    tx.execute("UPDATE user SET topics_seeded = 1 WHERE id = ?1", [user_id])
-        .context("mark topics seeded")?;
-    tx.commit().context("commit topic seed")?;
-    list_topics(conn, user_id)
+    let kinds = taxonomy::seed_kinds(existing, defaults, seeded);
+    replace_tag_kinds(conn, user_id, &kinds)?;
+    Ok(kinds)
 }
 
-/// Replaces the caller's topic list in one transaction. Validation (2–12 labels,
-/// allowed characters) happens in the HTTP layer.
-pub fn replace_topics(conn: &Connection, user_id: i64, topics: &[Topic]) -> Result<()> {
+/// Replaces the caller's taxonomy in one transaction. Validation (kind slugs,
+/// limits, allowed characters) happens in the HTTP layer.
+pub fn replace_tag_kinds(conn: &Connection, user_id: i64, kinds: &[TagKind]) -> Result<()> {
     let tx = conn
         .unchecked_transaction()
-        .context("begin topic replace")?;
-    tx.execute("DELETE FROM user_topic WHERE user_id = ?1", [user_id])
-        .context("clear topics")?;
+        .context("begin taxonomy replace")?;
+    tx.execute("DELETE FROM user_tag_variant WHERE user_id = ?1", [user_id])
+        .context("clear variants")?;
+    tx.execute("DELETE FROM user_tag_kind WHERE user_id = ?1", [user_id])
+        .context("clear kinds")?;
     {
-        let mut insert = tx
+        let mut insert_kind = tx
             .prepare(
-                "INSERT INTO user_topic (user_id, label, description, position)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO user_tag_kind
+                   (user_id, kind, title, instructions, required, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )
-            .context("prepare topic insert")?;
-        for (position, topic) in topics.iter().enumerate() {
-            insert
+            .context("prepare kind insert")?;
+        let mut insert_variant = tx
+            .prepare(
+                "INSERT INTO user_tag_variant
+                   (user_id, kind, label, description, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .context("prepare variant insert")?;
+        for (position, kind) in kinds.iter().enumerate() {
+            insert_kind
                 .execute(params![
                     user_id,
-                    topic.label,
-                    topic.description,
+                    kind.kind,
+                    kind.title,
+                    kind.instructions,
+                    kind.required,
                     position as i64
                 ])
-                .with_context(|| format!("insert topic {}", topic.label))?;
+                .with_context(|| format!("insert kind {}", kind.kind))?;
+            for (variant_position, variant) in kind.variants.iter().enumerate() {
+                insert_variant
+                    .execute(params![
+                        user_id,
+                        kind.kind,
+                        variant.label,
+                        variant.description,
+                        variant_position as i64
+                    ])
+                    .with_context(|| {
+                        format!("insert variant {} for {}", variant.label, kind.kind)
+                    })?;
+            }
         }
     }
-    tx.execute("UPDATE user SET topics_seeded = 1 WHERE id = ?1", [user_id])
-        .context("mark topics seeded")?;
-    tx.commit().context("commit topic replace")?;
+    tx.execute(
+        "UPDATE user SET taxonomy_seeded = 1 WHERE id = ?1",
+        [user_id],
+    )
+    .context("mark taxonomy seeded")?;
+    tx.commit().context("commit taxonomy replace")?;
     Ok(())
 }
 

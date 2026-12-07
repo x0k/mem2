@@ -65,13 +65,13 @@ pub const DEFAULT_TOPICS: &[&str] = &[
     "other",
 ];
 
-/// A user's topic list has to stay small enough for the model prompt and large
-/// enough to be useful. Both limits are enforced by `MEM2_TOPICS` parsing, the
-/// HTTP API and the editor.
+/// The seed for a user's `topic` kind has to stay small enough for the model
+/// prompt and large enough to be useful. Both limits are enforced by
+/// `MEM2_TOPICS` parsing, the HTTP API and the editor.
 pub const MIN_TOPICS: usize = 2;
 pub const MAX_TOPICS: usize = 12;
 
-/// One topic label and the description the model sees for it.
+/// One seed label for the `topic` kind and the description the model sees.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Topic {
     pub label: String,
