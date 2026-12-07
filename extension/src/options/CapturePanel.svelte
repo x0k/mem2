@@ -91,15 +91,14 @@
 
 <div class="pipeline-section">
   <div class="section-head">
-    <div>
+    <div class="section-copy">
       <h2><PipelineIcon class="heading-icon" /> Capture pipeline</h2>
       <p class="meta">
-        A graph decides whether an automatically loaded page is captured. It starts at <strong
+        A graph decides which automatically loaded pages are captured. It starts at <strong
           >Page loaded</strong
-        >, follows one output per node, and ends at <strong>Capture</strong> or
-        <strong>Skip</strong>. Use a
-        <strong>Site switch</strong> to give YouTube or any other site its own branch. Manual captures
-        bypass the graph. Local and private addresses and the mem2 server itself are always skipped.
+        >
+        and ends at <strong>Capture</strong> or <strong>Skip</strong>. URL matchers branch on
+        <strong>Matched</strong>, so any site can get its own path.
       </p>
     </div>
     <div class="actions section-actions">
@@ -190,8 +189,12 @@
     line-height: 1.25;
   }
 
+  .section-copy {
+    flex: 1;
+    min-width: 0;
+  }
+
   .section-head p {
-    max-width: 880px;
     margin: 0;
     line-height: 1.5;
   }

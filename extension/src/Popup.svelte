@@ -193,10 +193,12 @@
   function describeRule(entry: Preview): string {
     const rule = entry.rule;
     let text: string;
-    if (rule.blockedBy) {
-      text = `blocked by “${rule.blockedBy}”`;
+    if (rule.allowedBy && rule.blockedBy) {
+      text = `allowed by “${rule.allowedBy}” (overrides “${rule.blockedBy}”)`;
     } else if (rule.allowedBy) {
       text = `allowed by “${rule.allowedBy}”`;
+    } else if (rule.blockedBy) {
+      text = `blocked by “${rule.blockedBy}”`;
     } else if (entry.policy && entry.policy.action === "manual") {
       text = `skipped by the “${entry.policy.registry}” site list`;
     } else {

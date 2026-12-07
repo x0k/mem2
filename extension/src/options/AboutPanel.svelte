@@ -41,9 +41,10 @@
 
   <h2>Site lists</h2>
   <p>
-    Site lists are optional JSON files of URLPatterns. Add a
-    <strong>Site list</strong> node to the pipeline to use them; upload and remove lists in that node's
-    settings panel. A list only removes pages from automatic capture, manual capture always works.
+    Site lists are optional JSON files of URLPatterns. Select the <strong>Global blocklist</strong>
+    node and upload or remove lists in its <strong>Site lists</strong> panel. Pages on a list are blocked
+    like any other blocklist entry; the blocklist runs first, so remove a page from it to capture that
+    page automatically. Manual capture always works.
   </p>
 
   <div class="privacy-badge">

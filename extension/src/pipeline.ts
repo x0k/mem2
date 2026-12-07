@@ -8,7 +8,16 @@
 
 import { policyFor } from "./policy";
 import { assessQuality } from "./quality";
-import { isPrivateHost, matchingPattern, parseUrl, seenRecently } from "./settings";
+import {
+  GLOBAL_ALLOWLIST_ID,
+  GLOBAL_BLOCKLIST_ID,
+  ensureGlobalLists,
+  isGlobalBlocklist,
+  isPrivateHost,
+  matchingPattern,
+  parseUrl,
+  seenRecently,
+} from "./settings";
 import type {
   CaptureDecision,
   CompiledRegistry,
@@ -21,7 +30,7 @@ import type {
   Settings,
   SiteAction,
 } from "./types";
-import { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "./youtube";
+import { canonicalWatchUrl, youtubeVideoId } from "./youtube";
 
 export interface PipelinePage {
   page: PageDocument;
@@ -38,7 +47,7 @@ export interface PipelineContext {
   /** Lazily extracts the page when the graph reaches a page-dependent node. */
   loadPage?: () => Promise<PipelinePage | null>;
   /** Injected in the worker; previews treat the decision node as "keep". */
-  decide?: (page: PageDocument, text: string) => Promise<Decision>;
+  decide?: (page: PageDocument, text: string, prompt?: string) => Promise<Decision>;
 }
 
 export interface PipelineStep {
@@ -74,8 +83,8 @@ function edgeFor(pipeline: Pipeline, source: string, handle: string): PipelineEd
   );
 }
 
-function patternMatch(patterns: string[] | undefined, url: string): string | null {
-  return matchingPattern(patterns || [], url);
+function patternMatch(patterns: string[], url: string): string | null {
+  return matchingPattern(patterns, url);
 }
 
 async function ensurePage(context: PipelineContext): Promise<PipelinePage | null> {
@@ -101,49 +110,23 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
     case "entry":
       return { handle: "out" };
     case "url": {
-      const matched = patternMatch(node.patterns, context.url);
-      if (node.action === "allow") {
-        if (!node.patterns || !node.patterns.length) {
-          return { handle: "fail", reason: "the allowlist is empty" };
-        }
-        return matched ? { handle: "pass" } : { handle: "fail", reason: "not on the allowlist" };
-      }
-      return matched ? { handle: "fail", reason: `blocked by ${matched}` } : { handle: "pass" };
-    }
-    case "switch": {
-      for (const entry of node.cases || []) {
-        const matched = patternMatch(entry.patterns, context.url);
-        if (matched) {
+      // A URL matcher checks its own patterns first. The Global blocklist also
+      // checks the uploaded site lists, so a matcher used for YouTube does not
+      // suddenly route a listed site somewhere else.
+      const inline = patternMatch(node.patterns, context.url);
+      if (inline) return { handle: "match", reason: `matched ${inline}` };
+      if (isGlobalBlocklist(node)) {
+        const policy = policyFor(context.url, context.registries);
+        if (policy.action === "manual") {
           return {
-            handle: `case-${entry.id}`,
-            reason: `matched the “${entry.label || entry.id}” route`,
+            handle: "match",
+            reason: `matched the “${policy.registry}” site list`,
+            policy,
           };
         }
       }
-      return { handle: "default" };
+      return { handle: "else", reason: "no URL pattern matched" };
     }
-    case "registry": {
-      const policy = policyFor(context.url, context.registries);
-      if (policy.action !== "manual") return { handle: "pass", policy };
-      const overridden = patternMatch(node.allowPatterns, context.url);
-      if (overridden) return { handle: "pass", policy };
-      return {
-        handle: "fail",
-        reason: `skipped by the “${policy.registry}” site list — capture manually if needed`,
-        policy,
-      };
-    }
-    case "youtube":
-      // Pass only real video pages. Everything else continues down the fail
-      // branch, so a site switch is not needed to route other sites around it.
-      // YouTube's own feed/search/channel pages are expected noise and stay
-      // out of the skip log; other sites are ordinary pages, not silent skips.
-      if (youtubeVideoId(context.url)) return { handle: "pass" };
-      return {
-        handle: "fail",
-        reason: "not a YouTube video page",
-        silent: isYouTubeUrl(context.url),
-      };
     case "seen": {
       const videoId = youtubeVideoId(context.url);
       const canonical = videoId ? canonicalWatchUrl(videoId) : "";
@@ -159,29 +142,6 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
       }
       return { handle: "pass" };
     }
-    case "min-chars": {
-      const loaded = await ensurePage(context);
-      if (!loaded) {
-        if (context.loadPage) {
-          return {
-            handle: "fail",
-            reason: "the page navigated away before it could be read",
-            silent: true,
-          };
-        }
-        // A URL-only preview cannot inspect the page. Treat this as a pass so
-        // later URL rules still get a chance to reject the page.
-        return { handle: "pass", pendingPage: true };
-      }
-      const chars = loaded.text.length;
-      const min = node.minChars || 0;
-      return min > 0 && chars < min
-        ? {
-            handle: "fail",
-            reason: `short page (${chars} < ${min} characters)`,
-          }
-        : { handle: "pass" };
-    }
     case "quality": {
       const loaded = await ensurePage(context);
       if (!loaded) {
@@ -194,7 +154,15 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
         }
         return { handle: "pass", pendingPage: true };
       }
-      const quality = assessQuality({ minChars: node.minChars || 0 }, loaded.page, loaded.text);
+      const quality = assessQuality(
+        {
+          minChars: node.minChars,
+          minParagraphs: node.minParagraphs,
+          maxLinkDensity: node.maxLinkDensity,
+        },
+        loaded.page,
+        loaded.text,
+      );
       return quality.ok ? { handle: "pass" } : { handle: "fail", reason: quality.reason };
     }
     case "decision": {
@@ -210,7 +178,7 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
         return { handle: "keep", pendingPage: true };
       }
       const decision = context.decide
-        ? await context.decide(loaded.page, loaded.text)
+        ? await context.decide(loaded.page, loaded.text, node.prompt)
         : { decision: "keep" as const, degraded: true };
       return {
         handle: decision.decision,
@@ -347,176 +315,46 @@ export async function runPipeline(
   };
 }
 
-function withRules(existing: string[] | undefined, rules: string[]): string[] {
-  return [...new Set([...(existing || []), ...rules])];
-}
-
-function withoutRules(existing: string[] | undefined, rules: string[]): string[] {
-  const remove = new Set(rules);
-  return (existing || []).filter((pattern) => !remove.has(pattern));
-}
-
-function uniqueNodeId(prefix: string, nodes: PipelineNode[]): string {
-  const used = new Set(nodes.map((node) => node.id));
-  let id = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
-  while (used.has(id)) id = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
-  return id;
-}
-
 /**
- * Inserts a pass/fail filter in front of the entry's current path. The default
- * graph ships no empty filter nodes, so quick rules from the popup create the
- * node that stores them: the entry is rewired through it and its fail branch
- * goes to Skip.
+ * Applies a popup quick rule to the pinned global lists. The host is added to
+ * one list and removed from the other; the pinned nodes are created if an
+ * imported graph lost them.
  */
-function withFilterNode(pipeline: Pipeline, filter: PipelineNode): Pipeline {
-  const entry = pipeline.nodes.find((node) => node.kind === "entry");
-  if (!entry) return pipeline;
-
-  const nodes = [...pipeline.nodes];
-  let edges = [...pipeline.edges];
-
-  let skip = nodes.find((node) => node.kind === "skip");
-  if (!skip) {
-    skip = {
-      id: uniqueNodeId("skip", nodes),
-      kind: "skip",
-      position: { x: entry.position.x, y: entry.position.y + 220 },
-      label: "Skip",
-    };
-    nodes.push(skip);
-  }
-  nodes.push(filter);
-
-  const outEdge = edges.find(
-    (edge) => edge.source === entry.id && (edge.sourceHandle || "out") === "out",
-  );
-  const target = outEdge?.target || nodes.find((node) => node.kind === "capture")?.id || skip.id;
-  edges = edges.filter((edge) => edge !== outEdge);
-  edges.push({
-    id: `${entry.id}-out-${filter.id}`,
-    source: entry.id,
-    target: filter.id,
-    sourceHandle: "out",
-  });
-  edges.push({
-    id: `${filter.id}-pass-${target}`,
-    source: filter.id,
-    target,
-    sourceHandle: "pass",
-  });
-  edges.push({
-    id: `${filter.id}-fail-${skip.id}`,
-    source: filter.id,
-    target: skip.id,
-    sourceHandle: "fail",
-  });
-
-  return { ...pipeline, nodes, edges };
+function isGlobalList(node: PipelineNode, id: string, label: string): boolean {
+  return node.kind === "url" && (node.id === id || node.label === label);
 }
 
-function withBlockNode(pipeline: Pipeline, rules: string[]): Pipeline {
-  return withFilterNode(pipeline, {
-    id: uniqueNodeId("block", pipeline.nodes),
-    kind: "url",
-    position: {
-      x: pipelineEntry(pipeline).x,
-      y: pipelineEntry(pipeline).y - 190,
-    },
-    label: "Blocklist",
-    action: "block",
-    patterns: [...rules],
-  });
-}
-
-function withRegistryNode(pipeline: Pipeline, rules: string[]): Pipeline {
-  return withFilterNode(pipeline, {
-    id: uniqueNodeId("registry", pipeline.nodes),
-    kind: "registry",
-    position: {
-      x: pipelineEntry(pipeline).x,
-      y: pipelineEntry(pipeline).y + 190,
-    },
-    label: "Site list",
-    allowPatterns: [...rules],
-  });
-}
-
-function pipelineEntry(pipeline: Pipeline): { x: number; y: number } {
-  const entry = pipeline.nodes.find((node) => node.kind === "entry");
-  return entry ? entry.position : { x: 0, y: 220 };
-}
-
-/**
- * Applies a popup quick rule to the graph. A block rule is written to every URL
- * block node and creates one when the graph has none; an allow rule is written
- * to every URL allow node and site-list override list, and removes the host from
- * every blocklist.
- */
 export function applySiteRule(
   pipeline: Pipeline,
   action: SiteAction,
   hostRules: string[],
 ): Pipeline {
-  const hasBlockNode = pipeline.nodes.some(
-    (node) => node.kind === "url" && node.action === "block",
-  );
-  const hasRegistryNode = pipeline.nodes.some((node) => node.kind === "registry");
-  const nodes = pipeline.nodes.map((node) => {
-    if (node.kind === "url") {
-      if (action === "block") {
-        return {
-          ...node,
-          patterns:
-            node.action === "block"
-              ? withRules(node.patterns, hostRules)
-              : withoutRules(node.patterns, hostRules),
-        };
-      }
-      return {
-        ...node,
-        patterns:
-          node.action === "allow"
-            ? withRules(node.patterns, hostRules)
-            : withoutRules(node.patterns, hostRules),
-      };
-    }
-    if (node.kind === "registry") {
-      return {
-        ...node,
-        allowPatterns:
-          action === "allow"
-            ? withRules(node.allowPatterns, hostRules)
-            : withoutRules(node.allowPatterns, hostRules),
-      };
-    }
-    return node;
+  const graph = ensureGlobalLists(pipeline);
+  const targetId = action === "block" ? GLOBAL_BLOCKLIST_ID : GLOBAL_ALLOWLIST_ID;
+  const targetLabel = action === "block" ? "Global blocklist" : "Global allowlist";
+  const oppositeId = action === "block" ? GLOBAL_ALLOWLIST_ID : GLOBAL_BLOCKLIST_ID;
+  const oppositeLabel = action === "block" ? "Global allowlist" : "Global blocklist";
+  const remove = new Set(hostRules);
+  const nodes = graph.nodes.map((node) => {
+    if (node.kind !== "url") return node;
+    const target = isGlobalList(node, targetId, targetLabel);
+    if (!target && !isGlobalList(node, oppositeId, oppositeLabel)) return node;
+    const next = target
+      ? [...new Set([...node.patterns, ...hostRules])]
+      : node.patterns.filter((pattern) => !remove.has(pattern));
+    return { ...node, patterns: next };
   });
-  const next = { ...pipeline, nodes };
-  if (action === "block" && !hasBlockNode) {
-    return withBlockNode(next, hostRules);
-  }
-  if (action === "allow" && !hasRegistryNode) {
-    return withRegistryNode(next, hostRules);
-  }
-  return next;
+  return { ...graph, nodes };
 }
 
-/** The first URL-pattern rule that matches a URL for the given action. */
+/** The first global pattern that matches a URL for the given action. */
 export function matchingSiteRule(
   pipeline: Pipeline,
   url: string,
   action: SiteAction,
 ): string | null {
-  for (const node of pipeline.nodes) {
-    if (node.kind === "url" && node.action === action) {
-      const match = patternMatch(node.patterns, url);
-      if (match) return match;
-    }
-    if (action === "allow" && node.kind === "registry") {
-      const match = patternMatch(node.allowPatterns, url);
-      if (match) return match;
-    }
-  }
-  return null;
+  const id = action === "block" ? GLOBAL_BLOCKLIST_ID : GLOBAL_ALLOWLIST_ID;
+  const label = action === "block" ? "Global blocklist" : "Global allowlist";
+  const node = pipeline.nodes.find((entry) => isGlobalList(entry, id, label));
+  return node && node.kind === "url" ? patternMatch(node.patterns, url) : null;
 }

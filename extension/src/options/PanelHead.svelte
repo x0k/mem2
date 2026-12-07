@@ -47,8 +47,12 @@
     color: var(--accent);
   }
 
+  .panel-head-copy {
+    flex: 1;
+    min-width: 0;
+  }
+
   .panel-head p {
-    max-width: 880px;
     margin: 0;
     line-height: 1.5;
   }
