@@ -286,4 +286,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
-        run: gh workflow run docs.yml --ref main -f "ref=v$VERSION"
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f "ref=v$VERSION"
