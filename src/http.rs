@@ -24,7 +24,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::{AuthError, Authenticator, Principal};
 use crate::capture::{self, CaptureError};
-use crate::config::{Config, Topic};
+use crate::config::Config;
 use crate::decide;
 use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
@@ -33,6 +33,7 @@ use crate::persistence::Store;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
 use crate::store::{CaptureInput, DocBody, TagCount};
 use crate::tag::DecisionSource;
+use crate::taxonomy::TagKind;
 use crate::ui;
 use crate::vec;
 
@@ -146,8 +147,8 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/tags", get(list_tags::<E>).delete(delete_tag_route::<E>))
         .route("/tags/rename", axum::routing::post(rename_tag_route::<E>))
         .route(
-            "/topics",
-            get(list_topics_route::<E>).put(replace_topics_route::<E>),
+            "/taxonomy",
+            get(list_kinds_route::<E>).put(replace_kinds_route::<E>),
         )
         .route("/documents", get(list_documents::<E>))
         .route(
@@ -926,89 +927,34 @@ async fn list_tags<E: EmbedSource>(
     Ok(Json(serde_json::json!({ "tags": tags })).into_response())
 }
 
-/// `GET /topics` — the caller's topic labels, seeding them from `MEM2_TOPICS`
+/// `GET /taxonomy` — the caller's tag kinds, seeding them from `MEM2_TOPICS`
 /// the first time a user asks.
-async fn list_topics_route<E: EmbedSource>(
+async fn list_kinds_route<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
-    let topics = state
-        .store
-        .list_topics(user.0, state.cfg.topics.clone())
-        .await?;
-    Ok(Json(serde_json::json!({ "topics": topics })).into_response())
+    let defaults = crate::taxonomy::default_tag_kinds(&state.cfg.topics);
+    let kinds = state.store.list_tag_kinds(user.0, defaults).await?;
+    Ok(Json(serde_json::json!({ "kinds": kinds })).into_response())
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct ReplaceTopicsRequest {
+struct ReplaceKindsRequest {
     #[serde(default)]
-    topics: Vec<Topic>,
+    kinds: Vec<TagKind>,
 }
 
-/// `PUT /topics` — replace the caller's topic list.
-async fn replace_topics_route<E: EmbedSource>(
+/// `PUT /taxonomy` — replace the caller's kinds and their variants.
+async fn replace_kinds_route<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let input: ReplaceTopicsRequest = serde_json::from_slice(&body)
+    let input: ReplaceKindsRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    let topics = clean_topics(input.topics)?;
-    let topics = state.store.replace_topics(user.0, topics).await?;
-    Ok(Json(serde_json::json!({ "topics": topics })).into_response())
-}
-
-/// Validates a submitted topic list with the same rules as `MEM2_TOPICS`.
-fn clean_topics(input: Vec<Topic>) -> Result<Vec<Topic>, ApiError> {
-    if !(crate::config::MIN_TOPICS..=crate::config::MAX_TOPICS).contains(&input.len()) {
-        return Err(ApiError::bad_request(format!(
-            "keep between {} and {} topics (got {})",
-            crate::config::MIN_TOPICS,
-            crate::config::MAX_TOPICS,
-            input.len()
-        )));
-    }
-    let mut topics: Vec<Topic> = Vec::with_capacity(input.len());
-    for (index, raw) in input.into_iter().enumerate() {
-        let number = index + 1;
-        let label = raw.label.trim().to_ascii_lowercase();
-        if label.is_empty() {
-            return Err(ApiError::bad_request(format!(
-                "topic {number} needs a label"
-            )));
-        }
-        if label.chars().count() > 32 {
-            return Err(ApiError::bad_request(format!(
-                "topic {number} label must be at most 32 characters"
-            )));
-        }
-        if !label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(ApiError::bad_request(format!(
-                "topic {number} label may only contain letters, digits, '-' and '_'"
-            )));
-        }
-        if topics.iter().any(|t| t.label == label) {
-            return Err(ApiError::bad_request(format!(
-                "topic label {label:?} is repeated"
-            )));
-        }
-        let description = raw.description.trim();
-        let description = if description.is_empty() {
-            label.clone()
-        } else {
-            description.to_string()
-        };
-        if description.chars().count() > 100 {
-            return Err(ApiError::bad_request(format!(
-                "topic {number} description must be at most 100 characters"
-            )));
-        }
-        topics.push(Topic { label, description });
-    }
-    Ok(topics)
+    let kinds = crate::taxonomy::clean_kinds(input.kinds).map_err(ApiError::bad_request)?;
+    let kinds = state.store.replace_tag_kinds(user.0, kinds).await?;
+    Ok(Json(serde_json::json!({ "kinds": kinds })).into_response())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2606,53 +2552,64 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn topics_are_per_user_and_validated_like_mem2_topics() {
+    async fn taxonomy_is_per_user_and_validated() {
         let app = router(state(config(&[]), Deterministic::ok()));
 
         // A user who never edited the list gets the configured defaults.
-        let listed = json_of(call(&app, get_uri("/topics")).await).await;
-        let topics = listed["topics"].as_array().unwrap();
-        assert!(topics.len() >= 2, "{listed}");
-        assert_eq!(topics[0]["label"], "technology");
+        let listed = json_of(call(&app, get_uri("/taxonomy")).await).await;
+        let kinds = listed["kinds"].as_array().unwrap();
+        assert_eq!(kinds.len(), 3, "{listed}");
+        assert_eq!(kinds[0]["kind"], "topic");
+        assert!(
+            kinds[0]["variants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|variant| variant["label"] == "technology")
+        );
 
         let too_few = call(
             &app,
             put_json(
-                "/topics",
-                r#"{"topics":[{"label":"only","description":"one"}]}"#,
+                "/taxonomy",
+                r#"{"kinds":[{"kind":"topic","title":"Topic","instructions":"pick","required":true,"variants":[{"label":"only","description":"one"}]}]}"#,
             ),
         )
         .await;
         assert_eq!(too_few.status(), StatusCode::BAD_REQUEST);
 
-        let bad_label = call(
+        let bad_slug = call(
             &app,
             put_json(
-                "/topics",
-                r#"{"topics":[{"label":"ok","description":"x"},{"label":"not ok","description":"x"}]}"#,
+                "/taxonomy",
+                r#"{"kinds":[{"kind":"not ok","title":"Topic","instructions":"pick","required":true,"variants":[{"label":"one","description":"x"},{"label":"two","description":"x"}]}]}"#,
             ),
         )
         .await;
-        assert_eq!(bad_label.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_slug.status(), StatusCode::BAD_REQUEST);
 
         let saved = call(
             &app,
             put_json(
-                "/topics",
-                r#"{"topics":[{"label":"Rust","description":"systems"},{"label":"cooking","description":"food"}]}"#,
+                "/taxonomy",
+                r#"{"kinds":[
+                    {"kind":"topic","title":"Topic","instructions":"pick one","required":true,"variants":[{"label":"Rust","description":"systems"},{"label":"cooking","description":"food"}]},
+                    {"kind":"Mood","title":"Mood","instructions":"how it feels","required":false,"variants":[{"label":"calm","description":"quiet"},{"label":"urgent","description":"now"}]}
+                ]}"#,
             ),
         )
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
         let saved = json_of(saved).await;
-        assert_eq!(saved["topics"][0]["label"], "rust");
-        assert_eq!(saved["topics"][0]["description"], "systems");
-        assert_eq!(saved["topics"][1]["label"], "cooking");
+        assert_eq!(saved["kinds"][0]["kind"], "topic");
+        assert_eq!(saved["kinds"][0]["variants"][0]["label"], "rust");
+        assert_eq!(saved["kinds"][0]["variants"][0]["description"], "systems");
+        assert_eq!(saved["kinds"][1]["kind"], "mood");
 
         // A second read keeps the user's list instead of reseeding defaults.
-        let listed = json_of(call(&app, get_uri("/topics")).await).await;
-        assert_eq!(listed["topics"].as_array().unwrap().len(), 2);
-        assert_eq!(listed["topics"][0]["label"], "rust");
+        let listed = json_of(call(&app, get_uri("/taxonomy")).await).await;
+        assert_eq!(listed["kinds"].as_array().unwrap().len(), 2);
+        assert_eq!(listed["kinds"][0]["variants"][0]["label"], "rust");
 
         // Manual tags are retired: the per-document route no longer exists.
         let captured = json_of(

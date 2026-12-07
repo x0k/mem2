@@ -19,10 +19,11 @@
 //!   body and resets the document to `pending` while the decisions call is in
 //!   flight; without that check the worker would attach labels for the old text.
 
-use crate::config::{Config, Topic};
+use crate::config::Config;
 use crate::embed::{redact, trunc};
 use crate::persistence::Store;
 use crate::store::{PendingTag, Tag};
+use crate::taxonomy::{self, TagKind};
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -31,16 +32,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-
-/// Answers accepted for the durability question.
-pub const DURABILITIES: [&str; 2] = ["evergreen", "ephemeral"];
-
-/// Answers accepted for the language question. `other` is deliberately broad: an
-/// archive may contain anything, and a wrong forced language is worse than an
-/// honest "other".
-pub const LANGUAGES: [&str; 7] = [
-    "english", "german", "french", "spanish", "russian", "chinese", "other",
-];
 
 const IDLE_SLEEP: Duration = Duration::from_secs(2);
 const BUSY_SLEEP: Duration = Duration::from_millis(250);
@@ -159,48 +150,28 @@ impl DecisionSource for DecisionsClient {
     }
 }
 
-/// Builds the three questions from the caller's topic list.
-pub fn questions(topics: &[Topic]) -> serde_json::Value {
-    let mut topics_json = serde_json::Map::new();
-    for topic in topics {
-        topics_json.insert(
-            topic.label.clone(),
-            serde_json::Value::String(topic.description.clone()),
+/// Builds one `choice` question per configured kind. The field name is the kind
+/// slug, so the answers come back under the same keys the tags are stored with.
+pub fn questions(kinds: &[TagKind]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for kind in kinds {
+        let mut criteria = serde_json::Map::new();
+        for variant in &kind.variants {
+            criteria.insert(
+                variant.label.clone(),
+                serde_json::Value::String(variant.description.clone()),
+            );
+        }
+        out.insert(
+            kind.kind.clone(),
+            serde_json::json!({
+                "type": "choice",
+                "instructions": kind.instructions,
+                "criteria": criteria,
+            }),
         );
     }
-
-    serde_json::json!({
-        "topic": {
-            "type": "choice",
-            "instructions": if topics.iter().any(|topic| topic.label == "other") {
-                "Choose the single main topic of this captured text. Pick the closest label; use `other` only when none of the topics fit."
-            } else {
-                "Choose the single main topic of this captured text. Pick the closest label."
-            },
-            "criteria": topics_json,
-        },
-        "durability": {
-            "type": "choice",
-            "instructions": "Is this timeless reference material, or a passing update that will be stale soon?",
-            "criteria": {
-                "evergreen": "reference material worth keeping indefinitely",
-                "ephemeral": "news, an announcement, a sale, or a temporary update",
-            },
-        },
-        "language": {
-            "type": "choice",
-            "instructions": "Which language is the text mainly written in?",
-            "criteria": {
-                "english": "English",
-                "german": "German",
-                "french": "French",
-                "spanish": "Spanish",
-                "russian": "Russian",
-                "chinese": "Chinese",
-                "other": "any other language",
-            },
-        },
-    })
+    serde_json::Value::Object(out)
 }
 
 /// The state sent with the questions: enough context to classify, capped so a
@@ -217,35 +188,28 @@ pub fn state(doc: &PendingTag, max_chars: usize) -> serde_json::Value {
     state
 }
 
-/// Turns provider answers into tags, rejecting labels that are not in the fixed
-/// sets. A missing optional answer is fine; a missing or unknown topic is an error,
-/// because a document with no topic is not usefully tagged and worth retrying.
-pub fn answers_to_tags(topics: &[Topic], answers: &Answers) -> Result<Vec<Tag>> {
-    let topic = answers
-        .get("topic")
-        .ok_or_else(|| anyhow!("decisions response has no topic answer"))?;
-    if !topics.iter().any(|t| t.label == *topic) {
-        bail!("decisions returned an unknown topic {topic:?}");
-    }
-    let mut tags = vec![Tag {
-        kind: "topic".into(),
-        label: topic.clone(),
-    }];
-
-    if let Some(durability) = answers.get("durability") {
-        if DURABILITIES.contains(&durability.as_str()) {
-            tags.push(Tag {
-                kind: "durability".into(),
-                label: durability.clone(),
-            });
-        }
-    }
-    if let Some(language) = answers.get("language") {
-        if LANGUAGES.contains(&language.as_str()) {
-            tags.push(Tag {
-                kind: "language".into(),
-                label: language.clone(),
-            });
+/// Turns provider answers into tags, rejecting labels that are not in the
+/// configured variants. A missing or unknown answer for a required kind is an
+/// error, because that document is not usefully tagged and worth retrying; for an
+/// optional kind it is simply left out.
+pub fn answers_to_tags(kinds: &[TagKind], answers: &Answers) -> Result<Vec<Tag>> {
+    let mut tags = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        match answers.get(&kind.kind) {
+            Some(label) => {
+                if kind.variants.iter().any(|variant| variant.label == *label) {
+                    tags.push(Tag {
+                        kind: kind.kind.clone(),
+                        label: label.clone(),
+                    });
+                } else if kind.required {
+                    bail!("decisions returned an unknown {} {label:?}", kind.kind);
+                }
+            }
+            None if kind.required => {
+                bail!("decisions response has no {} answer", kind.kind);
+            }
+            None => {}
         }
     }
     Ok(tags)
@@ -312,19 +276,16 @@ impl<D: DecisionSource> Worker<D> {
         let mut stored = 0;
 
         for doc in claimed {
-            let topics = match self
-                .store
-                .list_topics(doc.user_id, self.cfg.topics.clone())
-                .await
-            {
-                Ok(topics) => topics,
+            let defaults = taxonomy::default_tag_kinds(&self.cfg.topics);
+            let kinds = match self.store.list_tag_kinds(doc.user_id, defaults).await {
+                Ok(kinds) => kinds,
                 Err(e) => {
                     self.fail(&doc, &e).await?;
                     continue;
                 }
             };
             let state = state(&doc, self.cfg.tag_max_chars);
-            let questions = questions(&topics);
+            let questions = questions(&kinds);
             let answers = match self.decisions.decide(state, questions).await {
                 Ok(answers) => answers,
                 Err(e) => {
@@ -333,7 +294,7 @@ impl<D: DecisionSource> Worker<D> {
                 }
             };
 
-            let tags = match answers_to_tags(&topics, &answers) {
+            let tags = match answers_to_tags(&kinds, &answers) {
                 Ok(tags) => tags,
                 Err(e) => {
                     self.fail(&doc, &e).await?;
@@ -453,8 +414,8 @@ mod tests {
     #[test]
     fn answers_become_known_tags_only() {
         let cfg = cfg();
-        let topics = &cfg.topics;
-        let tags = answers_to_tags(topics, &answer("technology")).unwrap();
+        let kinds = taxonomy::default_tag_kinds(&cfg.topics);
+        let tags = answers_to_tags(&kinds, &answer("technology")).unwrap();
         assert_eq!(
             tags,
             vec![
@@ -473,16 +434,48 @@ mod tests {
             ]
         );
 
-        assert!(answers_to_tags(topics, &answer("astrology")).is_err());
+        assert!(answers_to_tags(&kinds, &answer("astrology")).is_err());
         let mut missing = answer("technology");
         missing.remove("topic");
-        assert!(answers_to_tags(topics, &missing).is_err());
+        assert!(answers_to_tags(&kinds, &missing).is_err());
 
         // An unknown optional label is ignored rather than stored.
         let mut odd = answer("technology");
         odd.insert("language".into(), "klingon".into());
-        let tags = answers_to_tags(topics, &odd).unwrap();
+        let tags = answers_to_tags(&kinds, &odd).unwrap();
         assert!(tags.iter().all(|t| t.label != "klingon"));
+    }
+
+    #[test]
+    fn every_configured_kind_becomes_a_question() {
+        let cfg = cfg();
+        let mut kinds = taxonomy::default_tag_kinds(&cfg.topics);
+        kinds.push(TagKind {
+            kind: "mood".into(),
+            title: "Mood".into(),
+            instructions: "How does the text feel?".into(),
+            required: false,
+            variants: vec![
+                taxonomy::TagVariant {
+                    label: "calm".into(),
+                    description: "quiet and even".into(),
+                },
+                taxonomy::TagVariant {
+                    label: "urgent".into(),
+                    description: "time-sensitive".into(),
+                },
+            ],
+        });
+
+        let asked = questions(&kinds);
+        assert_eq!(asked["mood"]["type"], "choice");
+        assert_eq!(asked["mood"]["criteria"]["calm"], "quiet and even");
+        assert_eq!(asked.as_object().unwrap().len(), kinds.len());
+
+        let mut answers = answer("technology");
+        answers.insert("mood".into(), "urgent".into());
+        let tags = answers_to_tags(&kinds, &answers).unwrap();
+        assert!(tags.iter().any(|t| t.kind == "mood" && t.label == "urgent"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -519,18 +512,19 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_tick_uses_the_document_owners_topics() {
         let (db, _id) = db_with_document("A post about slow-cooked beans.");
-        let topics = vec![
-            Topic {
+        let mut kinds = taxonomy::default_tag_kinds(&[]);
+        kinds[0].variants = vec![
+            taxonomy::TagVariant {
                 label: "rust".into(),
                 description: "systems programming".into(),
             },
-            Topic {
+            taxonomy::TagVariant {
                 label: "cooking".into(),
                 description: "food and recipes".into(),
             },
         ];
         with_conn(&db, move |c| {
-            store::replace_topics(c, store::DEFAULT_USER_ID, &topics)
+            store::replace_tag_kinds(c, store::DEFAULT_USER_ID, &kinds)
         })
         .await
         .unwrap();

@@ -105,13 +105,17 @@ recapture are identical on both backends.
   (`tag_state`, `tag_attempts`, `tag_after`, `tag_error`) live here too: tagging is
   one queue row per document, and `(tag_state, tag_after)` is its index.
 - `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
-  `kind` is `topic|durability|language`; `label` is the filter value, indexed with
-  `document_id` for `?tag=`. Labels are a closed set (the owner's topic list plus
-  the fixed durability/language lists), so the model cannot invent filter values.
-- `user_topic` — `(user_id, label)` primary key with a `position` for display
-  order. A user's list starts as a copy of `MEM2_TOPICS`; `user.topics_seeded`
-  records that the copy happened, so deleting a default topic does not bring it
-  back. The tagging worker reads the document owner's rows.
+  `kind` names one of the owner's configured kinds; `label` is the filter value,
+  indexed with `document_id` for `?tag=`. Labels are a closed set (the owner's
+  variants), so the model cannot invent filter values.
+- `user_tag_kind` — `(user_id, kind)` primary key with a title, instructions, a
+  `required` flag and a `position` for display order. It is the question the
+  tagging worker asks. A new user starts with `topic` (variants from
+  `MEM2_TOPICS`), `durability` and `language`; `user.taxonomy_seeded` records
+  that the copy happened, so deleting a default does not bring it back.
+- `user_tag_variant` — `(user_id, kind, label)` primary key with a description
+  and a `position`. It is the closed answer set for that kind. The tagging worker
+  reads the document owner's rows; changing them never rewrites stored tags.
 - `chunk` — one row per chunk, `status` doubles as the embedding queue
   (`pending → running → embedded`, `running → failed → dead` at 8 attempts).
   Keeping the queue beside the text avoids a second copy of every chunk and makes
@@ -287,20 +291,20 @@ incremented in the claim transaction), sends the title, URL and first
 `MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and stores the answers in
 `document_tag`:
 
-- **topic** — one of the document owner's `user_topic` labels (a new user starts
-  with the `MEM2_TOPICS` defaults: technology, science, health, money, culture,
-  other);
-- **durability** — `evergreen` or `ephemeral`;
-- **language** — English, German, French, Spanish, Russian, Chinese, or other.
+- one question per kind in the document owner's taxonomy. The built-in seed is
+  **topic** (the `MEM2_TOPICS` labels), **durability** (`evergreen`/`ephemeral`)
+  and **language** (English, German, French, Spanish, Russian, Chinese, other),
+  but users can add, remove and reorder kinds and their variants.
 
-Every question is a `choice` with an object `criteria` (label → description). The
-answer is validated against the closed set before it is stored; an unknown topic is
-a failed attempt, not a new label. Failures back off `30 s / 2 min / 10 min /
-30 min` and the document is `dead` after 5 attempts. On success the write carries
-the `body_hash` that was claimed: a capture that refreshed the body in the meantime
-has already reset the document and cleared its tags, and the stale result must not
-resurrect them. Every tagging pass replaces all of the document's labels; the
-topic list is the only user-managed vocabulary. At startup
+Every question is a `choice` with an object `criteria` (variant label →
+description). The answer is validated against the closed set before it is stored;
+an unknown or missing answer for a required kind is a failed attempt, not a new
+label. Optional kinds may be left unanswered. Failures back off `30 s / 2 min /
+10 min / 30 min` and the document is `dead` after 5 attempts. On success the write
+carries the `body_hash` that was claimed: a capture that refreshed the body in the
+meantime has already reset the document and cleared its tags, and the stale result
+must not resurrect them. Every tagging pass replaces all of the document's labels;
+the taxonomy is the only user-managed vocabulary. At startup
 `store::reset_running_tags` requeues claims interrupted by a crash, just as
 `reset_running` does for chunks.
 
@@ -349,7 +353,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
 | `GET /tags` | auth | tag labels and document counts |
 | `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
-| `GET /topics`, `PUT /topics` | auth | read or replace the caller's topic list |
+| `GET /taxonomy`, `PUT /taxonomy` | auth | read or replace the caller's tag kinds and variants |
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200, same filters as `/search` |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |

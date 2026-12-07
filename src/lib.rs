@@ -38,6 +38,7 @@ pub mod search;
 pub mod sqlite;
 pub mod store;
 pub mod tag;
+pub mod taxonomy;
 pub mod time;
 pub mod ui;
 pub mod url;

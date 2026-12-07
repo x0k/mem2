@@ -26,6 +26,7 @@ use crate::store::{
     self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
     Tag, TagCount, User,
 };
+use crate::taxonomy::TagKind;
 use crate::vec;
 use crate::vec::Match as VectorMatch;
 
@@ -184,7 +185,7 @@ type Migration = fn(&Connection, &Expect) -> Result<()>;
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new entry instead of editing this one, so existing databases keep
 /// a real upgrade path.
-const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1), (2, migration_2)];
+const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1), (2, migration_2), (3, migration_3)];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
     conn.execute_batch(SCHEMA).context("create sqlite schema")?;
@@ -264,6 +265,109 @@ fn migration_2(conn: &Connection, _expect: &Expect) -> Result<()> {
     }
     conn.execute("DELETE FROM document_tag WHERE kind = 'user'", [])
         .context("drop manual tags")?;
+    Ok(())
+}
+
+/// Replaces the single topic list with per-user tag kinds and variants.
+///
+/// Every existing user keeps the labels they already had: the old `user_topic`
+/// rows become the `topic` kind, and the two historical questions seed the
+/// `durability` and `language` kinds. `taxonomy_seeded` carries the old marker, so
+/// a user who never edited their list is still topped up from `MEM2_TOPICS`.
+fn migration_3(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE user_tag_kind (
+           user_id      INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+           kind         TEXT    NOT NULL,
+           title        TEXT    NOT NULL,
+           instructions TEXT    NOT NULL,
+           required     INTEGER NOT NULL,
+           position     INTEGER NOT NULL,
+           PRIMARY KEY (user_id, kind)
+         );
+         CREATE INDEX user_tag_kind_order ON user_tag_kind (user_id, position);
+         CREATE TABLE user_tag_variant (
+           user_id     INTEGER NOT NULL,
+           kind        TEXT    NOT NULL,
+           label       TEXT    NOT NULL,
+           description TEXT    NOT NULL,
+           position    INTEGER NOT NULL,
+           PRIMARY KEY (user_id, kind, label),
+           FOREIGN KEY (user_id, kind)
+             REFERENCES user_tag_kind (user_id, kind) ON DELETE CASCADE
+         );
+         CREATE INDEX user_tag_variant_order ON user_tag_variant (user_id, kind, position);
+         ALTER TABLE user ADD COLUMN taxonomy_seeded INTEGER NOT NULL DEFAULT 0;",
+    )
+    .context("create taxonomy tables")?;
+
+    let users: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM user")
+            .context("prepare taxonomy users")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))
+            .context("read taxonomy users")?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .context("collect taxonomy users")?
+    };
+
+    for user_id in users {
+        let topics: Vec<Topic> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT label, description FROM user_topic
+                     WHERE user_id = ?1 ORDER BY position, label",
+                )
+                .context("prepare topic migration")?;
+            let rows = stmt
+                .query_map([user_id], |r| {
+                    Ok(Topic {
+                        label: r.get(0)?,
+                        description: r.get(1)?,
+                    })
+                })
+                .context("read topics to migrate")?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .context("collect topics to migrate")?
+        };
+
+        let kinds = crate::taxonomy::default_tag_kinds(&topics);
+        for (position, kind) in kinds.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO user_tag_kind
+                   (user_id, kind, title, instructions, required, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    user_id,
+                    kind.kind,
+                    kind.title,
+                    kind.instructions,
+                    kind.required,
+                    position as i64
+                ],
+            )
+            .with_context(|| format!("migrate kind {}", kind.kind))?;
+            for (variant_position, variant) in kind.variants.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO user_tag_variant
+                       (user_id, kind, label, description, position)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        user_id,
+                        kind.kind,
+                        variant.label,
+                        variant.description,
+                        variant_position as i64
+                    ],
+                )
+                .with_context(|| format!("migrate variant {}", variant.label))?;
+            }
+        }
+    }
+
+    conn.execute("UPDATE user SET taxonomy_seeded = topics_seeded", [])
+        .context("carry taxonomy seed marker")?;
     Ok(())
 }
 
@@ -741,19 +845,19 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::tags_for(conn, user_id, &ids)).await
     }
 
-    async fn list_topics(&self, user_id: i64, defaults: Vec<Topic>) -> Result<Vec<Topic>> {
+    async fn list_tag_kinds(&self, user_id: i64, defaults: Vec<TagKind>) -> Result<Vec<TagKind>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::ensure_topics(conn, user_id, &defaults)
+            store::ensure_tag_kinds(conn, user_id, &defaults)
         })
         .await
     }
 
-    async fn replace_topics(&self, user_id: i64, topics: Vec<Topic>) -> Result<Vec<Topic>> {
+    async fn replace_tag_kinds(&self, user_id: i64, kinds: Vec<TagKind>) -> Result<Vec<TagKind>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::replace_topics(conn, user_id, &topics)?;
-            store::list_topics(conn, user_id)
+            store::replace_tag_kinds(conn, user_id, &kinds)?;
+            store::list_tag_kinds(conn, user_id)
         })
         .await
     }
@@ -934,7 +1038,8 @@ mod tests {
         assert_eq!(tag, ("topic".into(), "machine-learning".into()));
         let topic: (String, String) = conn
             .query_row(
-                "SELECT label, description FROM user_topic WHERE user_id = 1",
+                "SELECT label, description FROM user_tag_variant
+                 WHERE user_id = 1 AND kind = 'topic'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -943,6 +1048,14 @@ mod tests {
             topic,
             ("machine-learning".into(), "machine-learning".into())
         );
+        let kinds: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM user_tag_kind WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kinds, 3);
     }
 
     #[test]

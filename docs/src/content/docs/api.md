@@ -31,10 +31,10 @@ OIDC and forward-auth sessions have no comparable shared secret.
 `/api/keys` is session-only: a leaked client key cannot mint or revoke other
 keys. Scripts and the browser extension keep using `Authorization` directly.
 
-The SPA is served at `/`; client-side routes (`/document/{id}`, `/labels`,
-`/account`, `/auth/callback`) fall back to the same shell, so a deep link or a
-reload works. `/keys` redirects to `/account`. Unknown API and asset paths still
-answer `404`.
+The SPA is served at `/`; client-side routes (`/document/{id}`, `/topics`,
+`/labels`, `/account`, `/auth/callback`) fall back to the same shell, so a deep
+link or a reload works. `/keys` redirects to `/account`. Unknown API and asset
+paths still answer `404`.
 
 | Route | Purpose |
 | --- | --- |
@@ -45,8 +45,8 @@ answer `404`.
 | `GET /tags` | Tag labels and document counts. |
 | `POST /tags/rename` | `{"kind", "from", "to"}`: rename a label on every document. |
 | `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
-| `GET /topics` | The caller's topic list, seeded from `MEM2_TOPICS` on first use. |
-| `PUT /topics` | `{"topics": [{"label", "description"}]}`: replace the caller's topic list. |
+| `GET /taxonomy` | The caller's tag kinds and variants, seeded from `MEM2_TOPICS` on first use. |
+| `PUT /taxonomy` | `{"kinds": [{"kind", "title", "instructions", "required", "variants": [{"label", "description"}]}]}`: replace the caller's taxonomy. |
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until` and `tag` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
@@ -111,10 +111,12 @@ the next login. Managing keys requires a browser session; an API key cannot list
 mint or revoke keys.
 
 Tags written by the tagging worker are derived from the document body and are
-replaced whenever it is captured again. The worker chooses `topic` from the
-document owner's list, so `PUT /topics` changes what future captures can become;
-it does not relabel existing documents. The list starts from `MEM2_TOPICS` the
-first time a user reads or edits it.
+replaced whenever it is captured again. The worker asks every kind in the
+document owner's taxonomy and accepts only the configured variants, so
+`PUT /taxonomy` changes what future captures can become; it does not relabel
+existing documents. The taxonomy starts from `MEM2_TOPICS` (the `topic` kind)
+plus built-in durability and language kinds the first time a user reads or edits
+it.
 
 ## Discover and decisions
 
