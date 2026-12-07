@@ -555,3 +555,267 @@
     </footer>
   {/if}
 </main>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+
+  header strong {
+    letter-spacing: 0.02em;
+  }
+
+  main {
+    padding: 14px 16px 18px;
+  }
+
+  .url {
+    margin: 0 0 4px;
+    color: var(--dim);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .connection {
+    margin: 0 0 10px;
+    color: var(--dim);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .connection.err {
+    padding: 8px 10px;
+    border: 1px solid #5c2e2e;
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--err);
+  }
+
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin: 0 0 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 12px;
+  }
+
+  .callout-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-top: 4px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+
+  .callout.ok {
+    border-color: #2e5c37;
+  }
+
+  .callout.ok .callout-dot {
+    background: var(--ok);
+  }
+
+  .callout.ok strong {
+    color: var(--ok);
+  }
+
+  .callout.skip {
+    border-color: #5c4a2e;
+  }
+
+  .callout.skip .callout-dot {
+    background: #e0b45c;
+  }
+
+  .callout-copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .callout-copy strong {
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .callout-copy span {
+    overflow-wrap: anywhere;
+  }
+
+  .preview {
+    max-height: 190px;
+    overflow: auto;
+    margin: 10px 0 14px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--dim);
+    font:
+      12px/1.5 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .actions.compact {
+    margin-top: 6px;
+  }
+
+  .actions.compact button {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* Popup actions: one primary action, then two equal secondary buttons. The
+     full-width primary keeps the main action from being lost in a wrapped row. */
+  .capture-actions {
+    display: grid;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .capture-actions .primary {
+    width: 100%;
+    padding: 10px 14px;
+  }
+
+  .action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .action-row button {
+    min-width: 0;
+    padding: 8px 10px;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .site {
+    margin: 10px 0 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+
+  .site .meta {
+    margin: 0;
+  }
+
+  .site .actions.compact {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .site .actions.compact button {
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  .status {
+    min-height: 0;
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--panel);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .status.ok {
+    border-color: #2e5c37;
+  }
+
+  .status.err {
+    border-color: #5c2e2e;
+  }
+
+  .queue-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 12px;
+  }
+
+  .queue-row span {
+    min-width: 0;
+  }
+
+  .popup-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .popup-footer .link-button {
+    font-size: 12px;
+  }
+
+  .last {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+
+  .last h2 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    color: var(--dim);
+    font-weight: 600;
+  }
+
+  .last .meta {
+    margin: 0;
+  }
+
+  .ok {
+    color: var(--ok);
+  }
+
+  .err {
+    color: var(--err);
+  }
+</style>

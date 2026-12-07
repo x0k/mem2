@@ -214,14 +214,14 @@ because the adapter has already identified durable content.
 The toolbar icon is a status light for the current tab. Hover it for the exact
 reason, or open the popup for the full preview.
 
-| Icon | Meaning |
-| --- | --- |
-| Undotted favicon | Automatic capture is off, or the extension is not connected. |
-| Green dot | This page qualifies for automatic capture. |
-| Green dot, `✓` badge | The page was captured. |
-| Amber dot, `…` badge | The capture is being read or is waiting in the outbox. |
-| Gray dot, `–` badge | A local rule, the recapture window or the page itself skipped it. |
-| Red dot, `!` badge | The last attempt failed, or the API key was rejected. |
+| Icon                 | Meaning                                                           |
+| -------------------- | ----------------------------------------------------------------- |
+| Undotted favicon     | Automatic capture is off, or the extension is not connected.      |
+| Green dot            | This page qualifies for automatic capture.                        |
+| Green dot, `✓` badge | The page was captured.                                            |
+| Amber dot, `…` badge | The capture is being read or is waiting in the outbox.            |
+| Gray dot, `–` badge  | A local rule, the recapture window or the page itself skipped it. |
+| Red dot, `!` badge   | The last attempt failed, or the API key was rejected.             |
 
 The icon is per tab, so switching back to a page shows its own state. Manual
 capture updates it immediately, even when the page would not be captured
@@ -321,31 +321,3 @@ Text is capped at 900,000 UTF-8 bytes so the JSON request fits the server's defa
 1 MiB body limit. A longer page is truncated at a character boundary and the
 result says so. `chrome://` pages, the extension's own pages and local files
 cannot be scripted and are never captured.
-
-## Files
-
-| File | Purpose |
-| --- | --- |
-| `src/manifest.json` | MV3 manifest: host permissions, scripting, storage, alarms, context menus. |
-| `src/types.ts` | shared settings, pipeline, queue, registry, capture and message types. |
-| `src/settings.ts` | defaults, pattern matching, pipeline validation, seen/skip/last storage. |
-| `src/pipeline.ts` | DAG execution, page-dependent nodes, quick site rules. |
-| `src/pipeline-ui.ts` | pipeline ↔ SvelteFlow conversion and node labels for the options editor. |
-| `src/queue.ts` | durable outbox: dedupe, backoff, alarm scheduling, retry limits. |
-| `src/policy.ts` | user-uploaded site registries: validation, storage, compiled matching. |
-| `src/quality.ts` | readability gate and the compact quality summary sent to `/decide`. |
-| `src/decision.ts` | URL-only `/decide` client, session cache, fail-open behaviour. |
-| `src/highlighter.ts` | page-side highlight mode: floating toolbar, marks, save-as-note. |
-| `src/adapters/index.ts` | adapter registry and document reading. |
-| `src/adapters/generic.ts` | generic readable-page extractor and selection reader. |
-| `src/adapters/youtube.ts` | YouTube page-side transcript extractor and adapter. |
-| `src/background.ts` | pipeline execution, outbox, site rules, menus, shortcuts. |
-| `src/youtube.ts` | YouTube URL parsing, canonical links, transcript grouping and document building. |
-| `src/popup.html`, `src/popup.ts`, `src/Popup.svelte` | preview, policy/quality verdict, site rules, outbox, last result. |
-| `src/options.html`, `src/options.ts`, `src/Options.svelte` | tabbed settings page, SvelteFlow pipeline editor, site lists, backup, health check. |
-| `src/PipelineEditor.svelte`, `src/PipelineNode.svelte` | graph editor, node configuration and custom node rendering. |
-| `svelte.config.js` | Svelte compiler options for the popup and options pages. |
-| `src/style.css` | shared dark UI. |
-| `scripts/build.mjs` | Vite build: one script and one extracted stylesheet per Svelte page entry, then copies the static files. |
-| `test/*.test.ts` | Vitest tests for pipeline execution, policy, queue/backoff, decisions, readability and `dist/`. |
-| `dist/` | generated load-unpacked extension (`background.js`, pages, manifest). |

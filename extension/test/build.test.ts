@@ -65,6 +65,12 @@ describe("built extension/dist", () => {
     expect(await text("options.css")).toContain(".svelte-flow__handle");
   });
 
+  it("extracts scoped component CSS into the popup stylesheet", async () => {
+    const page = await text("popup.html");
+    expect(page).toContain('href="popup.css"');
+    expect(await text("popup.css")).toContain("header");
+  });
+
   it("ships the Svelte pages as self-contained bundles", async () => {
     for (const script of ["popup.js", "options.js"] as const) {
       const source = await text(script);

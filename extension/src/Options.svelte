@@ -15,7 +15,11 @@
     registryFromFile,
     saveRegistries,
   } from "./policy";
-  import PipelineEditor from "./PipelineEditor.svelte";
+  import AboutPanel from "./options/AboutPanel.svelte";
+  import BackupPanel from "./options/BackupPanel.svelte";
+  import CapturePanel from "./options/CapturePanel.svelte";
+  import ConnectionPanel from "./options/ConnectionPanel.svelte";
+  import Toast from "./options/Toast.svelte";
   import {
     flowFromPipeline,
     normalisePipeline,
@@ -40,23 +44,7 @@
   ];
 
   const BrandIcon = icons.capture;
-  const ConnectionIcon = icons.connection;
-  const CaptureIcon = icons.capture;
-  const PipelineIcon = icons.pipeline;
-  const BackupIcon = icons.backup;
-  const AboutIcon = icons.about;
-  const SaveIcon = icons.save;
-  const CheckIcon = icons.check;
-  const FailedIcon = icons.failed;
-  const LoaderIcon = icons.loading;
-  const CloseIcon = icons.close;
   const ExternalIcon = icons.external;
-  const ResetIcon = icons.reset;
-  const ExportIcon = icons.download;
-  const ImportIcon = icons.upload;
-  const KeyIcon = icons.key;
-  const ServerIcon = icons.server;
-  const PrivacyIcon = icons.privacy;
 
   function tabFromHash(): TabId {
     const hash =
@@ -104,7 +92,6 @@
   );
 
   let registries = $state<Registry[]>([]);
-  let importFileInput = $state<HTMLInputElement>();
 
   let testing = $state(false);
   let testResult = $state<{ ok: boolean; title: string; detail: string } | null>(
@@ -533,17 +520,6 @@
     await renderRegistries();
   }
 
-  function pickFile(input: HTMLInputElement | undefined): void {
-    input?.click();
-  }
-
-  function onImportFile(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files && input.files[0];
-    input.value = "";
-    if (file) guard(() => importSettings(file));
-  }
-
   function openSettings(): void {
     try {
       const serverUrl = parseServer();
@@ -618,331 +594,72 @@
   </div>
 
   <main class="panels">
-      <div
-        id="panel-connection"
-        role="tabpanel"
-        aria-labelledby="tab-connection"
-        class="panel"
-        hidden={tab !== "connection"}
-      >
-        <div class="panel-head">
-          <h1><ConnectionIcon class="heading-icon" /> Connection</h1>
-          <p class="meta">
-            Point the extension at your mem2 server. Pages are read in this
-            browser; mem2 receives the extracted text, title and URL and never
-            fetches the page itself.
-          </p>
-        </div>
-
-        <div class="panel-body form-grid">
-          <label class="field span-all">
-            <span class="field-label">
-              <ServerIcon class="icon-sm" aria-hidden="true" /> Server URL
-            </span>
-            <input
-              type="url"
-              spellcheck="false"
-              placeholder="http://127.0.0.1:8799"
-              bind:value={server}
-              oninput={markConnectionDirty}
-            />
-            {#if insecureHint}
-              <span class="hint warn">{insecureHint}</span>
-            {/if}
-          </label>
-
-          <label class="field span-all">
-            <span class="field-label">
-              <KeyIcon class="icon-sm" aria-hidden="true" /> API key
-            </span>
-            <input
-              type="password"
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="mem2_…"
-              bind:value={apiKey}
-              oninput={markConnectionDirty}
-            />
-            <span class="hint">
-              Create one in mem2 under <strong>Settings → API keys</strong>. The
-              key can capture and search; it cannot manage other keys.
-            </span>
-          </label>
-
-          <div class="actions span-all">
-            <button class="with-icon" onclick={() => guard(save)}>
-              <SaveIcon class="icon-sm" aria-hidden="true" /> Save connection
-            </button>
-            <button
-              class="secondary with-icon"
-              disabled={testing}
-              onclick={() => guard(test)}
-            >
-              {#if testing}
-                <LoaderIcon class="icon-sm spin" aria-hidden="true" /> Testing…
-              {:else}
-                <ConnectionIcon class="icon-sm" aria-hidden="true" /> Test connection
-              {/if}
-            </button>
-            <button
-              class="secondary with-icon"
-              type="button"
-              onclick={openSettings}
-            >
-              <KeyIcon class="icon-sm" aria-hidden="true" /> Create API key
-            </button>
-          </div>
-
-          {#if testResult}
-            {@const ResultIcon = testResult.ok ? CheckIcon : FailedIcon}
-            <div
-              class="test-result {testResult.ok ? 'ok' : 'err'} span-all"
-              role="status"
-            >
-              <span class="test-icon" aria-hidden="true">
-                <ResultIcon class="icon-md" />
-              </span>
-              <div class="test-copy">
-                <strong>{testResult.title}</strong>
-                <span>{testResult.detail}</span>
-              </div>
-            </div>
-          {/if}
-        </div>
-      </div>
-      <div
-        id="panel-capture"
-        role="tabpanel"
-        aria-labelledby="tab-capture"
-        class="panel"
-        hidden={tab !== "capture"}
-      >
-        <div class="panel-head head-split">
-          <div>
-            <h1><CaptureIcon class="heading-icon" /> Automatic capture</h1>
-            <p class="meta">
-              Choose when pages are read, then shape the rules that decide which
-              pages are kept. Manual captures always work.
-            </p>
-          </div>
-          <div class="actions panel-actions">
-            <button class="with-icon" onclick={() => guard(save)}>
-              <SaveIcon class="icon-sm" aria-hidden="true" /> Save
-            </button>
-          </div>
-        </div>
-
-        <div class="panel-body">
-          <label class="check switch-row">
-            <input type="checkbox" bind:checked={auto} />
-            <span>
-              <strong>Capture pages automatically when they finish loading</strong>
-              <span class="meta">Manual captures always work.</span>
-            </span>
-          </label>
-
-          <div class="grid-2">
-            <label class="field">
-              Wait before reading
-              <input
-                type="number"
-                min="0"
-                max="15"
-                step="1"
-                value={delaySeconds}
-                oninput={(event) =>
-                  (delaySeconds = event.currentTarget.value)}
-              />
-              <span class="hint">Seconds, for client-rendered pages.</span>
-            </label>
-
-            <label class="field">
-              Recapture after
-              <input
-                type="number"
-                min="0"
-                step="10"
-                value={recaptureMinutes}
-                oninput={(event) =>
-                  (recaptureMinutes = event.currentTarget.value)}
-              />
-              <span class="hint">
-                Minutes. 0 means once per browser session; reloads within the
-                window are skipped. mem2 also dedupes unchanged text.
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <div class="pipeline-section">
-          <div class="section-head">
-            <div>
-              <h2><PipelineIcon class="heading-icon" /> Capture pipeline</h2>
-              <p class="meta">
-                A graph decides whether an automatically loaded page is captured.
-                It starts at <strong>Page loaded</strong>, follows one output per
-                node, and ends at <strong>Capture</strong> or
-                <strong>Skip</strong>. Use a <strong>Site switch</strong> to give
-                YouTube or any other site its own branch. Manual captures bypass
-                the graph. Local and private addresses and the mem2 server itself
-                are always skipped.
-              </p>
-            </div>
-            <div class="actions section-actions">
-              <button class="secondary with-icon" onclick={resetFilters}>
-                <ResetIcon class="icon-sm" aria-hidden="true" /> Reset pipeline
-              </button>
-            </div>
-          </div>
-
-          <PipelineEditor
-            bind:nodes
-            bind:edges
-            active={tab === "capture"}
-            registries={registries}
-            onuploadregistry={uploadFromEditor}
-            onremoveregistry={removeFromEditor}
-          />
-        </div>
-      </div>
-      <div
-        id="panel-backup"
-        role="tabpanel"
-        aria-labelledby="tab-backup"
-        class="panel"
-        hidden={tab !== "backup"}
-      >
-        <div class="panel-head">
-          <h1><BackupIcon class="heading-icon" /> Backup</h1>
-          <p class="meta">
-            Move your pipeline, connection settings and uploaded site lists to
-            another browser profile. The API key is never included in an export.
-          </p>
-        </div>
-
-        <div class="panel-body">
-          <div class="action-card">
-            <div class="action-copy">
-              <strong>Export settings</strong>
-              <span class="meta">
-                Downloads a JSON file with the pipeline, site lists and
-                connection settings — without the API key.
-              </span>
-            </div>
-            <button
-              class="secondary with-icon"
-              type="button"
-              onclick={() => guard(exportSettings)}
-            >
-              <ExportIcon class="icon-sm" aria-hidden="true" /> Export
-            </button>
-          </div>
-
-          <div class="action-card">
-            <div class="action-copy">
-              <strong>Import settings</strong>
-              <span class="meta">
-                Replaces the pipeline and, when present, the site lists. The API
-                key already configured in this profile is kept.
-              </span>
-            </div>
-            <button
-              class="secondary with-icon"
-              type="button"
-              onclick={() => pickFile(importFileInput)}
-            >
-              <ImportIcon class="icon-sm" aria-hidden="true" /> Import
-            </button>
-            <input
-              type="file"
-              accept="application/json,.json"
-              hidden
-              bind:this={importFileInput}
-              onchange={onImportFile}
-            />
-          </div>
-        </div>
-      </div>
-      <div
-        id="panel-about"
-        role="tabpanel"
-        aria-labelledby="tab-about"
-        class="panel"
-        hidden={tab !== "about"}
-      >
-        <div class="panel-head">
-          <h1><AboutIcon class="heading-icon" /> About mem2 Capture</h1>
-          <p class="meta">
-            Version {version}. Automatic capture needs access to every http(s)
-            page so it can decide whether a page is worth reading.
-          </p>
-        </div>
-
-        <div class="panel-body prose">
-          <h2>Permissions and privacy</h2>
-          <p>
-            Filtering happens in the browser: the page is read only when the
-            graph reaches a node that needs it, and only pages that reach a
-            <strong>Capture</strong> node are sent to your server. The API key is
-            kept in this browser profile with <code>chrome.storage.local</code>;
-            it is not synced and is only sent to the server above. A revoked key
-            stops automatic capture and pauses the outbox until you save a new
-            one. The current tab is skipped when it is mem2 itself.
-          </p>
-
-          <h2>Capture modes</h2>
-          <p>
-            <strong>Save page</strong> sends the readable text and the page URL,
-            so re-capturing a page refreshes the same document.
-            <strong>Save selection</strong> sends the selected text as a note
-            without a URL, so it cannot overwrite the full page.
-          </p>
-
-          <h2>Shortcuts</h2>
-          <p>
-            The toolbar popup, the right-click menu, and
-            <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
-            (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) capture the
-            current page immediately.
-          </p>
-
-          <h2>Site lists</h2>
-          <p>
-            Site lists are optional JSON files of URLPatterns. Add a
-            <strong>Site list</strong> node to the pipeline to use them; upload
-            and remove lists in that node's settings panel. A list only removes
-            pages from automatic capture, manual capture always works.
-          </p>
-
-          <div class="privacy-badge">
-            <PrivacyIcon class="icon-md" aria-hidden="true" />
-            <span>
-              Pages are read locally. Only the extracted text and URL are sent,
-              and only when the pipeline reaches Capture.
-            </span>
-          </div>
-        </div>
-      </div>
+    <div
+      id="panel-connection"
+      role="tabpanel"
+      aria-labelledby="tab-connection"
+      class="panel"
+      hidden={tab !== "connection"}
+    >
+      <ConnectionPanel
+        bind:server
+        bind:apiKey
+        {insecureHint}
+        {testing}
+        {testResult}
+        onsave={() => guard(save)}
+        ontest={() => guard(test)}
+        oncreatekey={openSettings}
+        ondirty={markConnectionDirty}
+      />
+    </div>
+    <div
+      id="panel-capture"
+      role="tabpanel"
+      aria-labelledby="tab-capture"
+      class="panel"
+      hidden={tab !== "capture"}
+    >
+      <CapturePanel
+        bind:auto
+        bind:delaySeconds
+        bind:recaptureMinutes
+        bind:nodes
+        bind:edges
+        {registries}
+        active={tab === "capture"}
+        onsave={() => guard(save)}
+        onreset={resetFilters}
+        onuploadregistry={uploadFromEditor}
+        onremoveregistry={removeFromEditor}
+      />
+    </div>
+    <div
+      id="panel-backup"
+      role="tabpanel"
+      aria-labelledby="tab-backup"
+      class="panel"
+      hidden={tab !== "backup"}
+    >
+      <BackupPanel
+        onexport={() => guard(exportSettings)}
+        onimport={(file) => guard(() => importSettings(file))}
+      />
+    </div>
+    <div
+      id="panel-about"
+      role="tabpanel"
+      aria-labelledby="tab-about"
+      class="panel"
+      hidden={tab !== "about"}
+    >
+      <AboutPanel {version} />
+    </div>
   </main>
 </div>
 
 {#if statusText}
-  <div class="toast {statusKind}" role="status" aria-live="polite">
-    {#if statusKind === "ok"}
-      <CheckIcon class="icon-sm toast-icon" aria-hidden="true" />
-    {:else if statusKind === "err"}
-      <FailedIcon class="icon-sm toast-icon" aria-hidden="true" />
-    {/if}
-    <span class="toast-text">{statusText}</span>
-    <button
-      type="button"
-      class="toast-close"
-      aria-label="Dismiss"
-      onclick={() => setStatus("")}
-    >
-      <CloseIcon class="icon-sm" aria-hidden="true" />
-    </button>
-  </div>
+  <Toast text={statusText} kind={statusKind} ondismiss={() => setStatus("")} />
 {/if}
 
 <style>
@@ -981,7 +698,7 @@
     color: var(--accent);
   }
 
-  .brand-icon {
+  :global(.brand-icon) {
     width: 20px;
     height: 20px;
   }
@@ -1048,348 +765,6 @@
     gap: 18px;
   }
 
-  .panel-head h1 {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    margin: 0 0 6px;
-    font-size: 24px;
-    line-height: 1.2;
-  }
-
-  /* Icons are passed as a class to the generated SVG components, so the rule
-     must be global; a scoped selector would never match outside this template. */
-  :global(.heading-icon) {
-    flex: none;
-    width: 22px;
-    height: 22px;
-    color: var(--accent);
-  }
-
-  .panel-head p {
-    max-width: 880px;
-    margin: 0;
-    line-height: 1.5;
-  }
-
-  .head-split {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 18px;
-    flex-wrap: wrap;
-  }
-
-  .panel-actions {
-    flex: none;
-    margin-top: 2px;
-  }
-
-  .panel-body {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .pipeline-section {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding-top: 18px;
-    border-top: 1px solid var(--line);
-  }
-
-  .section-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 18px;
-    flex-wrap: wrap;
-  }
-
-  .section-head h2 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0 0 6px;
-    font-size: 18px;
-    line-height: 1.25;
-  }
-
-  .section-head p {
-    max-width: 880px;
-    margin: 0;
-    line-height: 1.5;
-  }
-
-  .section-head :global(.heading-icon) {
-    width: 18px;
-    height: 18px;
-  }
-
-  .section-actions {
-    flex: none;
-    margin-top: 2px;
-  }
-
-  .form-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px 18px;
-  }
-
-  .span-all {
-    grid-column: 1 / -1;
-  }
-
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    color: var(--dim);
-    font-size: 13px;
-  }
-
-  .field-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--fg);
-    font-weight: 600;
-  }
-
-  .field input {
-    margin: 0;
-  }
-
-  .grid-2 {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 0 18px;
-  }
-
-  .check.switch-row {
-    margin: 0;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-  }
-
-  .check.switch-row strong {
-    font-weight: 600;
-  }
-
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .with-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-  }
-
-  .test-result {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 13px 15px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-  }
-
-  .test-result.ok {
-    border-color: #2e5c37;
-    background: color-mix(in srgb, var(--ok) 6%, var(--panel));
-  }
-
-  .test-result.err {
-    border-color: #5c2e2e;
-    background: color-mix(in srgb, var(--err) 6%, var(--panel));
-  }
-
-  .test-icon {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--dim) 12%, transparent);
-    color: var(--dim);
-  }
-
-  .test-result.ok .test-icon {
-    background: color-mix(in srgb, var(--ok) 16%, transparent);
-    color: var(--ok);
-  }
-
-  .test-result.err .test-icon {
-    background: color-mix(in srgb, var(--err) 16%, transparent);
-    color: var(--err);
-  }
-
-  .test-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-
-  .test-copy strong {
-    color: var(--fg);
-  }
-
-  .test-result.ok .test-copy strong {
-    color: var(--ok);
-  }
-
-  .test-result.err .test-copy strong {
-    color: var(--err);
-  }
-
-  .test-copy span {
-    color: var(--dim);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-  }
-
-  .action-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-    padding: 15px 16px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-  }
-
-  .action-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-
-  .action-copy strong {
-    color: var(--fg);
-  }
-
-  .action-copy .meta {
-    max-width: 680px;
-  }
-
-  .prose {
-    display: block;
-    max-width: 880px;
-    color: var(--dim);
-    line-height: 1.55;
-  }
-
-  .prose h2 {
-    margin: 22px 0 6px;
-    color: var(--fg);
-    font-size: 15px;
-  }
-
-  .prose h2:first-child {
-    margin-top: 0;
-  }
-
-  .prose p {
-    margin: 8px 0;
-  }
-
-  .privacy-badge {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    margin-top: 22px;
-    padding: 13px 15px;
-    border: 1px solid color-mix(in srgb, var(--ok) 36%, var(--line));
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--ok) 6%, var(--panel));
-    color: var(--fg);
-  }
-
-  .privacy-badge :global(svg) {
-    flex: none;
-    margin-top: 1px;
-    color: var(--ok);
-  }
-
-  .toast {
-    position: fixed;
-    right: 22px;
-    bottom: 22px;
-    z-index: 100;
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    width: min(440px, calc(100vw - 32px));
-    padding: 12px 13px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: #1b2129;
-    box-shadow: 0 16px 44px rgb(0 0 0 / 45%);
-    color: var(--fg);
-    font-size: 12px;
-    line-height: 1.45;
-  }
-
-  .toast.ok {
-    border-color: #2e5c37;
-  }
-
-  .toast.err {
-    border-color: #5c2e2e;
-  }
-
-  .toast-icon {
-    flex: none;
-    margin-top: 2px;
-  }
-
-  .toast.ok :global(.toast-icon) {
-    color: var(--ok);
-  }
-
-  .toast.err :global(.toast-icon) {
-    color: var(--err);
-  }
-
-  .toast-text {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .toast-close {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--dim);
-  }
-
-  .toast-close:hover {
-    background: color-mix(in srgb, var(--err) 14%, transparent);
-    color: var(--err);
-    filter: none;
-  }
-
   /* Give the editor more room once the window is comfortably desktop-sized. */
   @media (min-width: 1440px) {
     .app-header-inner,
@@ -1410,19 +785,6 @@
     .options-shell {
       padding-left: 16px;
       padding-right: 16px;
-    }
-
-    .form-grid {
-      grid-template-columns: 1fr;
-    }
-
-    .action-card {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-
-    .panel-head h1 {
-      font-size: 21px;
     }
   }
 
