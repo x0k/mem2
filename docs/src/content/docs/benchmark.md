@@ -4,7 +4,7 @@ description: "Measured footprint and latency of the mem2 binary."
 ---
 
 Measured footprint and latency of the binary, at two corpus sizes. Everything here
-comes from `src/bin/bench.rs`, which is **offline**: it generates a synthetic corpus,
+comes from `server/src/bin/bench.rs`, which is **offline**: it generates a synthetic corpus,
 runs it through the same `capture`, `store`, `vec` and `search` code the API uses, and
 substitutes a deterministic bag-of-words hash for `bge-m3`. No API call, no network,
 no API key.

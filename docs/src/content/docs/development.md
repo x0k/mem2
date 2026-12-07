@@ -22,15 +22,19 @@ mk ben      # offline 20 000-document benchmark
 The `mkfile` is just a list of those cargo and pnpm commands.
 
 The frontend is a SvelteKit (static adapter) + TypeScript workspace package in
-`web/`, styled with Tailwind CSS. `pnpm --filter mem2-web run verify` runs the
+`web/`, styled with Tailwind CSS. The Rust service is a crate in `server/`, and
+the repository root is a Cargo workspace with `server` as its default member, so
+`cargo run`, `cargo test` and `cargo clippy` still work from the root.
+`pnpm --filter mem2-web run verify` runs the
 formatter check, `svelte-check`, ESLint and the production build. The browser
 extension in `extension/` uses the same `oxfmt` and ESLint setup (without the
 Tailwind class sorting), plus `tsc` and Vitest;
 `pnpm --filter mem2-extension run verify` runs all of it.
-`pnpm --filter mem2-web run build` writes `web/dist/`; `build.rs` embeds that
-directory into the Rust binary. A plain `cargo test` without Node still compiles
-and serves a small placeholder page that names the missing build step, so the
-Rust tests do not depend on Node. The package manager is pnpm 12 (the root `package.json` pins the exact version); run
+`pnpm --filter mem2-web run build` writes `web/dist/`; `server/build.rs` embeds
+that directory into the Rust binary. A plain `cargo test` without Node still
+compiles and serves a small placeholder page that names the missing build step,
+so the Rust tests do not depend on Node. The package manager is pnpm 12 (the root
+`package.json` pins the exact version); run
 `pnpm install` at the repository root after changing `pnpm-lock.yaml`.
 
 `mk extd` watch-builds the browser extension into `extension/dist/`. Chrome does

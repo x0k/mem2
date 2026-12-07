@@ -46,7 +46,7 @@ eventual `POST /capture` (and, for ambiguous pages, a URL/title/readability summ
 in `POST /decide`). A page the local gates or decision model rejects is never sent,
 so automatic capture does not make the archive a browsing-history log.
 
-The dependency direction is one-way, documented in `src/lib.rs`: nothing in the
+The dependency direction is one-way, documented in `server/src/lib.rs`: nothing in the
 leaf modules (`store`, `vec`, `chunk`, `url`, `time`) knows HTTP exists. That is why
 110-odd unit tests and the benchmark drive the same code the API does, without a
 server and without a network.
@@ -72,12 +72,12 @@ server and without a network.
 | `decide` | URL-only `/decide` request/response, confidence short-circuit, fail-open |
 | `tag` | decisions client, closed-label questions, the background tag worker |
 | `http` | routes, auth, JSON shapes, limits — a translation layer and nothing else |
-| `ui` | the built SvelteKit SPA in `web/dist`, embedded by `build.rs` |
+| `ui` | the built SvelteKit SPA in `web/dist`, embedded by `server/build.rs` |
 | `time` | one fixed-width UTC timestamp format, used as a sortable key |
 
 ## The database
 
-`SCHEMA_VERSION = 1`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 3`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The

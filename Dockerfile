@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# The SPA is built with Node and then embedded into the Rust binary by build.rs.
-# Keeping it in its own stage means pnpm dependencies are cached separately from
-# Cargo's, and the runtime image still contains one process and no assets.
+# The SPA is built with Node and then embedded into the Rust binary by
+# server/build.rs. Keeping it in its own stage means pnpm dependencies are cached
+# separately from Cargo's, and the runtime image still contains one process and no
+# assets.
 FROM node:22-bookworm-slim AS web
 
 WORKDIR /src
@@ -30,13 +31,14 @@ RUN apt-get update \
 # resolve and build everything in Cargo.lock; the real source replaces it below,
 # so only the mem2 crate itself is rebuilt when the code changes.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src \
-    && printf 'fn main() {}\n' > src/main.rs \
+COPY server/Cargo.toml ./server/Cargo.toml
+RUN mkdir -p server/src \
+    && printf 'fn main() {}\n' > server/src/main.rs \
     && cargo build --release --locked --bin mem2 \
-    && rm -rf src
+    && rm -rf server/src
 
-COPY build.rs ./
-COPY src ./src
+COPY server/build.rs ./server/
+COPY server/src ./server/src
 # build.rs embeds this directory with include_bytes!, so the SPA must exist
 # before the real (non-stub) Cargo build below.
 COPY --from=web /src/web/dist ./web/dist
