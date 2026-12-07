@@ -33,6 +33,11 @@ The SPA keeps the session in an `HttpOnly; Secure` cookie, so open the dev
 server at `http://localhost:5173` (localhost is treated as a secure context).
 A plain-HTTP LAN address will not store the cookie; use a TLS proxy there.
 
+In static-token mode the dev server signs the browser in automatically: on the
+first page load it exchanges `MEM2_TOKEN` from `.env` for a session cookie, so
+`/account` starts authenticated. The token stays in the dev server. Signing out
+affects the current page only; reloading signs in again.
+
 The Postgres halves of the conformance and e2e tests skip unless a disposable
 database is named. Use the `pgvector` image, because the tests need the
 extension:
