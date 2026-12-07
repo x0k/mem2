@@ -2,6 +2,32 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.0.4 (2026-12-07)
+
+### Features
+
+#### Delete all memories from account settings
+
+The Account page has a danger zone with a confirmed “Delete all memories” action. It calls `DELETE /documents` to remove the signed-in user's documents, chunks, embeddings, tags and idempotency records in one transaction. Other users' archives and API keys are left untouched.
+
+_By [@x0k](https://github.com/x0k) in [#19](https://github.com/x0k/mem2/pull/19) ([`c2ad549`](https://github.com/x0k/mem2/commit/c2ad549))._
+
+#### Rework the capture pipeline into one matcher kind
+
+The capture pipeline now has a single URL matcher instead of separate site switch, site list and YouTube nodes. The global blocklist and allowlist are pinned URL matchers that the popup's quick rules edit, and connections express intent: a blocklist match can go to Skip while an allowlist match goes to Capture.
+
+Saved pipelines migrate automatically. The blocklist runs before the recapture window and the allowlist after it, so an allowlisted page still respects the window. Empty matchers are valid, and imported graphs that lack the pinned lists are repaired.
+
+_By [@x0k](https://github.com/x0k) in [#17](https://github.com/x0k/mem2/pull/17) ([`c6d5a03`](https://github.com/x0k/mem2/commit/c6d5a03))._
+
+#### Tune the readability gate and add a decision prompt
+
+The Readability node now exposes its thresholds: minimum characters, minimum paragraphs and maximum link density. Set a value to 0 (or link density to 100%) to disable that check. Login forms and pages with no readable text are still always rejected.
+
+The Decision model node has an optional Prompt that is sent with the URL, title and readability numbers to `/decide`. It adds guidance to the server's capture question, while the keep, skip and unsure answers stay fixed.
+
+_By [@x0k](https://github.com/x0k) in [#17](https://github.com/x0k/mem2/pull/17) ([`c6d5a03`](https://github.com/x0k/mem2/commit/c6d5a03))._
+
 ## 0.0.3 (2026-12-07)
 
 ### Features
