@@ -28,6 +28,12 @@ w:
 wd:
     pnpm --filter mem2-web run dev
 
+ext:
+    pnpm --filter mem2-extension run verify
+
+extd:
+    pnpm --filter mem2-extension run dev
+
 docs:
     pnpm --filter mem2-docs run verify
 

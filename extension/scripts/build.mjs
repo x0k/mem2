@@ -11,6 +11,7 @@
 // release build also receives `MEM2_EXTENSION_KEY` (base64 SPKI) so the zip and
 // the signed CRX share one extension id.
 
+import { watch } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,10 @@ const dist = resolve(root, "dist");
 const entries = ["background", "popup", "options"];
 const svelteEntries = new Set(["popup", "options"]);
 const staticFiles = ["popup.html", "options.html", "style.css"];
+// `--watch` rebuilds the entries when a source file changes and keeps the
+// process alive. Chrome still has to reload the extension itself: see
+// extension/README.md.
+const watching = process.argv.includes("--watch");
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -30,7 +35,7 @@ for (const entry of entries) {
   await build({
     root,
     configFile: false,
-    logLevel: "warn",
+    logLevel: watching ? "info" : "warn",
     // Vite does not replace process.env.NODE_ENV in library mode, and
     // @xyflow/svelte reads it at runtime, so the options page would throw
     // "process is not defined" in the browser. The extension is not a library
@@ -44,6 +49,7 @@ for (const entry of entries) {
     build: {
       outDir: dist,
       emptyOutDir: false,
+      watch: watching ? {} : null,
       target: "chrome120",
       minify: false,
       sourcemap: false,
@@ -60,33 +66,63 @@ for (const entry of entries) {
   });
 }
 
-for (const file of staticFiles) {
-  await copyFile(resolve(root, "src", file), resolve(dist, file));
-}
-
-// The toolbar icon is the docs favicon plus a small status dot. The manifest
-// names the base variants; the worker swaps in the others per tab.
-await cp(resolve(root, "src", "icons"), resolve(dist, "icons"), {
-  recursive: true,
-});
-
-const manifest = JSON.parse(await readFile(resolve(root, "src", "manifest.json"), "utf8"));
-const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-// Chrome accepts 1-4 dot-separated integers and rejects SemVer pre-release
-// suffixes, so a pre-release build uses its base version in the manifest.
-manifest.version = version.split(/[-+]/)[0];
-
-// Pinning the public key gives the unpacked zip and the signed CRX the same
-// extension id, so storage and permissions survive switching install methods.
-// Local builds leave it out and keep Chrome's path-derived id.
-const key = process.env.MEM2_EXTENSION_KEY?.trim();
-if (key) {
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key)) {
-    throw new Error("MEM2_EXTENSION_KEY must be the base64 SPKI public key");
+async function copyStatic() {
+  for (const file of staticFiles) {
+    await copyFile(resolve(root, "src", file), resolve(dist, file));
   }
-  manifest.key = key;
+
+  // The toolbar icon is the docs favicon plus a small status dot. The manifest
+  // names the base variants; the worker swaps in the others per tab.
+  await cp(resolve(root, "src", "icons"), resolve(dist, "icons"), {
+    recursive: true,
+  });
+
+  const manifest = JSON.parse(await readFile(resolve(root, "src", "manifest.json"), "utf8"));
+  const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+  // Chrome accepts 1-4 dot-separated integers and rejects SemVer pre-release
+  // suffixes, so a pre-release build uses its base version in the manifest.
+  manifest.version = version.split(/[-+]/)[0];
+
+  // Pinning the public key gives the unpacked zip and the signed CRX the same
+  // extension id, so storage and permissions survive switching install methods.
+  // Local builds leave it out and keep Chrome's path-derived id.
+  const key = process.env.MEM2_EXTENSION_KEY?.trim();
+  if (key) {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key)) {
+      throw new Error("MEM2_EXTENSION_KEY must be the base64 SPKI public key");
+    }
+    manifest.key = key;
+  }
+
+  await writeFile(resolve(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-await writeFile(resolve(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+await copyStatic();
 
-console.log(`built ${dist}`);
+if (!watching) {
+  console.log(`built ${dist}`);
+} else {
+  // Vite watches the TypeScript and Svelte entries. HTML, CSS, icons and the
+  // manifest are copied rather than bundled, so watch src/ for those too and
+  // refresh the copies when they change.
+  const src = resolve(root, "src");
+  let timer;
+  let queue = Promise.resolve();
+  const refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      queue = queue.then(copyStatic).catch((error) => {
+        console.error(`could not refresh static files: ${error}`);
+      });
+    }, 100);
+  };
+
+  watch(src, { recursive: true }, (_event, file) => {
+    if (file && /\.(ts|svelte)$/.test(file)) return;
+    refresh();
+  });
+  watch(resolve(root, "package.json"), refresh);
+
+  console.log(`watching ${src}`);
+  console.log("see extension/README.md for what to reload after a change");
+}
