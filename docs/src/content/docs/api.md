@@ -47,7 +47,7 @@ answer `404`.
 | `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
 | `GET /topics` | The caller's topic list, seeded from `MEM2_TOPICS` on first use. |
 | `PUT /topics` | `{"topics": [{"label", "description"}]}`: replace the caller's topic list. |
-| `GET /documents` | List newest first. |
+| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until` and `tag` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
 | `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |

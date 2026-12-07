@@ -21,7 +21,7 @@ use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
 };
-use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
+use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
     self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
     Tag, TagCount, User,
@@ -938,21 +938,28 @@ impl Store for PostgresStore {
         user_id: i64,
         limit: i64,
         offset: i64,
-        domain: Option<String>,
-        source_type: Option<String>,
+        filters: Filters,
     ) -> Result<Vec<Doc>> {
         let rows = sqlx::query(
-            "SELECT id, seq, title, url, domain, source_type, captured_at, updated_at,
-                    word_count, chunk_count, embedded_count
-             FROM document
-             WHERE user_id = $1
-               AND ($2::text IS NULL OR domain = $2)
-               AND ($3::text IS NULL OR source_type = $3)
-             ORDER BY seq DESC LIMIT $4 OFFSET $5",
+            "SELECT d.id, d.seq, d.title, d.url, d.domain, d.source_type, d.captured_at,
+                    d.updated_at, d.word_count, d.chunk_count, d.embedded_count
+             FROM document d
+             WHERE d.user_id = $1
+               AND ($2::text IS NULL OR d.domain = $2)
+               AND ($3::text IS NULL OR lower(d.source_type) = $3)
+               AND ($4::text IS NULL OR d.captured_at >= $4)
+               AND ($5::text IS NULL OR d.captured_at <= $5)
+               AND ($6::text IS NULL OR EXISTS (
+                     SELECT 1 FROM document_tag t
+                     WHERE t.document_id = d.id AND lower(t.label) = $6))
+             ORDER BY d.seq DESC LIMIT $7 OFFSET $8",
         )
         .bind(user_id)
-        .bind(domain)
-        .bind(source_type)
+        .bind(filters.domain)
+        .bind(filters.source_type)
+        .bind(filters.since)
+        .bind(filters.until)
+        .bind(filters.tag)
         .bind(limit)
         .bind(offset)
         .fetch_all(&self.pool)

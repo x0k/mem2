@@ -22,7 +22,7 @@ use async_trait::async_trait;
 
 use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::{Config, Topic};
-use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
+use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
     ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session, Tag,
     TagCount, User,
@@ -90,13 +90,14 @@ pub trait Store: TextIndex + VectorIndex {
         prepared: Prepared,
     ) -> Result<CaptureOutcome>;
 
+    /// Lists one user's documents, newest first, narrowed by the same filters
+    /// `/search` accepts.
     async fn list_documents(
         &self,
         user_id: i64,
         limit: i64,
         offset: i64,
-        domain: Option<String>,
-        source_type: Option<String>,
+        filters: Filters,
     ) -> Result<Vec<Doc>>;
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>>;

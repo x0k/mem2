@@ -1,0 +1,219 @@
+<script lang="ts">
+  import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
+  import { tick } from "svelte";
+
+  import { failureText, isUnauthorized } from "../api";
+  import type { CardPage, MemoryCard } from "../cards";
+  import { createQuery } from "../task.svelte";
+  import Alert from "./Alert.svelte";
+  import Button from "./Button.svelte";
+  import TagChips from "./TagChips.svelte";
+
+  interface Props {
+    /// Identity of the request behind the list: a change restarts it at page 0.
+    requestKey: string;
+    /// Loads one page starting at `offset` rows into the result.
+    loadPage: (signal: AbortSignal, offset: number) => Promise<CardPage>;
+    emptyText?: string;
+  }
+
+  let { requestKey, loadPage, emptyText = "" }: Props = $props();
+
+  /// How close the sentinel gets to the viewport before the next page starts.
+  const LOAD_MARGIN = 400;
+
+  interface LoadedPage {
+    offset: number;
+    page: CardPage;
+  }
+
+  const emptyPage: LoadedPage = {
+    offset: 0,
+    page: { cards: [], count: 0, hasMore: true },
+  };
+
+  let items = $state<MemoryCard[]>([]);
+  let summary = $state("");
+  let notes = $state<string[]>([]);
+  let hasMore = $state(true);
+  let sentinel: HTMLDivElement | null = null;
+
+  /// Incremented to request the next page; the query's deps turn it into a run.
+  let pageToken = $state(0);
+  /// Plain state: `execute` and `onSuccess` read and advance the cursor without
+  /// making the deps effect re-run on every page.
+  let activeKey = "";
+  let nextOffset = 0;
+
+  const pageQuery = createQuery({
+    execute: async (signal: AbortSignal, runKey: string, _token: number) => {
+      // A new request key starts at zero; the same key continues from the cursor.
+      const offset = runKey === activeKey ? nextOffset : 0;
+      return { offset, page: await loadPage(signal, offset) };
+    },
+    initialValue: emptyPage,
+    deps: (): [string, number] => [requestKey, pageToken],
+    onSuccess: ({ offset, page }, runKey) => {
+      let grew = page.cards.length;
+      if (offset === 0) {
+        items = page.cards;
+      } else {
+        // Rows can shift between pages, so skip anything already on screen.
+        const seen = new Set(items.map((item) => item.key));
+        const fresh = page.cards.filter((item) => !seen.has(item.key));
+        grew = fresh.length;
+        items = [...items, ...fresh];
+      }
+      activeKey = runKey;
+      nextOffset = offset + page.count;
+      hasMore = page.hasMore;
+      summary = page.summary ?? "";
+      notes = page.notes ?? [];
+      // A page of only duplicates adds no height, so topping the viewport up
+      // again would just walk offsets without moving the sentinel.
+      if (grew > 0) void fillViewport();
+    },
+  });
+
+  let pageError = $derived.by(() => {
+    const failure = pageQuery.error;
+    if (!failure || failure.reason === "aborted") return "";
+    return failureText(failure);
+  });
+  let pageAuthError = $derived(
+    pageQuery.error?.reason === "error" && isUnauthorized(pageQuery.error.error),
+  );
+  let showEmpty = $derived(
+    items.length === 0 && !pageQuery.isFailed && !pageQuery.isProcessing && emptyText !== "",
+  );
+
+  function loadMore(): void {
+    if (pageQuery.isProcessing) return;
+    // A failed page keeps its cursor, so the same call retries it.
+    if (!hasMore && !pageQuery.isFailed) return;
+    pageToken += 1;
+  }
+
+  /// A short first page on a tall screen leaves the sentinel in view, where no
+  /// new intersection is reported. Top the viewport up explicitly.
+  async function fillViewport(): Promise<void> {
+    await tick();
+    if (!sentinel || !hasMore || pageQuery.isProcessing) return;
+    if (sentinel.getBoundingClientRect().top <= window.innerHeight + LOAD_MARGIN) {
+      loadMore();
+    }
+  }
+
+  function observeSentinel(node: HTMLDivElement): () => void {
+    sentinel = node;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { rootMargin: `${LOAD_MARGIN}px 0px` },
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      sentinel = null;
+    };
+  }
+</script>
+
+{#snippet memoryCard(item: MemoryCard)}
+  <article class="border-line bg-panel-2/50 rounded-lg border p-3">
+    <h3 class="text-sm font-semibold break-words">
+      {#if item.url}
+        <a href={item.url} rel="external noreferrer noopener" target="_blank">
+          {item.title || item.url}
+        </a>
+      {:else}
+        {item.title || item.document_id}
+      {/if}
+    </h3>
+
+    <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+      {#if item.matched}
+        <span class="border-line rounded-full border px-2 py-0.5">{item.matched}</span>
+      {/if}
+      <span class="border-line rounded-full border px-2 py-0.5">{item.source_type}</span>
+      <TagChips tags={item.tags} />
+      {#if item.domain}
+        <span class="border-line rounded-full border px-2 py-0.5">{item.domain}</span>
+      {/if}
+      <span>{item.captured_at}</span>
+      {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
+        <span>· chunk {item.chunk_ordinal}</span>
+      {/if}
+      {#if item.distance !== null && item.distance !== undefined}
+        <span>· d={item.distance.toFixed(3)}</span>
+      {/if}
+      {#if item.word_count !== undefined}
+        <span>· {item.word_count} words</span>
+      {/if}
+      {#if item.embedded === false}
+        <span class="border-warn/40 text-warn rounded-full border px-2 py-0.5">
+          not fully embedded
+        </span>
+      {/if}
+    </div>
+
+    {#if item.snippet}
+      <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">{item.snippet}</p>
+    {/if}
+
+    <div class="mt-3">
+      <Button
+        size="sm"
+        onclick={() => void goto(resolve("/document/[id]", { id: item.document_id }))}
+      >
+        Open memory
+      </Button>
+    </div>
+  </article>
+{/snippet}
+
+{#if pageError}
+  <div class="mt-3">
+    <Alert variant="error">
+      {pageError}
+      {#if pageAuthError}
+        · <a href={resolve("/account")}>Open Account</a>
+      {/if}
+    </Alert>
+  </div>
+{/if}
+
+{#if summary}
+  <p class="text-muted mt-4 text-sm">{summary}</p>
+{/if}
+{#each notes as note, index (index)}
+  <p class="border-accent/40 text-muted mt-2 border-l-2 pl-3 text-sm">{note}</p>
+{/each}
+
+{#if items.length === 0}
+  {#if pageQuery.status === "idle" || pageQuery.isProcessing}
+    <p class="text-muted mt-4 text-sm">loading…</p>
+  {:else if showEmpty}
+    <p class="text-muted mt-4 text-sm">{emptyText}</p>
+  {/if}
+{:else}
+  <div class="mt-3 space-y-3">
+    {#each items as item (item.key)}
+      {@render memoryCard(item)}
+    {/each}
+  </div>
+{/if}
+
+<div {@attach observeSentinel} class="mt-4 flex justify-center">
+  {#if pageQuery.isProcessing && items.length > 0}
+    <span class="text-muted text-sm" aria-live="polite">Loading…</span>
+  {:else if pageQuery.isFailed}
+    <Button onclick={loadMore}>Retry</Button>
+  {:else if hasMore && items.length > 0}
+    <Button onclick={loadMore}>Load more</Button>
+  {:else if items.length > 0}
+    <span class="text-muted text-sm">No more results.</span>
+  {/if}
+</div>

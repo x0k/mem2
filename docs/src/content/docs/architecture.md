@@ -188,8 +188,9 @@ capture got, so a retry is indistinguishable from the request it retries). Body:
 `none | content_hash | canonical_url | idempotency_key`. `embedded: false` simply means
 semantic coverage is not complete yet.
 
-`GET /documents` (newest first, `limit` ≤ 200), `GET /documents/{id}` (with the
-body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
+`GET /documents` (newest first, `limit` ≤ 200, narrowed by the same
+`source_type`, `domain`, `since`, `until` and `tag` filters as `/search`),
+`GET /documents/{id}` (with the body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
 `store::delete_chunk_rows`, the FTS row, the idempotency records, the document row)
 and `POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
 every non-`pending` chunk goes back to `pending` with its attempt counter cleared and
@@ -349,7 +350,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /tags` | auth | tag labels and document counts |
 | `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
 | `GET /topics`, `PUT /topics` | auth | read or replace the caller's topic list |
-| `GET /documents` | auth | list, newest first, `limit` ≤ 200 |
+| `GET /documents` | auth | list, newest first, `limit` ≤ 200, same filters as `/search` |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
 | `GET /api/session` | open | rotate and return the CSRF token for an existing session |

@@ -21,7 +21,7 @@ use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
 };
-use crate::search::{ChunkMatch, DocMeta, SearchRequest, TextRow};
+use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
     self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
     Tag, TagCount, User,
@@ -702,19 +702,11 @@ impl Store for SqliteStore {
         user_id: i64,
         limit: i64,
         offset: i64,
-        domain: Option<String>,
-        source_type: Option<String>,
+        filters: Filters,
     ) -> Result<Vec<Doc>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::list_documents(
-                conn,
-                user_id,
-                limit,
-                offset,
-                domain.as_deref(),
-                source_type.as_deref(),
-            )
+            store::list_documents(conn, user_id, limit, offset, &filters)
         })
         .await
     }
