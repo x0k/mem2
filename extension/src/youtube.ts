@@ -71,9 +71,7 @@ export function youtubeVideoId(raw: unknown): string | null {
   if (url.pathname === "/watch") {
     return validVideoId(url.searchParams.get("v"));
   }
-  const match = url.pathname.match(
-    /^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/,
-  );
+  const match = url.pathname.match(/^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/);
   return match ? match[2] : null;
 }
 
@@ -123,9 +121,7 @@ export function transcriptLines(
 
   const flush = (): void => {
     if (current && current.parts.length) {
-      lines.push(
-        `[${formatTimestamp(current.startMs / 1000)}] ${current.parts.join(" ")}`,
-      );
+      lines.push(`[${formatTimestamp(current.startMs / 1000)}] ${current.parts.join(" ")}`);
     }
     current = null;
   };
@@ -171,9 +167,7 @@ export function buildYouTubeDocument(info: YouTubeDocumentInfo): {
     meta.push(`Published: ${String(info.published).slice(0, 10)}`);
   }
   if (info.language) {
-    meta.push(
-      `Language: ${info.language}${info.automatic ? " (auto-generated)" : ""}`,
-    );
+    meta.push(`Language: ${info.language}${info.automatic ? " (auto-generated)" : ""}`);
   }
   if (meta.length) lines.push(meta.join(" · "));
 
@@ -190,10 +184,7 @@ export function buildYouTubeDocument(info: YouTubeDocumentInfo): {
     const reason = String(info.error || "")
       .trim()
       .replace(/\.$/, "");
-    lines.push(
-      "",
-      reason ? `Transcript: unavailable — ${reason}.` : "Transcript: unavailable.",
-    );
+    lines.push("", reason ? `Transcript: unavailable — ${reason}.` : "Transcript: unavailable.");
   }
 
   return {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { assessQuality, qualitySummary } from "../src/quality";
 import type { PageDocument } from "../src/types";
 
@@ -29,7 +30,14 @@ describe("assessQuality", () => {
   it("rejects a password form", () => {
     const verdict = assessQuality(
       settings,
-      page({ quality: { root: "body", linkDensity: 0.1, paragraphs: 10, password: true } }),
+      page({
+        quality: {
+          root: "body",
+          linkDensity: 0.1,
+          paragraphs: 10,
+          password: true,
+        },
+      }),
       "x".repeat(800),
     );
     expect(verdict.ok).toBe(false);
@@ -89,7 +97,9 @@ describe("qualitySummary", () => {
   it("sends only the compact numbers", () => {
     expect(
       qualitySummary(
-        page({ quality: { root: "article", linkDensity: 0.25, paragraphs: 4 } }),
+        page({
+          quality: { root: "article", linkDensity: 0.25, paragraphs: 4 },
+        }),
         "12345",
       ),
     ).toEqual({

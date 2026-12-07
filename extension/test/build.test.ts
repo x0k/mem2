@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+
 import { describe, expect, it } from "vitest";
 
 const dist = new URL("../dist/", import.meta.url);
@@ -23,15 +24,11 @@ describe("built extension/dist", () => {
     const manifest = JSON.parse(await text("manifest.json"));
     for (const size of [16, 32, 48, 128]) {
       expect(manifest.icons[String(size)]).toBe(`icons/base-${size}.png`);
-      expect(manifest.action.default_icon[String(size)]).toBe(
-        `icons/base-${size}.png`,
-      );
+      expect(manifest.action.default_icon[String(size)]).toBe(`icons/base-${size}.png`);
     }
     for (const variant of ["base", "ready", "skip", "queued", "error"]) {
       for (const size of [16, 32, 48, 128]) {
-        await expect(
-          stat(new URL(`icons/${variant}-${size}.png`, dist)),
-        ).resolves.toBeTruthy();
+        await expect(stat(new URL(`icons/${variant}-${size}.png`, dist))).resolves.toBeTruthy();
       }
     }
   });
@@ -63,6 +60,12 @@ describe("built extension/dist", () => {
     const page = await text("options.html");
     expect(page).toContain('href="options.css"');
     expect(await text("options.css")).toContain(".svelte-flow__handle");
+  });
+
+  it("extracts scoped component CSS into the popup stylesheet", async () => {
+    const page = await text("popup.html");
+    expect(page).toContain('href="popup.css"');
+    expect(await text("popup.css")).toContain("header");
   });
 
   it("ships the Svelte pages as self-contained bundles", async () => {

@@ -8,6 +8,27 @@
 // Only the server URL and API key are stored (chrome.storage.local). A short
 // session map remembers what was already captured.
 
+import { readDocument, readSelection } from "./adapters";
+import type { SelectionInfo } from "./adapters/generic";
+import { runInTab } from "./adapters/run";
+import { decideCapture } from "./decision";
+import { startHighlighter } from "./highlighter";
+import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
+import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
+import { assessQuality } from "./quality";
+import {
+  QUEUE_ALARM,
+  MAX_ATTEMPTS,
+  dueQueue,
+  enqueue,
+  isAuthStatus,
+  isRetryableStatus,
+  markRetry,
+  queueInfo,
+  readQueue,
+  removeQueued,
+  scheduleAlarm,
+} from "./queue";
 import {
   authBlocked,
   blockAuth,
@@ -25,20 +46,6 @@ import {
   SETTINGS_KEY,
 } from "./settings";
 import {
-  REGISTRIES_KEY,
-  getCompiledRegistries,
-  invalidateRegistries,
-  policyFor,
-} from "./policy";
-import { assessQuality } from "./quality";
-import { decideCapture } from "./decision";
-import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
-import { readDocument, readSelection } from "./adapters";
-import type { SelectionInfo } from "./adapters/generic";
-import { runInTab } from "./adapters/run";
-import { startHighlighter } from "./highlighter";
-import { youtubeVideoId } from "./youtube";
-import {
   actionIcon,
   capturedStatus,
   errorStatus,
@@ -48,19 +55,6 @@ import {
   skippedStatus,
   type ActionState,
 } from "./status";
-import {
-  QUEUE_ALARM,
-  MAX_ATTEMPTS,
-  dueQueue,
-  enqueue,
-  isAuthStatus,
-  isRetryableStatus,
-  markRetry,
-  queueInfo,
-  readQueue,
-  removeQueued,
-  scheduleAlarm,
-} from "./queue";
 import type {
   CaptureMessageResponse,
   CapturePayload,
@@ -74,6 +68,7 @@ import type {
   SiteRuleResult,
   Verdict,
 } from "./types";
+import { youtubeVideoId } from "./youtube";
 
 // Leave room for the JSON envelope under the server's 1 MiB default body limit.
 const MAX_CAPTURE_BYTES = 900_000;
@@ -88,10 +83,7 @@ function cleanText(text: unknown): string {
 }
 
 /// Cuts a string to a UTF-8 byte budget without splitting a code point.
-function fitUtf8(
-  text: string,
-  limit: number,
-): { text: string; truncated: boolean } {
+function fitUtf8(text: string, limit: number): { text: string; truncated: boolean } {
   const encoder = new TextEncoder();
   if (encoder.encode(text).length <= limit) {
     return { text, truncated: false };
@@ -170,20 +162,14 @@ async function applyActionState(
 
 /// Recomputes the icon from the settings and the URL-only pipeline. This is what
 /// runs when the user switches tabs, before any page is read.
-async function refreshTabStatus(
-  tabId: number,
-  rawUrl?: string,
-): Promise<void> {
+async function refreshTabStatus(tabId: number, rawUrl?: string): Promise<void> {
   try {
     let url = normalizedUrl(rawUrl);
     if (!url) {
       const tab = await chrome.tabs.get(tabId);
       url = normalizedUrl(tab.url);
     }
-    const [settings, registries] = await Promise.all([
-      getSettings(),
-      getCompiledRegistries(),
-    ]);
+    const [settings, registries] = await Promise.all([getSettings(), getCompiledRegistries()]);
     const hasPermission = await hasServerAccess(settings.serverUrl);
     const auth = await authBlocked(settings.apiKey, settings.serverUrl);
     const verdict =
@@ -256,9 +242,7 @@ async function postCapture(
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(settings.apiKey
-          ? { authorization: `Bearer ${settings.apiKey}` }
-          : {}),
+        ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
         "idempotency-key": idempotencyKey,
       },
       body: JSON.stringify(payload),
@@ -270,7 +254,7 @@ async function postCapture(
     );
   }
 
-  let text = "";
+  let text: string;
   try {
     text = await response.text();
   } catch (error) {
@@ -280,10 +264,12 @@ async function postCapture(
     );
   }
   let body: Record<string, any> | null = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch (_) {
-    body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch (_) {
+      // A non-JSON error page still has a status and body text to report.
+    }
   }
   if (!response.ok) {
     if (isAuthStatus(response.status)) {
@@ -303,8 +289,7 @@ async function postCapture(
         retryable: false,
       });
     }
-    const message =
-      (body && body.message) || text || response.statusText || "request failed";
+    const message = (body && body.message) || text || response.statusText || "request failed";
     throw new CaptureRequestError(`${response.status}: ${message}`, {
       status: response.status,
       retryable: isRetryableStatus(response.status),
@@ -360,10 +345,7 @@ function payloadFor(
   // replace) the full-page document. The source URL goes in the body instead,
   // where it is searchable and cannot overwrite anything. A pathological URL
   // must not eat the whole body budget.
-  const suffix =
-    mode === "selection" && page.url
-      ? `\n\nSource: ${page.url.slice(0, 2_000)}`
-      : "";
+  const suffix = mode === "selection" && page.url ? `\n\nSource: ${page.url.slice(0, 2_000)}` : "";
   const reserve = new TextEncoder().encode(suffix).length;
   const fitted = fitUtf8(text, Math.max(1_000, MAX_CAPTURE_BYTES - reserve));
   const payload: CapturePayload = {
@@ -371,8 +353,7 @@ function payloadFor(
     source_type: mode === "selection" ? "note" : page.sourceType || "web",
   };
   if (page.title) {
-    payload.title =
-      mode === "selection" ? `${page.title} — selection` : page.title;
+    payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
   }
   if (mode === "page") {
     const url = page.canonicalUrl || page.url;
@@ -498,25 +479,15 @@ async function captureAndFlash(
 // and "complete" events for the same navigation from racing each other.
 const inFlight = new Set<string>();
 
-async function autoCapture(
-  tabId: number,
-  rawUrl: string,
-  extraDelayMs?: number,
-): Promise<void> {
+async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number): Promise<void> {
   const key = normalizedUrl(rawUrl);
   if (!key || inFlight.has(key)) return;
   inFlight.add(key);
 
   try {
-    const [settings, registries] = await Promise.all([
-      getSettings(),
-      getCompiledRegistries(),
-    ]);
+    const [settings, registries] = await Promise.all([getSettings(), getCompiledRegistries()]);
     if (!settings.apiKey) {
-      await applyActionState(
-        tabId,
-        offStatus("no API key set; add one in Settings"),
-      );
+      await applyActionState(tabId, offStatus("no API key set; add one in Settings"));
       return;
     }
     // A revoked key would otherwise earn a 401 on every page. Stay idle until
@@ -525,9 +496,7 @@ async function autoCapture(
     if (auth) {
       await applyActionState(
         tabId,
-        errorStatus(
-          auth.message || "API key revoked or invalid — open mem2 → Settings → API keys",
-        ),
+        errorStatus(auth.message || "API key revoked or invalid — open mem2 → Settings → API keys"),
       );
       return;
     }
@@ -549,20 +518,14 @@ async function autoCapture(
       loadPage: async () => {
         // A history.pushState event gives no "complete" signal, so SPA
         // navigations get a small settle delay on top of the configured one.
-        const delayMs = Math.max(
-          settings.delaySeconds * 1000,
-          extraDelayMs || 0,
-        );
+        const delayMs = Math.max(settings.delaySeconds * 1000, extraDelayMs || 0);
         const page = await readDocument(tabId, delayMs, key);
 
         // The tab may have navigated while the page settled. YouTube redirects
         // (youtu.be, /shorts/) are compared through the video id, not the URL.
         if (expectedVideo) {
           if (page.youtube?.videoId !== expectedVideo) return null;
-        } else if (
-          normalizedUrl(page.url) !== key &&
-          normalizedUrl(page.canonicalUrl) !== key
-        ) {
+        } else if (normalizedUrl(page.url) !== key && normalizedUrl(page.canonicalUrl) !== key) {
           return null;
         }
 
@@ -693,11 +656,7 @@ async function drainQueue(): Promise<QueueDrainResponse> {
           break;
         }
         const attempts = (Number(item.attempts) || 0) + 1;
-        if (
-          error instanceof CaptureRequestError &&
-          error.retryable &&
-          attempts < MAX_ATTEMPTS
-        ) {
+        if (error instanceof CaptureRequestError && error.retryable && attempts < MAX_ATTEMPTS) {
           await markRetry(item.id, error.message);
           break;
         }
@@ -706,9 +665,7 @@ async function drainQueue(): Promise<QueueDrainResponse> {
         await recordLast({
           mode: "retry",
           url: item.url || "",
-          error: `dropped from outbox: ${String(
-            (error && (error as Error).message) || error,
-          )}`,
+          error: `dropped from outbox: ${String((error && (error as Error).message) || error)}`,
         });
       }
     }
@@ -738,13 +695,10 @@ function hostRulesFor(host: string): string[] {
 }
 
 /// Adds or removes a host rule on every URL rule node in the pipeline. Block
-/// rules are written to block nodes; allow rules go to allow nodes and to the
-/// registry override list, which keeps "Always allow" useful in the default
-/// everything-except-the-blocklist graph where there is no allow node.
-async function setSiteRule(
-  tabId: number,
-  action: "allow" | "block",
-): Promise<SiteRuleResult> {
+/// rules are written to block nodes and create one when the graph has none;
+/// allow rules go to allow nodes and site-list overrides, creating a Site list
+/// node when the graph has nowhere to store the override.
+async function setSiteRule(tabId: number, action: "allow" | "block"): Promise<SiteRuleResult> {
   if (action !== "allow" && action !== "block") {
     throw new Error("Unknown site rule.");
   }
@@ -812,9 +766,7 @@ async function saveHighlights(
 
   const url = normalizedUrl(message.url) || "";
   const title = String(message.title || "").trim();
-  const lines = highlights
-    .map((text, index) => `${index + 1}. ${text}`)
-    .join("\n\n");
+  const lines = highlights.map((text, index) => `${index + 1}. ${text}`).join("\n\n");
   // A pathological URL must not eat the whole body budget.
   const source = url ? `\n\nSource: ${url.slice(0, 2_000)}` : "";
   const reserve = new TextEncoder().encode(source).length;
@@ -842,9 +794,7 @@ async function saveHighlights(
       delivery.queued
         ? queuedStatus()
         : capturedStatus(
-            `saved ${highlights.length} highlight${
-              highlights.length === 1 ? "" : "s"
-            }`,
+            `saved ${highlights.length} highlight${highlights.length === 1 ? "" : "s"}`,
           ),
     );
   }
@@ -867,10 +817,7 @@ async function saveHighlights(
 }
 
 async function preview(tabId: number): Promise<Preview> {
-  const [settings, registries] = await Promise.all([
-    getSettings(),
-    getCompiledRegistries(),
-  ]);
+  const [settings, registries] = await Promise.all([getSettings(), getCompiledRegistries()]);
   const page = await readDocument(tabId, 0);
   const text = cleanText(page.text);
   const fitted = fitUtf8(text, MAX_CAPTURE_BYTES);
@@ -893,15 +840,8 @@ async function preview(tabId: number): Promise<Preview> {
       }
     : { allowed: false, reason: "auto-capture is off" };
   const policy = outcome.policy || policyFor(page.url, registries);
-  const quality = assessQuality(
-    { minChars: pipelineMinChars(settings.pipeline) },
-    page,
-    text,
-  );
-  const seen = await seenRecently(
-    normalizedUrl(page.url),
-    settings.recaptureMinutes,
-  );
+  const quality = assessQuality({ minChars: pipelineMinChars(settings.pipeline) }, page, text);
+  const seen = await seenRecently(normalizedUrl(page.url), settings.recaptureMinutes);
   const skip = await readSkipped(normalizedUrl(page.url));
   const rule = {
     host: siteHostFor(page.url),
@@ -1003,10 +943,7 @@ async function handleMessage(
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (
-    !message ||
-    typeof (message as { type?: unknown }).type !== "string"
-  ) {
+  if (!message || typeof (message as { type?: unknown }).type !== "string") {
     return false;
   }
   handleMessage(message as Message, _sender).then(

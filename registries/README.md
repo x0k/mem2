@@ -1,8 +1,8 @@
 # Site registries
 
 These are optional starter lists for the browser extension. They are **not
-bundled with the extension** and are not loaded automatically: upload them in
-the extension's **Settings → Site registries**.
+bundled with the extension** and are not loaded automatically: add a **Site
+list** node to the capture pipeline and upload them in that node's settings panel.
 
 - `en.json` — English-language and global services: webmail, social, search,
   streaming, shopping, travel, banking, jobs and app dashboards.

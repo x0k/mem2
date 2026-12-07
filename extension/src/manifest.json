@@ -3,13 +3,7 @@
   "name": "mem2 Capture",
   "version": "0.0.2",
   "description": "Capture the pages you read into your mem2 instance.",
-  "permissions": [
-    "scripting",
-    "storage",
-    "unlimitedStorage",
-    "contextMenus",
-    "alarms"
-  ],
+  "permissions": ["scripting", "storage", "unlimitedStorage", "contextMenus", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",

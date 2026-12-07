@@ -13,6 +13,7 @@ import type {
   PipelineNodeKind,
   Settings,
   SkipEntry,
+  SwitchCase,
   UrlPatternInput,
   UrlTest,
 } from "./types";
@@ -27,6 +28,7 @@ const DEFAULT_MIN_CHARS = 500;
 const PIPELINE_NODE_KINDS = new Set<PipelineNodeKind>([
   "entry",
   "url",
+  "switch",
   "registry",
   "youtube",
   "seen",
@@ -53,100 +55,86 @@ function stringList(value: unknown): string[] {
   return value.map((entry) => String(entry).trim()).filter(Boolean);
 }
 
-function clampInt(
-  value: unknown,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const number = Number(value);
-  return Number.isFinite(number)
-    ? Math.min(max, Math.max(min, Math.round(number)))
-    : fallback;
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
 }
 
 /**
- * The initial graph: a readable page passes through the blocklist, site
- * registry, YouTube check, recapture window, readability gate and decision
- * model before it reaches Capture. Every branch that rejects a page ends at
- * the Skip terminal.
+ * The initial graph. It starts with the recapture window, then a site switch
+ * sends YouTube to its own branch while everything else goes through the
+ * readability gate and the decision model. Only nodes that do something are
+ * included: there is no empty blocklist or registry node. Quick site rules
+ * from the popup add a blocklist node when they need one.
  */
 export function defaultPipeline(): Pipeline {
-  const nodes: PipelineNode[] = [];
+  const nodes: PipelineNode[] = [
+    {
+      id: "entry",
+      kind: "entry",
+      position: { x: 0, y: 220 },
+      label: "Page loaded",
+    },
+    {
+      id: "seen",
+      kind: "seen",
+      position: { x: 260, y: 220 },
+      label: "Recapture window",
+    },
+    {
+      id: "switch",
+      kind: "switch",
+      position: { x: 520, y: 220 },
+      label: "Site",
+      cases: [
+        {
+          id: "youtube",
+          label: "YouTube",
+          patterns: [
+            "*://*.youtube.com/*",
+            "*://youtube.com/*",
+            "*://youtu.be/*",
+            "*://*.youtube-nocookie.com/*",
+            "*://youtube-nocookie.com/*",
+          ],
+        },
+      ],
+    },
+    {
+      id: "youtube",
+      kind: "youtube",
+      position: { x: 790, y: 40 },
+      label: "YouTube video",
+    },
+    {
+      id: "quality",
+      kind: "quality",
+      position: { x: 790, y: 260 },
+      label: "Readability",
+      minChars: DEFAULT_MIN_CHARS,
+    },
+    {
+      id: "decision",
+      kind: "decision",
+      position: { x: 1050, y: 260 },
+      label: "Decision model",
+    },
+    {
+      id: "capture",
+      kind: "capture",
+      position: { x: 1310, y: 150 },
+      label: "Capture",
+    },
+    {
+      id: "skip",
+      kind: "skip",
+      position: { x: 1310, y: 460 },
+      label: "Skip",
+    },
+  ];
+
   const edges: PipelineEdge[] = [];
-  const skipId = "skip";
-  let column = 0;
-  const place = (y = 120): { x: number; y: number } => {
-    const position = { x: column, y };
-    column += 260;
-    return position;
-  };
-
-  const entry: PipelineNode = {
-    id: "entry",
-    kind: "entry",
-    position: place(120),
-    label: "Page loaded",
-  };
-  const block: PipelineNode = {
-    id: "block",
-    kind: "url",
-    position: place(),
-    label: "Blocklist",
-    action: "block",
-    patterns: [],
-  };
-  const registry: PipelineNode = {
-    id: "registry",
-    kind: "registry",
-    position: place(),
-    label: "Site registry",
-    allowPatterns: [],
-  };
-  const youtube: PipelineNode = {
-    id: "youtube",
-    kind: "youtube",
-    position: place(),
-    label: "YouTube video",
-  };
-  const seen: PipelineNode = {
-    id: "seen",
-    kind: "seen",
-    position: place(),
-    label: "Recapture window",
-  };
-  const quality: PipelineNode = {
-    id: "quality",
-    kind: "quality",
-    position: place(),
-    label: "Readability",
-    minChars: DEFAULT_MIN_CHARS,
-  };
-  const decision: PipelineNode = {
-    id: "decision",
-    kind: "decision",
-    position: place(),
-    label: "Decision model",
-  };
-  const capture: PipelineNode = {
-    id: "capture",
-    kind: "capture",
-    position: place(),
-    label: "Capture",
-  };
-  const skip: PipelineNode = {
-    id: skipId,
-    kind: "skip",
-    position: { x: capture.position.x, y: capture.position.y + 200 },
-    label: "Skip",
-  };
-  nodes.push(entry, block, registry, youtube, seen, quality, decision, capture, skip);
-
-  const connect = (
-    source: string,
-    target: string,
-    sourceHandle: string,
-  ): void => {
+  const connect = (source: string, target: string, sourceHandle: string): void => {
     edges.push({
       id: `${source}-${sourceHandle}-${target}`,
       source,
@@ -155,30 +143,18 @@ export function defaultPipeline(): Pipeline {
     });
   };
 
-  let previous = entry.id;
-  let previousHandle = "out";
-  const chain: PipelineNode[] = [
-    block,
-    registry,
-    youtube,
-    seen,
-    quality,
-    decision,
-  ];
-  for (const node of chain) {
-    connect(previous, node.id, previousHandle);
-    previous = node.id;
-    if (node.kind === "decision") {
-      connect(node.id, capture.id, "keep");
-      connect(node.id, capture.id, "unsure");
-      connect(node.id, skipId, "skip");
-      previousHandle = "";
-    } else {
-      connect(node.id, skipId, "fail");
-      previousHandle = "pass";
-    }
-  }
-  if (previousHandle) connect(previous, capture.id, previousHandle);
+  connect("entry", "seen", "out");
+  connect("seen", "switch", "pass");
+  connect("seen", "skip", "fail");
+  connect("switch", "youtube", "case-youtube");
+  connect("switch", "quality", "default");
+  connect("youtube", "capture", "pass");
+  connect("youtube", "skip", "fail");
+  connect("quality", "decision", "pass");
+  connect("quality", "skip", "fail");
+  connect("decision", "capture", "keep");
+  connect("decision", "capture", "unsure");
+  connect("decision", "skip", "skip");
 
   return { version: 1, nodes, edges };
 }
@@ -196,6 +172,40 @@ export const DEFAULT_SETTINGS: Settings = {
   recaptureMinutes: 60,
   pipeline: defaultPipeline(),
 };
+
+const MAX_SWITCH_CASES = 24;
+const CASE_ID = /^[A-Za-z0-9_-]{1,40}$/;
+
+function parseSwitchCases(value: unknown): SwitchCase[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error("A switch node's cases must be an array.");
+  }
+  const seen = new Set<string>();
+  const cases: SwitchCase[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("A switch case must be an object.");
+    }
+    const raw = entry as Record<string, unknown>;
+    const id = String(raw.id || "").trim();
+    if (!id || !CASE_ID.test(id)) {
+      throw new Error("A switch case needs a short id (letters, digits, - or _).");
+    }
+    if (seen.has(id)) {
+      throw new Error(`Duplicate switch case id: ${id}`);
+    }
+    seen.add(id);
+    const label = raw.label === undefined ? "" : String(raw.label).trim().slice(0, 80);
+    cases.push({
+      id,
+      ...(label ? { label } : {}),
+      patterns: stringList(raw.patterns),
+    });
+    if (cases.length >= MAX_SWITCH_CASES) break;
+  }
+  return cases;
+}
 
 function parseNode(value: unknown): PipelineNode {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -225,6 +235,9 @@ function parseNode(value: unknown): PipelineNode {
     node.action = raw.action === "allow" ? "allow" : "block";
     node.patterns = stringList(raw.patterns);
   }
+  if (kind === "switch") {
+    node.cases = parseSwitchCases(raw.cases);
+  }
   if (kind === "registry") {
     node.allowPatterns = stringList(raw.allowPatterns);
   }
@@ -232,7 +245,9 @@ function parseNode(value: unknown): PipelineNode {
     node.minChars = clampInt(raw.minChars, 0, 0, 1_000_000);
   }
   if (kind === "skip") {
-    const reason = String(raw.reason || "").trim().slice(0, 160);
+    const reason = String(raw.reason || "")
+      .trim()
+      .slice(0, 160);
     if (reason) node.reason = reason;
   }
   return node;
@@ -283,6 +298,10 @@ export function parsePipeline(value: unknown): Pipeline {
   return pipeline;
 }
 
+function switchHandles(node: PipelineNode): string[] {
+  return [...(node.cases || []).map((entry) => `case-${entry.id}`), "default"];
+}
+
 /** Human-readable problems, in the order the editor should show them. */
 export function validatePipeline(pipeline: Pipeline): string[] {
   const errors: string[] = [];
@@ -312,13 +331,11 @@ export function validatePipeline(pipeline: Pipeline): string[] {
       errors.push(`Edge ${edge.id} points at a missing node.`);
       continue;
     }
-    const handles = FILTER_HANDLES[source.kind];
+    const handles = source.kind === "switch" ? switchHandles(source) : FILTER_HANDLES[source.kind];
     if (!handles) {
       errors.push(`${source.kind} node ${source.id} cannot have outgoing edges.`);
     } else if (!handles.includes(edge.sourceHandle || "")) {
-      errors.push(
-        `${source.kind} node ${source.id} has no "${edge.sourceHandle || ""}" output.`,
-      );
+      errors.push(`${source.kind} node ${source.id} has no "${edge.sourceHandle || ""}" output.`);
     }
     const handleKey = `${source.id}:${edge.sourceHandle || ""}`;
     if (usedHandles.has(handleKey)) {
@@ -344,9 +361,36 @@ export function validatePipeline(pipeline: Pipeline): string[] {
         }
       }
     }
+    if (source.kind === "switch") {
+      for (const entry of source.cases || []) {
+        for (const pattern of entry.patterns || []) {
+          if (!compilePattern(pattern)) {
+            errors.push(
+              `Not a usable URLPattern on ${source.label || source.id} (${entry.label || entry.id}): ${pattern}`,
+            );
+          }
+        }
+      }
+    }
   }
 
   for (const node of pipeline.nodes) {
+    if (node.kind === "switch") {
+      const ids = new Set<string>();
+      for (const entry of node.cases || []) {
+        const id = String(entry.id || "").trim();
+        if (!id) {
+          errors.push(`A switch case on ${node.label || node.id} has no id.`);
+        } else if (ids.has(id)) {
+          errors.push(`Duplicate switch case id on ${node.label || node.id}: ${id}`);
+        }
+        ids.add(id);
+      }
+      if (!usedHandles.has(`${node.id}:default`)) {
+        errors.push(`The switch node ${node.label || node.id} needs an Other edge.`);
+      }
+      continue;
+    }
     const handles = FILTER_HANDLES[node.kind];
     if (!handles) continue;
     if (node.kind === "entry" && !usedHandles.has(`${node.id}:out`)) {
@@ -420,18 +464,8 @@ export async function getSettings(): Promise<Settings> {
     serverUrl,
     apiKey,
     autoCapture: raw.autoCapture === undefined ? true : Boolean(raw.autoCapture),
-    delaySeconds: clampInt(
-      raw.delaySeconds,
-      DEFAULT_SETTINGS.delaySeconds,
-      0,
-      15,
-    ),
-    recaptureMinutes: clampInt(
-      raw.recaptureMinutes,
-      DEFAULT_SETTINGS.recaptureMinutes,
-      0,
-      10_080,
-    ),
+    delaySeconds: clampInt(raw.delaySeconds, DEFAULT_SETTINGS.delaySeconds, 0, 15),
+    recaptureMinutes: clampInt(raw.recaptureMinutes, DEFAULT_SETTINGS.recaptureMinutes, 0, 10_080),
     pipeline,
   };
 }
@@ -443,18 +477,13 @@ export async function saveSettings(settings: Settings): Promise<void> {
 /// A stable, non-reversible fingerprint of a server and API key. It remembers
 /// which credential the server rejected without keeping a second copy of the
 /// key, and a new server URL is a different credential.
-export async function keyFingerprint(
-  key: string,
-  serverUrl: string,
-): Promise<string> {
+export async function keyFingerprint(key: string, serverUrl: string): Promise<string> {
   const bytes = new TextEncoder().encode(
     `${String(serverUrl || "").replace(/\/+$/, "")}\n${String(key || "")}`,
   );
   try {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   } catch (_) {
     // Extension contexts have WebCrypto; the fallback only keeps the block
     // functional if a stripped-down browser ever lacks it.
@@ -482,11 +511,7 @@ export async function readAuthBlock(): Promise<AuthBlock | null> {
 
 /// Remembers that the server rejected this key. The outbox stays queued but
 /// stops retrying until the key changes, so a revoked key cannot spin.
-export async function blockAuth(
-  key: string,
-  serverUrl: string,
-  message: string,
-): Promise<void> {
+export async function blockAuth(key: string, serverUrl: string, message: string): Promise<void> {
   try {
     await chrome.storage.local.set({
       [AUTH_BLOCK_KEY]: {
@@ -510,10 +535,7 @@ export async function clearAuthBlock(): Promise<void> {
 
 /// The active block, or null when there is none or the configured key or
 /// server changed.
-export async function authBlocked(
-  key: string,
-  serverUrl: string,
-): Promise<AuthBlock | null> {
+export async function authBlocked(key: string, serverUrl: string): Promise<AuthBlock | null> {
   const block = await readAuthBlock();
   if (!block) return null;
   if (block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
@@ -523,10 +545,7 @@ export async function authBlocked(
   return block;
 }
 
-async function clearAuthBlockIfChanged(
-  key: string,
-  serverUrl: string,
-): Promise<void> {
+async function clearAuthBlockIfChanged(key: string, serverUrl: string): Promise<void> {
   const block = await readAuthBlock();
   if (block && block.fingerprint !== (await keyFingerprint(key, serverUrl))) {
     await clearAuthBlock();
@@ -555,11 +574,7 @@ export function isPrivateHost(hostname: string): boolean {
   const host = String(hostname || "")
     .toLowerCase()
     .replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local")
-  ) {
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
     return true;
   }
   if (host === "::1" || host === "0.0.0.0") return true;
@@ -638,10 +653,7 @@ async function writeSeen(seen: Record<string, number>): Promise<void> {
   for (const [key, value] of Object.entries(seen)) memorySeen.set(key, value);
 }
 
-export async function seenRecently(
-  url: string,
-  minutes: number,
-): Promise<boolean> {
+export async function seenRecently(url: string, minutes: number): Promise<boolean> {
   if (!url) return false;
   const seen = await readSeen();
   const at = seen[url];
@@ -721,7 +733,9 @@ export async function clearSkipped(url: string): Promise<void> {
 
 export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> {
   try {
-    await chrome.storage.local.set({ [LAST_KEY]: { ...entry, at: Date.now() } });
+    await chrome.storage.local.set({
+      [LAST_KEY]: { ...entry, at: Date.now() },
+    });
   } catch (_) {
     // Last-capture feedback is optional.
   }

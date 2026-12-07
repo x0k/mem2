@@ -31,11 +31,8 @@ export interface YouTubeExtraction {
 /// player response, picks a caption track (the browser language first, manual
 /// before auto-generated), and downloads the transcript with the page's own
 /// session. Nothing here imports from the worker: executeScript serialises it.
-export async function extractYouTube(
-  delayMs: number,
-): Promise<YouTubeExtraction | null> {
-  const sleep = (ms: number): Promise<void> =>
-    new Promise((resolve) => setTimeout(resolve, ms));
+export async function extractYouTube(delayMs: number): Promise<YouTubeExtraction | null> {
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   if (delayMs > 0) {
     await sleep(delayMs);
   }
@@ -47,18 +44,13 @@ export async function extractYouTube(
       if (host === "youtu.be" || host === "www.youtu.be") {
         return url.pathname.split("/").filter(Boolean)[0] || "";
       }
-      if (
-        !/(^|\.)youtube\.com$/.test(host) &&
-        !/(^|\.)youtube-nocookie\.com$/.test(host)
-      ) {
+      if (!/(^|\.)youtube\.com$/.test(host) && !/(^|\.)youtube-nocookie\.com$/.test(host)) {
         return "";
       }
       if (url.pathname === "/watch") {
         return url.searchParams.get("v") || "";
       }
-      const match = url.pathname.match(
-        /^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})/,
-      );
+      const match = url.pathname.match(/^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})/);
       return match ? match[2] : "";
     } catch (_) {
       return "";
@@ -69,17 +61,13 @@ export async function extractYouTube(
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
 
   const meta = (name: string): string => {
-    const el = document.querySelector(
-      `meta[property="${name}"], meta[name="${name}"]`,
-    );
+    const el = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`);
     return el ? String((el as HTMLMetaElement).content || "").trim() : "";
   };
 
   const firstText = (selectors: string[]): string => {
     for (const selector of selectors) {
-      const text = String(
-        document.querySelector(selector)?.textContent || "",
-      ).trim();
+      const text = String(document.querySelector(selector)?.textContent || "").trim();
       if (text) return text;
     }
     return "";
@@ -163,10 +151,9 @@ export async function extractYouTube(
   const loadPageHtml = async (): Promise<string> => {
     if (pageHtml) return pageHtml;
     try {
-      pageHtml = await fetch(
-        `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-        { credentials: "include" },
-      ).then((response) => response.text());
+      pageHtml = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+        credentials: "include",
+      }).then((response) => response.text());
     } catch (_) {
       pageHtml = "";
     }
@@ -188,8 +175,7 @@ export async function extractYouTube(
   const baseLanguage = language.split("-")[0];
   const trackScore = (track: CaptionTrack): number => {
     const code = String(track.languageCode || "").toLowerCase();
-    const languageScore =
-      code === language ? 0 : code.split("-")[0] === baseLanguage ? 1 : 2;
+    const languageScore = code === language ? 0 : code.split("-")[0] === baseLanguage ? 1 : 2;
     const kindScore = track.kind === "asr" ? 1 : 0;
     return languageScore * 10 + kindScore;
   };
@@ -247,9 +233,7 @@ export async function extractYouTube(
       const lines = block.split("\n").filter(Boolean);
       const timeIndex = lines.findIndex((line) => line.includes("-->"));
       if (timeIndex === -1) continue;
-      const match = lines[timeIndex].match(
-        /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/,
-      );
+      const match = lines[timeIndex].match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
       if (!match) continue;
       const start =
         Number(match[1] || 0) * 3600 +
@@ -283,9 +267,7 @@ export async function extractYouTube(
   // Modern YouTube renders the transcript through a get_panel request. The
   // endpoint appears either as a show-panel command or as the content source of
   // an update-panel command; both carry the params get_panel needs.
-  const findPanelEndpoint = (
-    root: any,
-  ): { panelId: string; params: string } | null => {
+  const findPanelEndpoint = (root: any): { panelId: string; params: string } | null => {
     const stack: any[] = [root];
     let guard = 0;
     while (stack.length && guard < 200_000) {
@@ -309,30 +291,24 @@ export async function extractYouTube(
 
   const fetchPanelSegments = async (): Promise<TranscriptSegment[]> => {
     const config = (window as any).ytcfg;
-    const context =
-      config?.get?.("INNERTUBE_CONTEXT") || config?.data_?.INNERTUBE_CONTEXT;
+    const context = config?.get?.("INNERTUBE_CONTEXT") || config?.data_?.INNERTUBE_CONTEXT;
     if (!context) return [];
 
-    const request = async (
-      root: any,
-    ): Promise<{ found: TranscriptSegment[]; retry: boolean }> => {
+    const request = async (root: any): Promise<{ found: TranscriptSegment[]; retry: boolean }> => {
       const endpoint = findPanelEndpoint(root);
       if (!endpoint) return { found: [], retry: true };
 
       try {
-        const response = await fetch(
-          "/youtubei/v1/get_panel?prettyPrint=false",
-          {
-            method: "POST",
-            credentials: "include",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              context,
-              panelId: endpoint.panelId,
-              params: endpoint.params,
-            }),
-          },
-        );
+        const response = await fetch("/youtubei/v1/get_panel?prettyPrint=false", {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            context,
+            panelId: endpoint.panelId,
+            params: endpoint.params,
+          }),
+        });
         if (!response.ok) return { found: [], retry: true };
         const data = await response.json();
 
@@ -348,9 +324,7 @@ export async function extractYouTube(
           }
           if (node.transcriptSegmentViewModel) {
             const view = node.transcriptSegmentViewModel;
-            const text = String(
-              view.simpleText || view.text?.simpleText || "",
-            )
+            const text = String(view.simpleText || view.text?.simpleText || "")
               .replace(/\s+/g, " ")
               .trim();
             if (text) {
@@ -449,9 +423,7 @@ export async function extractYouTube(
   }
 
   const title = String(
-    details.title ||
-      meta("og:title") ||
-      document.title.replace(/\s*-\s*YouTube\s*$/, ""),
+    details.title || meta("og:title") || document.title.replace(/\s*-\s*YouTube\s*$/, ""),
   ).trim();
   const channel = String(
     details.author ||

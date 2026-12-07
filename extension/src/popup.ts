@@ -5,6 +5,7 @@
 // which the extension CSP would reject.
 
 import { mount } from "svelte";
+
 import Popup from "./Popup.svelte";
 
 const target = document.getElementById("app");

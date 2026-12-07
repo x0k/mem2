@@ -1,5 +1,26 @@
 <script lang="ts">
+  import type { Edge } from "@xyflow/svelte";
   import { onMount } from "svelte";
+
+  import { icons, type UiIcon } from "./icons";
+  import AboutPanel from "./options/AboutPanel.svelte";
+  import BackupPanel from "./options/BackupPanel.svelte";
+  import CapturePanel from "./options/CapturePanel.svelte";
+  import ConnectionPanel from "./options/ConnectionPanel.svelte";
+  import Toast from "./options/Toast.svelte";
+  import {
+    flowFromPipeline,
+    normalisePipeline,
+    pipelineFromFlow,
+    type FlowNode,
+  } from "./pipeline-ui";
+  import {
+    MAX_REGISTRY_BYTES,
+    parseStoredRegistry,
+    readRegistries,
+    registryFromFile,
+    saveRegistries,
+  } from "./policy";
   import {
     DEFAULT_SETTINGS,
     defaultPipeline,
@@ -8,26 +29,35 @@
     saveSettings,
     validatePipeline,
   } from "./settings";
-  import {
-    MAX_REGISTRY_BYTES,
-    parseStoredRegistry,
-    readRegistries,
-    registryFromFile,
-    saveRegistries,
-  } from "./policy";
-  import PipelineEditor from "./PipelineEditor.svelte";
-  import {
-    flowFromPipeline,
-    normalisePipeline,
-    pipelineFromFlow,
-    type FlowNode,
-  } from "./pipeline-ui";
-  import type { Edge } from "@xyflow/svelte";
   import type { Registry, Settings } from "./types";
 
+  type TabId = "connection" | "capture" | "backup" | "about";
+
+  // `#pipeline` links written before the pipeline moved into the Capture tab
+  // still land on the graph.
+  const TAB_ALIASES: Record<string, TabId> = { pipeline: "capture" };
+
+  const TABS: { id: TabId; label: string; icon: UiIcon }[] = [
+    { id: "connection", label: "Connection", icon: icons.connection },
+    { id: "capture", label: "Capture", icon: icons.capture },
+    { id: "backup", label: "Backup", icon: icons.backup },
+    { id: "about", label: "About", icon: icons.about },
+  ];
+
+  const BrandIcon = icons.capture;
+  const ExternalIcon = icons.external;
+
+  function tabFromHash(): TabId {
+    const hash = typeof location === "undefined" ? "" : location.hash.replace(/^#/, "");
+    const id = TAB_ALIASES[hash] ?? (hash as TabId);
+    return TABS.some((entry) => entry.id === id) ? id : "connection";
+  }
+
+  let tab = $state<TabId>(tabFromHash());
   let version = $state("");
   let statusText = $state("");
   let statusKind = $state("");
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
   let server = $state(DEFAULT_SETTINGS.serverUrl);
   let apiKey = $state("");
@@ -57,17 +87,51 @@
   let edges = $state.raw<Edge[]>(initialFlow.edges);
   let pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   let delaySeconds = $state(String(DEFAULT_SETTINGS.delaySeconds));
-  let recaptureMinutes = $state(
-    String(DEFAULT_SETTINGS.recaptureMinutes),
-  );
+  let recaptureMinutes = $state(String(DEFAULT_SETTINGS.recaptureMinutes));
 
   let registries = $state<Registry[]>([]);
-  let registryFileInput = $state<HTMLInputElement>();
-  let importFileInput = $state<HTMLInputElement>();
+
+  let testing = $state(false);
+  let testResult = $state<{
+    ok: boolean;
+    title: string;
+    detail: string;
+  } | null>(null);
 
   function setStatus(text: string, kind = ""): void {
     statusText = text;
     statusKind = kind;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = null;
+    if (!text) return;
+    statusTimer = setTimeout(
+      () => {
+        statusText = "";
+        statusKind = "";
+        statusTimer = null;
+      },
+      kind === "err" ? 9000 : 5000,
+    );
+  }
+
+  function selectTab(next: TabId): void {
+    tab = next;
+    if (typeof history !== "undefined") {
+      history.replaceState(null, "", `#${next}`);
+    }
+  }
+
+  function onTabKey(event: KeyboardEvent, index: number): void {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const next = TABS[(index + direction + TABS.length) % TABS.length];
+    selectTab(next.id);
+    document.getElementById(`tab-${next.id}`)?.focus();
+  }
+
+  function markConnectionDirty(): void {
+    if (testResult) testResult = null;
   }
 
   function handleError(error: unknown): void {
@@ -75,9 +139,7 @@
   }
 
   function guard(task: () => Promise<void> | void): void {
-    Promise.resolve()
-      .then(task)
-      .catch(handleError);
+    Promise.resolve().then(task).catch(handleError);
   }
 
   /// Parses and normalises the entered URL. mem2 serves its API at the root, so
@@ -88,16 +150,14 @@
     let url: URL;
     try {
       url = new URL(raw);
-    } catch (_) {
-      throw new Error("That is not a valid URL.");
+    } catch (error) {
+      throw new Error("That is not a valid URL.", { cause: error });
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error("The server URL must start with http:// or https://.");
     }
     if (url.username || url.password || url.search || url.hash) {
-      throw new Error(
-        "Use the base URL only; no credentials, query or fragment.",
-      );
+      throw new Error("Use the base URL only; no credentials, query or fragment.");
     }
     if (url.pathname !== "/" && url.pathname !== "") {
       throw new Error("Use the origin only: mem2 serves its API at the root.");
@@ -199,26 +259,16 @@
     if (
       settings.autoCapture &&
       settings.pipeline.nodes.some(
-        (node) =>
-          node.kind === "url" &&
-          node.action === "allow" &&
-          !(node.patterns || []).length,
+        (node) => node.kind === "url" && node.action === "allow" && !(node.patterns || []).length,
       )
     ) {
-      notes.push(
-        "A URL allow node has no patterns, so pages that reach it are skipped.",
-      );
+      notes.push("A URL allow node has no patterns, so pages that reach it are skipped.");
     }
     if (!(await hostAccess())) {
-      notes.push(
-        "Host access was not granted; enable site access for the extension.",
-      );
+      notes.push("Host access was not granted; enable site access for the extension.");
     }
 
-    setStatus(
-      notes.length ? `Saved. ${notes.join(" ")}` : "Saved.",
-      notes.length ? "err" : "ok",
-    );
+    setStatus(notes.length ? `Saved. ${notes.join(" ")}` : "Saved.", notes.length ? "err" : "ok");
   }
 
   async function test(): Promise<void> {
@@ -230,8 +280,11 @@
       return;
     }
 
+    if (testing) return;
     const key = apiKey.trim();
-    setStatus("Checking…");
+    testing = true;
+    testResult = null;
+    setStatus("Checking the connection…");
     try {
       const response = await fetch(`${serverUrl}/health`);
       if (!response.ok) {
@@ -239,9 +292,7 @@
       }
       const health: any = await response.json();
       const documents =
-        health.counts && typeof health.counts.documents === "number"
-          ? health.counts.documents
-          : 0;
+        health.counts && typeof health.counts.documents === "number" ? health.counts.documents : 0;
 
       let credential = "no API key set";
       if (key) {
@@ -249,34 +300,35 @@
           headers: { authorization: `Bearer ${key}` },
         });
         if (meResponse.status === 401 || meResponse.status === 403) {
-          throw new Error(
-            "the API key was rejected — create a new one in mem2 → Settings",
-          );
+          throw new Error("the API key was rejected — create a new one in mem2 → Settings");
         }
         if (!meResponse.ok) {
           throw new Error(`the key check answered HTTP ${meResponse.status}`);
         }
         const me: any = await meResponse.json();
         const user = (me && me.user) || {};
-        credential = `key for ${
-          user.display_name || user.subject || "this user"
-        }`;
+        credential = `key for ${user.display_name || user.subject || "this user"}`;
       }
 
-      setStatus(
-        `Connected · schema v${health.schema_version} · ${documents} document${
+      testResult = {
+        ok: true,
+        title: "Connected",
+        detail: `Schema v${health.schema_version} · ${documents} document${
           documents === 1 ? "" : "s"
         } · ${health.embedding_model} (${health.embedding_dim} dims) · ${
           health.auth_mode || "auth"
         } · ${credential}`,
-        "ok",
-      );
+      };
+      setStatus("Connection OK.", "ok");
     } catch (error) {
-      handleError(
-        new Error(
-          `Connection check failed: ${(error as Error).message || error}`,
-        ),
-      );
+      testResult = {
+        ok: false,
+        title: "Connection failed",
+        detail: String((error as Error).message || error),
+      };
+      setStatus(`Connection check failed: ${(error as Error).message || error}`, "err");
+    } finally {
+      testing = false;
     }
   }
 
@@ -295,25 +347,21 @@
   }
 
   async function removeRegistry(id: string): Promise<void> {
-    const next = (await readRegistries()).filter(
-      (registry) => registry.id !== id,
-    );
+    const next = (await readRegistries()).filter((registry) => registry.id !== id);
     await saveRegistries(next);
     await renderRegistries();
-    setStatus("Registry removed.", "ok");
+    setStatus("Site list removed.", "ok");
   }
 
   async function uploadRegistry(file: File): Promise<void> {
     if (file.size > MAX_REGISTRY_BYTES) {
-      throw new Error(
-        `That file is larger than ${Math.round(MAX_REGISTRY_BYTES / 1024)} KiB.`,
-      );
+      throw new Error(`That file is larger than ${Math.round(MAX_REGISTRY_BYTES / 1024)} KiB.`);
     }
     let data: unknown;
     try {
       data = JSON.parse(await file.text());
-    } catch (_) {
-      throw new Error("That file is not valid JSON.");
+    } catch (error) {
+      throw new Error("That file is not valid JSON.", { cause: error });
     }
     const registry = registryFromFile(data, file.name);
     const existing = await readRegistries();
@@ -330,20 +378,23 @@
     await saveRegistries(next);
     await renderRegistries();
     setStatus(
-      `${
-        replaced ? "Replaced" : "Added"
-      } “${registry.name}” · ${registry.patterns.length} pattern${
+      `${replaced ? "Replaced" : "Added"} “${registry.name}” · ${registry.patterns.length} pattern${
         registry.patterns.length === 1 ? "" : "s"
       }.`,
       "ok",
     );
   }
 
+  function uploadFromEditor(file: File): void {
+    guard(() => uploadRegistry(file));
+  }
+
+  function removeFromEditor(id: string): void {
+    guard(() => removeRegistry(id));
+  }
+
   async function exportSettings(): Promise<void> {
-    const [settings, savedRegistries] = await Promise.all([
-      getSettings(),
-      readRegistries(),
-    ]);
+    const [settings, savedRegistries] = await Promise.all([getSettings(), readRegistries()]);
     const data = {
       version: 3,
       exportedAt: new Date().toISOString(),
@@ -366,15 +417,11 @@
     let data: any;
     try {
       data = JSON.parse(await file.text());
-    } catch (_) {
-      throw new Error("That file is not valid JSON.");
+    } catch (error) {
+      throw new Error("That file is not valid JSON.", { cause: error });
     }
     const incoming = data && data.settings ? data.settings : data;
-    if (
-      !incoming ||
-      typeof incoming !== "object" ||
-      Array.isArray(incoming)
-    ) {
+    if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
       throw new Error("That file does not contain settings.");
     }
     if (incoming.pipeline === undefined) {
@@ -383,11 +430,9 @@
     try {
       incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
     } catch (error) {
-      throw new Error(
-        `The imported pipeline is not valid: ${
-          (error as Error).message || error
-        }`,
-      );
+      throw new Error(`The imported pipeline is not valid: ${(error as Error).message || error}`, {
+        cause: error,
+      });
     }
     let importedRegistries: Registry[] | null = null;
     if (data && data.registries !== undefined) {
@@ -423,8 +468,8 @@
     fill(await getSettings());
     setStatus(
       importedRegistries
-        ? `Imported settings and ${importedRegistries.length} site registr${
-            importedRegistries.length === 1 ? "y" : "ies"
+        ? `Imported settings and ${importedRegistries.length} site list${
+            importedRegistries.length === 1 ? "" : "s"
           }. Your API key was kept.`
         : "Imported settings. Your API key was kept.",
       "ok",
@@ -435,24 +480,6 @@
     version = chrome.runtime.getManifest().version;
     fill(await getSettings());
     await renderRegistries();
-  }
-
-  function pickFile(input: HTMLInputElement | undefined): void {
-    input?.click();
-  }
-
-  function onRegistryFile(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files && input.files[0];
-    input.value = "";
-    if (file) guard(() => uploadRegistry(file));
-  }
-
-  function onImportFile(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files && input.files[0];
-    input.value = "";
-    if (file) guard(() => importSettings(file));
   }
 
   function openSettings(): void {
@@ -466,252 +493,270 @@
     }
   }
 
+  function openServer(): void {
+    try {
+      const serverUrl = parseServer();
+      chrome.tabs.create({ url: serverUrl }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch (error) {
+      handleError(error);
+    }
+  }
+
   onMount(() => {
     guard(init);
+    const syncHash = () => {
+      tab = tabFromHash();
+    };
+    window.addEventListener("hashchange", syncHash);
+    return () => {
+      window.removeEventListener("hashchange", syncHash);
+      if (statusTimer) clearTimeout(statusTimer);
+    };
   });
 </script>
 
-<header>
-  <strong>◈ mem2 Capture</strong>
-  <span class="meta">v{version}</span>
+<header class="app-header">
+  <div class="app-header-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <BrandIcon class="brand-icon" />
+      </span>
+      <div class="brand-copy">
+        <strong>mem2 Capture</strong>
+        <span class="meta">Settings · v{version}</span>
+      </div>
+    </div>
+    <button class="secondary with-icon" type="button" onclick={openServer}>
+      <ExternalIcon class="icon-sm" aria-hidden="true" /> Open mem2
+    </button>
+  </div>
 </header>
 
-<main>
-  <h1>Your reading, captured automatically</h1>
-  <p class="meta">
-    Pages are read in this browser. mem2 receives the extracted text, title and
-    URL and never fetches the page itself.
-  </p>
-
-  <section>
-    <h2>Connection</h2>
-
-    <label>
-      Server URL
-      <input
-        type="url"
-        spellcheck="false"
-        placeholder="http://127.0.0.1:8799"
-        bind:value={server}
-      />
-      {#if insecureHint}
-        <span class="hint warn">{insecureHint}</span>
-      {/if}
-    </label>
-
-    <label>
-      API key
-      <input
-        type="password"
-        spellcheck="false"
-        autocomplete="off"
-        placeholder="mem2_…"
-        bind:value={apiKey}
-      />
-      <span class="hint">
-        Create one in mem2 under <strong>Settings → API keys</strong>. The key can
-        capture and search; it cannot manage other keys.
-      </span>
-    </label>
-
-    <div class="actions">
-      <button onclick={() => guard(save)}>Save</button>
-      <button class="secondary" onclick={() => guard(test)}>
-        Test connection
-      </button>
-      <button class="secondary" type="button" onclick={openSettings}>
-        Open Settings
-      </button>
-    </div>
-  </section>
-
-  <section>
-    <h2>Automatic capture</h2>
-
-    <label class="check">
-      <input type="checkbox" bind:checked={auto} />
-      <span>
-        Capture pages automatically when they finish loading
-        <span class="meta">— manual captures always work.</span>
-      </span>
-    </label>
-
-    <div class="grid">
-      <label>
-        Wait before reading
-        <input
-          type="number"
-          min="0"
-          max="15"
-          step="1"
-          value={delaySeconds}
-          oninput={(event) => (delaySeconds = event.currentTarget.value)}
-        />
-        <span class="hint">Seconds, for client-rendered pages.</span>
-      </label>
-
-      <label>
-        Recapture after
-        <input
-          type="number"
-          min="0"
-          step="10"
-          value={recaptureMinutes}
-          oninput={(event) => (recaptureMinutes = event.currentTarget.value)}
-        />
-        <span class="hint">
-          Minutes. 0 means once per browser session; reloads within the window
-          are skipped. mem2 also dedupes unchanged text.
-        </span>
-      </label>
-    </div>
-
-    <h3>Capture pipeline</h3>
-    <p class="meta">
-      The graph decides whether an automatically loaded page is captured. It
-      starts at <strong>Page loaded</strong>, follows one output per node, and
-      ends at <strong>Capture</strong> or <strong>Skip</strong>. Add filters and
-      branches anywhere; every path needs an output for each result it can
-      produce. Manual captures bypass the graph. Local/private addresses and the
-      mem2 server itself are always skipped automatically.
-    </p>
-
-    <PipelineEditor bind:nodes bind:edges />
-
-    <div class="actions">
-      <button onclick={() => guard(save)}>Save pipeline</button>
-      <button class="secondary" onclick={resetFilters}>Reset pipeline</button>
-    </div>
-  </section>
-
-  <section>
-    <h2>Site registries</h2>
-    <p class="meta">
-      Optional lists of sites to skip automatically, for example regional
-      webmail, portals and search pages. Upload one file per list, named for what
-      it covers (for example English sites and Russian sites). The extension
-      ships no lists and uses only what you upload.
-    </p>
-    <div class="actions">
+<div class="options-shell">
+  <div class="tabs" role="tablist" aria-label="Settings sections">
+    {#each TABS as entry, index (entry.id)}
+      {@const TabIcon = entry.icon}
       <button
-        class="secondary"
+        id={`tab-${entry.id}`}
+        class:active={tab === entry.id}
         type="button"
-        onclick={() => pickFile(registryFileInput)}
+        role="tab"
+        aria-selected={tab === entry.id}
+        aria-controls={`panel-${entry.id}`}
+        tabindex={tab === entry.id ? 0 : -1}
+        onclick={() => selectTab(entry.id)}
+        onkeydown={(event) => onTabKey(event, index)}
       >
-        Upload registry
+        <TabIcon class="icon-sm" aria-hidden="true" />
+        <span>{entry.label}</span>
       </button>
-      <input
-        type="file"
-        accept="application/json,.json"
-        hidden
-        bind:this={registryFileInput}
-        onchange={onRegistryFile}
+    {/each}
+  </div>
+
+  <main class="panels">
+    <div
+      id="panel-connection"
+      role="tabpanel"
+      aria-labelledby="tab-connection"
+      class="panel"
+      hidden={tab !== "connection"}
+    >
+      <ConnectionPanel
+        bind:server
+        bind:apiKey
+        {insecureHint}
+        {testing}
+        {testResult}
+        onsave={() => guard(save)}
+        ontest={() => guard(test)}
+        oncreatekey={openSettings}
+        ondirty={markConnectionDirty}
       />
     </div>
-    <ul class="registry-list">
-      {#each registries as registry (registry.id)}
-        <li>
-          <span>
-            {registry.name} · {registry.patterns.length} pattern{registry.patterns
-              .length === 1
-              ? ""
-              : "s"}
-          </span>
-          <button
-            type="button"
-            class="secondary"
-            onclick={() => guard(() => removeRegistry(registry.id))}
-          >
-            Remove
-          </button>
-        </li>
-      {/each}
-    </ul>
-    {#if registries.length === 0}
-      <p class="hint">No registries loaded.</p>
-    {/if}
-    <details class="registry-format">
-      <summary>Registry format</summary>
-      <pre>&#123;
-  "Webmail": [
-    &#123; "hostname": "mail.example.com" &#125;,
-    &#123; "hostname": "*.mail.example.com" &#125;
-  ],
-  "Search": [
-    &#123; "hostname": "*.example.org", "pathname": "/search*" &#125;,
-    "https://example.net/docs/*"
-  ]
-&#125;</pre>
-      <p class="hint">
-        Top-level keys are categories, only for grouping in the file. The file
-        name becomes the registry name. Each entry is a URLPattern input object
-        or a full URLPattern string. The apex and its subdomains are separate
-        patterns. Uploading the same file name again replaces that registry. A
-        registry only removes pages from automatic capture; manual capture
-        always works.
-      </p>
-    </details>
-  </section>
-
-  <section>
-    <h2>Backup</h2>
-    <p class="meta">
-      Move your capture pipeline, connection settings and site registries to
-      another browser profile. The API key is never included in an export.
-    </p>
-    <div class="actions">
-      <button
-        class="secondary"
-        type="button"
-        onclick={() => guard(exportSettings)}
-      >
-        Export settings
-      </button>
-      <button
-        class="secondary"
-        type="button"
-        onclick={() => pickFile(importFileInput)}
-      >
-        Import settings
-      </button>
-      <input
-        type="file"
-        accept="application/json,.json"
-        hidden
-        bind:this={importFileInput}
-        onchange={onImportFile}
+    <div
+      id="panel-capture"
+      role="tabpanel"
+      aria-labelledby="tab-capture"
+      class="panel"
+      hidden={tab !== "capture"}
+    >
+      <CapturePanel
+        bind:auto
+        bind:delaySeconds
+        bind:recaptureMinutes
+        bind:nodes
+        bind:edges
+        {registries}
+        active={tab === "capture"}
+        onsave={() => guard(save)}
+        onreset={resetFilters}
+        onuploadregistry={uploadFromEditor}
+        onremoveregistry={removeFromEditor}
       />
     </div>
-  </section>
+    <div
+      id="panel-backup"
+      role="tabpanel"
+      aria-labelledby="tab-backup"
+      class="panel"
+      hidden={tab !== "backup"}
+    >
+      <BackupPanel
+        onexport={() => guard(exportSettings)}
+        onimport={(file) => guard(() => importSettings(file))}
+      />
+    </div>
+    <div
+      id="panel-about"
+      role="tabpanel"
+      aria-labelledby="tab-about"
+      class="panel"
+      hidden={tab !== "about"}
+    >
+      <AboutPanel {version} />
+    </div>
+  </main>
+</div>
 
-  <p class="status {statusKind}">{statusText}</p>
+{#if statusText}
+  <Toast text={statusText} kind={statusKind} ondismiss={() => setStatus("")} />
+{/if}
 
-  <section class="note">
-    <h2>Permissions and privacy</h2>
-    <p>
-      Automatic capture needs access to every http(s) page, so that permission is
-      granted when you install the extension. Filtering happens in the browser:
-      the page is read only when the graph reaches a node that needs it, and only
-      pages that reach a Capture node are sent to your server.
-    </p>
-    <p>
-      The API key is kept in this browser profile with
-      <code>chrome.storage.local</code>; it is not synced and is only sent to the
-      server above. A revoked key stops automatic capture and pauses the outbox
-      until you save a new one. The current tab is skipped when it is mem2
-      itself.
-    </p>
-    <p>
-      <strong>Save page</strong> sends the readable text and the page URL, so
-      re-capturing a page refreshes the same document.
-      <strong>Save selection</strong> sends the selected text as a note without a
-      URL, so it cannot overwrite the full page.
-    </p>
-    <p>
-      The toolbar popup, the right-click menu, and
-      <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
-      (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) capture the current
-      page immediately.
-    </p>
-  </section>
-</main>
+<style>
+  .app-header {
+    padding: 0;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .app-header-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 14px 24px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+
+  :global(.brand-icon) {
+    width: 20px;
+    height: 20px;
+  }
+
+  .brand-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .brand-copy strong {
+    letter-spacing: 0.02em;
+  }
+
+  .options-shell {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 24px 56px;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+  }
+
+  .tabs button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 12px 14px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--dim);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .tabs button:hover {
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    color: var(--fg);
+    filter: none;
+  }
+
+  .tabs button.active {
+    border-bottom-color: var(--accent);
+    color: var(--fg);
+  }
+
+  .panels {
+    display: block;
+    padding: 0;
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Give the editor more room once the window is comfortably desktop-sized. */
+  @media (min-width: 1440px) {
+    .app-header-inner,
+    .options-shell {
+      max-width: 1400px;
+    }
+  }
+
+  @media (min-width: 1800px) {
+    .app-header-inner,
+    .options-shell {
+      max-width: 1600px;
+    }
+  }
+
+  @media (max-width: 820px) {
+    .app-header-inner,
+    .options-shell {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .tabs button span {
+      display: none;
+    }
+
+    .tabs button {
+      padding: 12px 16px;
+    }
+  }
+</style>

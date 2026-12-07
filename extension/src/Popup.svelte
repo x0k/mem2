@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+
   import type {
     CaptureMode,
     LastCapture,
@@ -28,11 +29,7 @@
   let selectionChars = $derived(page?.selectionChars || 0);
   let showSite = $derived(Boolean(page?.rule?.host));
   let titleText = $derived(page ? page.title || "Untitled page" : "Reading the page…");
-  let auto = $derived(
-    page
-      ? autoLine(page)
-      : { label: "Reading the page…", detail: "", kind: "" },
-  );
+  let auto = $derived(page ? autoLine(page) : { label: "Reading the page…", detail: "", kind: "" });
   // The connection strip already explains a missing server, key or permission.
   // The callout is only for the page itself, so it does not repeat that error.
   let showCallout = $derived(Boolean(page) && statusKind !== "err");
@@ -41,9 +38,7 @@
   let previewText = $derived(page?.preview || "(no readable text)");
   let lastInfo = $derived(last ? lastLine(last) : { text: "", kind: "" });
 
-  function send<K extends keyof ResponseMap>(
-    message: MessageOf<K>,
-  ): Promise<ResponseMap[K]> {
+  function send<K extends keyof ResponseMap>(message: MessageOf<K>): Promise<ResponseMap[K]> {
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage(message as any, (response: any) => {
         const error = chrome.runtime.lastError;
@@ -94,16 +89,12 @@
   function queueText(info: QueueInfo): string {
     const count = Number(info.count) || 0;
     if (info.authBlocked) {
-      return `${count} capture${
-        count === 1 ? "" : "s"
-      } waiting · ${
+      return `${count} capture${count === 1 ? "" : "s"} waiting · ${
         info.authError || "API key revoked or invalid — open mem2 → Settings → API keys"
       }`;
     }
     const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
-    return `${count} capture${
-      count === 1 ? "" : "s"
-    } waiting to sync${next}`;
+    return `${count} capture${count === 1 ? "" : "s"} waiting to sync${next}`;
   }
 
   function lastLine(entry: LastCapture): { text: string; kind: string } {
@@ -122,11 +113,7 @@
           : entry.mode === "highlights"
             ? "Highlights"
             : "Manual";
-    const saved = entry.queued
-      ? "queued"
-      : entry.status === "updated"
-        ? "updated"
-        : "saved";
+    const saved = entry.queued ? "queued" : entry.status === "updated" ? "updated" : "saved";
     const chunks =
       !entry.queued && typeof entry.chunks === "number"
         ? ` · ${entry.chunks} chunk${entry.chunks === 1 ? "" : "s"}`
@@ -211,7 +198,7 @@
     } else if (rule.allowedBy) {
       text = `allowed by “${rule.allowedBy}”`;
     } else if (entry.policy && entry.policy.action === "manual") {
-      text = `skipped by the “${entry.policy.registry}” site registry`;
+      text = `skipped by the “${entry.policy.registry}” site list`;
     } else {
       text = "eligible for automatic capture";
     }
@@ -256,18 +243,11 @@
       const response = await send({ type: "capture", tabId: id, mode });
       const result = response.result;
       if (result.queued) {
-        setResult(
-          "Saved to the outbox — it will sync when the server is reachable.",
-          "ok",
-        );
+        setResult("Saved to the outbox — it will sync when the server is reachable.", "ok");
       } else {
         const saved = result.status === "updated" ? "Updated" : "Saved";
-        const chunks = `${result.chunk_count} chunk${
-          result.chunk_count === 1 ? "" : "s"
-        }`;
-        const truncated = result.truncated
-          ? " · truncated to fit the body limit"
-          : "";
+        const chunks = `${result.chunk_count} chunk${result.chunk_count === 1 ? "" : "s"}`;
+        const truncated = result.truncated ? " · truncated to fit the body limit" : "";
         setResult(`${saved} · ${chunks}${truncated}`, "ok");
       }
       showOpen = true;
@@ -354,9 +334,7 @@
       } else {
         setResult(
           response.drained
-            ? `Synced ${response.drained} queued capture${
-                response.drained === 1 ? "" : "s"
-              }.`
+            ? `Synced ${response.drained} queued capture${response.drained === 1 ? "" : "s"}.`
             : "Nothing could be synced yet; it will retry automatically.",
           response.drained ? "ok" : "",
         );
@@ -403,10 +381,7 @@
       return;
     }
     if (!status.hasPermission) {
-      setStatus(
-        "The extension has no access to web pages. Check its site access.",
-        "err",
-      );
+      setStatus("The extension has no access to web pages. Check its site access.", "err");
       setResult("Allow access on http(s) pages and reopen this popup.", "err");
       renderLast(status.last);
       return;
@@ -446,11 +421,7 @@
 
 <header>
   <strong>◈ mem2 Capture</strong>
-  <button
-    class="link-button"
-    type="button"
-    onclick={openSettings}>Settings</button
-  >
+  <button class="link-button" type="button" onclick={openSettings}>Settings</button>
 </header>
 
 <main>
@@ -475,26 +446,18 @@
     <section class="site">
       <p class="meta">{ruleText}</p>
       <div class="actions compact">
-        <button
-          class="secondary"
-          type="button"
-          onclick={() => void setRule("allow")}>Always allow</button
+        <button class="secondary" type="button" onclick={() => void setRule("allow")}
+          >Always allow</button
         >
-        <button
-          class="secondary"
-          type="button"
-          onclick={() => void setRule("block")}>Never capture</button
+        <button class="secondary" type="button" onclick={() => void setRule("block")}
+          >Never capture</button
         >
       </div>
     </section>
   {/if}
 
   <section class="capture-actions">
-    <button
-      class="primary"
-      disabled={busy || pageChars === 0}
-      onclick={() => void run("page")}
-    >
+    <button class="primary" disabled={busy || pageChars === 0} onclick={() => void run("page")}>
       Capture now
     </button>
     <div class="action-row">
@@ -506,9 +469,7 @@
           ? "Save the selected text as a note"
           : "Select text on the page first"}
       >
-        {selectionChars
-          ? `Save selection (${selectionChars.toLocaleString()})`
-          : "Save selection"}
+        {selectionChars ? `Save selection (${selectionChars.toLocaleString()})` : "Save selection"}
       </button>
       <button
         class="secondary"
@@ -529,10 +490,7 @@
   {#if queue && queue.count > 0}
     <div class="queue-row">
       <span>{queueText(queue)}</span>
-      <button
-        class="link-button"
-        type="button"
-        onclick={() => void drainOutbox()}>Retry now</button
+      <button class="link-button" type="button" onclick={() => void drainOutbox()}>Retry now</button
       >
     </div>
   {/if}
@@ -546,12 +504,272 @@
 
   {#if showOpen}
     <footer class="popup-footer">
-      <button class="link-button" type="button" onclick={openMem2}>
-        Open mem2</button
-      >
-      <button class="link-button" type="button" onclick={openWebSettings}>
-        Account</button
-      >
+      <button class="link-button" type="button" onclick={openMem2}> Open mem2</button>
+      <button class="link-button" type="button" onclick={openWebSettings}> Account</button>
     </footer>
   {/if}
 </main>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+
+  header strong {
+    letter-spacing: 0.02em;
+  }
+
+  main {
+    padding: 14px 16px 18px;
+  }
+
+  .url {
+    margin: 0 0 4px;
+    color: var(--dim);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .connection {
+    margin: 0 0 10px;
+    color: var(--dim);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .connection.err {
+    padding: 8px 10px;
+    border: 1px solid #5c2e2e;
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--err);
+  }
+
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin: 0 0 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 12px;
+  }
+
+  .callout-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-top: 4px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+
+  .callout.ok {
+    border-color: #2e5c37;
+  }
+
+  .callout.ok .callout-dot {
+    background: var(--ok);
+  }
+
+  .callout.ok strong {
+    color: var(--ok);
+  }
+
+  .callout.skip {
+    border-color: #5c4a2e;
+  }
+
+  .callout.skip .callout-dot {
+    background: #e0b45c;
+  }
+
+  .callout-copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .callout-copy strong {
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .callout-copy span {
+    overflow-wrap: anywhere;
+  }
+
+  .preview {
+    max-height: 190px;
+    overflow: auto;
+    margin: 10px 0 14px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--dim);
+    font:
+      12px/1.5 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .actions.compact {
+    margin-top: 6px;
+  }
+
+  .actions.compact button {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* Popup actions: one primary action, then two equal secondary buttons. The
+     full-width primary keeps the main action from being lost in a wrapped row. */
+  .capture-actions {
+    display: grid;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .capture-actions .primary {
+    width: 100%;
+    padding: 10px 14px;
+  }
+
+  .action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .action-row button {
+    min-width: 0;
+    padding: 8px 10px;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .site {
+    margin: 10px 0 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+
+  .site .meta {
+    margin: 0;
+  }
+
+  .site .actions.compact {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .site .actions.compact button {
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  .status {
+    min-height: 0;
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--panel);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .status.ok {
+    border-color: #2e5c37;
+  }
+
+  .status.err {
+    border-color: #5c2e2e;
+  }
+
+  .queue-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 12px;
+  }
+
+  .queue-row span {
+    min-width: 0;
+  }
+
+  .popup-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .popup-footer .link-button {
+    font-size: 12px;
+  }
+
+  .last {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+
+  .last h2 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    color: var(--dim);
+    font-weight: 600;
+  }
+
+  .last .meta {
+    margin: 0;
+  }
+
+  .ok {
+    color: var(--ok);
+  }
+
+  .err {
+    color: var(--err);
+  }
+</style>

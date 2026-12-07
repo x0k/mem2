@@ -60,10 +60,7 @@ function isItem(value: unknown): value is QueueItem {
   if (!value || typeof value !== "object") return false;
   const item = value as Record<string, unknown>;
   return Boolean(
-    item.payload &&
-      typeof item.payload === "object" &&
-      typeof item.key === "string" &&
-      item.key,
+    item.payload && typeof item.payload === "object" && typeof item.key === "string" && item.key,
   );
 }
 
@@ -132,11 +129,7 @@ export async function enqueue(entry: EnqueueEntry): Promise<QueueItem> {
   // Keep the old key when the request is byte-for-byte the same: the server may
   // have accepted it before the response was lost, and a replay must not create
   // a second document. A changed body gets a fresh key.
-  if (
-    previous &&
-    previous.payload &&
-    previous.payload.body === payload.body
-  ) {
+  if (previous && previous.payload && previous.payload.body === payload.body) {
     item.key = previous.key;
   }
 
@@ -159,10 +152,7 @@ export async function removeQueued(id: string): Promise<void> {
 
 /// Adds one failure to an item and moves it into the future. Returns the updated
 /// item, or null when it was already removed.
-export async function markRetry(
-  id: string,
-  error: unknown,
-): Promise<QueueItem | null> {
+export async function markRetry(id: string, error: unknown): Promise<QueueItem | null> {
   const items = await readQueue();
   const item = items.find((entry) => entry.id === id);
   if (!item) return null;
@@ -185,9 +175,7 @@ export async function dueQueue(now = Date.now()): Promise<QueueItem[]> {
 
 export async function queueInfo(): Promise<QueueInfo> {
   const items = await readQueue();
-  const nextAt = items.length
-    ? Math.min(...items.map((item) => Number(item.nextAt) || 0))
-    : null;
+  const nextAt = items.length ? Math.min(...items.map((item) => Number(item.nextAt) || 0)) : null;
   const block = await readAuthBlock();
   return {
     count: items.length,

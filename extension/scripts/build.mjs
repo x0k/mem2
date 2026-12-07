@@ -15,7 +15,9 @@ import { watch } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import Icons from "unplugin-icons/vite";
 import { build } from "vite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,6 +29,10 @@ const staticFiles = ["popup.html", "options.html", "style.css"];
 // process alive. Chrome still has to reload the extension itself: see
 // extension/README.md.
 const watching = process.argv.includes("--watch");
+// A development build is marked with a `[dev]` title prefix so it cannot be
+// confused with an installed release when both are loaded. `--watch` (the
+// `dev` script) implies it; `--dev` marks a one-off build.
+const dev = watching || process.argv.includes("--dev");
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -42,9 +48,17 @@ for (const entry of entries) {
     // for other bundlers; pin the value to the production branch.
     define: {
       "process.env.NODE_ENV": JSON.stringify("production"),
+      // Lets the worker prefix its toolbar tooltip the same way as the
+      // manifest. Tests do not define it, so they see the release name.
+      __MEM2_DEV__: JSON.stringify(dev),
     },
     plugins: svelteEntries.has(entry)
-      ? [svelte({ configFile: resolve(root, "svelte.config.js") })]
+      ? [
+          svelte({ configFile: resolve(root, "svelte.config.js") }),
+          // Icons are compiled on demand from the installed iconify JSON set,
+          // so the page bundles stay self-contained (no runtime icon font).
+          Icons({ compiler: "svelte" }),
+        ]
       : [],
     build: {
       outDir: dist,
@@ -66,9 +80,22 @@ for (const entry of entries) {
   });
 }
 
+function devTitle(title) {
+  return dev ? `[dev] ${title}` : title;
+}
+
 async function copyStatic() {
   for (const file of staticFiles) {
-    await copyFile(resolve(root, "src", file), resolve(dist, file));
+    if (dev && file.endsWith(".html")) {
+      // Prefix the tab title so a development options/popup page is obvious too.
+      const html = await readFile(resolve(root, "src", file), "utf8");
+      await writeFile(
+        resolve(dist, file),
+        html.replace(/<title>(.*?)<\/title>/, (_, title) => `<title>${devTitle(title)}</title>`),
+      );
+    } else {
+      await copyFile(resolve(root, "src", file), resolve(dist, file));
+    }
   }
 
   // The toolbar icon is the docs favicon plus a small status dot. The manifest
@@ -79,6 +106,11 @@ async function copyStatic() {
 
   const manifest = JSON.parse(await readFile(resolve(root, "src", "manifest.json"), "utf8"));
   const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+  // The toolbar tooltip also uses `default_title`, so it needs the prefix too.
+  manifest.name = devTitle(manifest.name);
+  if (manifest.action?.default_title) {
+    manifest.action.default_title = devTitle(manifest.action.default_title);
+  }
   // Chrome accepts 1-4 dot-separated integers and rejects SemVer pre-release
   // suffixes, so a pre-release build uses its base version in the manifest.
   manifest.version = version.split(/[-+]/)[0];

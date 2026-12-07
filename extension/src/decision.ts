@@ -16,12 +16,7 @@
 // document, so they skip this stage entirely.
 
 import { qualitySummary } from "./quality";
-import type {
-  CaptureDecision,
-  Decision,
-  PageDocument,
-  Settings,
-} from "./types";
+import type { CaptureDecision, Decision, PageDocument, Settings } from "./types";
 
 const CACHE_KEY = "mem2.decisions";
 const CACHE_TTL = 6 * 60 * 60 * 1000;
@@ -36,11 +31,8 @@ interface CacheEntry {
 const memoryCache = new Map<string, CacheEntry>();
 
 function resultOf(body: unknown): Decision {
-  const value =
-    body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  const decision = ["keep", "skip", "unsure"].includes(
-    String(value.decision || ""),
-  )
+  const value = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const decision = ["keep", "skip", "unsure"].includes(String(value.decision || ""))
     ? (value.decision as CaptureDecision)
     : "unsure";
   return {
@@ -52,15 +44,10 @@ function resultOf(body: unknown): Decision {
 /// The URL sent with a decision. Query strings often carry search terms, tokens
 /// or article ids; the path is enough for a capture judgement.
 export function decisionUrl(
-  page:
-    | { canonicalUrl?: string; url?: string }
-    | null
-    | undefined,
+  page: { canonicalUrl?: string; url?: string } | null | undefined,
 ): string {
   try {
-    const url = new URL(
-      String((page && (page.canonicalUrl || page.url)) || ""),
-    );
+    const url = new URL(String((page && (page.canonicalUrl || page.url)) || ""));
     if (url.protocol !== "http:" && url.protocol !== "https:") return "";
     url.hash = "";
     url.search = "";
@@ -145,9 +132,7 @@ export async function decideCapture(
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(settings.apiKey
-          ? { authorization: `Bearer ${settings.apiKey}` }
-          : {}),
+        ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
       },
       body: JSON.stringify({
         url,

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+
 import { decisionUrl, _resultOf } from "../src/decision";
 
 describe("decisionUrl", () => {
   it("strips the query string and fragment", () => {
-    expect(
-      decisionUrl({ url: "https://example.com/article?q=secret#section" }),
-    ).toBe("https://example.com/article");
+    expect(decisionUrl({ url: "https://example.com/article?q=secret#section" })).toBe(
+      "https://example.com/article",
+    );
   });
 
   it("prefers the canonical URL", () => {

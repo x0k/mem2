@@ -5,6 +5,7 @@
 // which the extension CSP would reject.
 
 import { mount } from "svelte";
+
 import Options from "./Options.svelte";
 
 const target = document.getElementById("app");

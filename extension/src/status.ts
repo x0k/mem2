@@ -8,13 +8,7 @@
 
 import type { Verdict } from "./types";
 
-export type ActionStatus =
-  | "off"
-  | "ready"
-  | "skip"
-  | "queued"
-  | "captured"
-  | "error";
+export type ActionStatus = "off" | "ready" | "skip" | "queued" | "captured" | "error";
 
 export interface ActionState {
   status: ActionStatus;
@@ -43,7 +37,10 @@ const GRAY = "#6b7280";
 const AMBER = "#f59e0b";
 const RED = "#ef4444";
 
-const NAME = "mem2 Capture";
+// `__MEM2_DEV__` is replaced at build time. Tests and normal builds leave it
+// undefined, so the release name is used.
+const NAME =
+  typeof __MEM2_DEV__ !== "undefined" && __MEM2_DEV__ ? "[dev] mem2 Capture" : "mem2 Capture";
 
 /** The icon paths for one status, in every size Chrome may ask for. */
 export function actionIcon(status: ActionStatus): Record<string, string> {
@@ -73,26 +70,17 @@ export function offStatus(detail: string): ActionState {
 }
 
 /** The page passed the local rules and will be captured when it finishes loading. */
-export function readyStatus(
-  detail = "this page qualifies for automatic capture",
-): ActionState {
+export function readyStatus(detail = "this page qualifies for automatic capture"): ActionState {
   return state("ready", detail, "", GREEN);
 }
 
 /** A local rule or the page itself said not to capture. */
 export function skippedStatus(reason: string): ActionState {
-  return state(
-    "skip",
-    `this page will not be captured automatically: ${reason}`,
-    "–",
-    GRAY,
-  );
+  return state("skip", `this page will not be captured automatically: ${reason}`, "–", GRAY);
 }
 
 /** The capture is in the outbox and will be retried when the server is reachable. */
-export function queuedStatus(
-  detail = "saved to the outbox; waiting to sync",
-): ActionState {
+export function queuedStatus(detail = "saved to the outbox; waiting to sync"): ActionState {
   return state("queued", detail, "…", AMBER);
 }
 
@@ -146,7 +134,5 @@ export function pageStatus(input: PageStatusInput): ActionState {
   if (input.verdict && input.verdict.allowed) {
     return readyStatus();
   }
-  return skippedStatus(
-    input.verdict?.reason || "not eligible for automatic capture",
-  );
+  return skippedStatus(input.verdict?.reason || "not eligible for automatic capture");
 }

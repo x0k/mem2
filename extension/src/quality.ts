@@ -34,7 +34,14 @@ export function assessQuality(
     return { ok: true, reason: "", chars, root, density, paragraphs };
   }
   if (chars === 0) {
-    return { ok: false, reason: "no readable text", chars, root, density, paragraphs };
+    return {
+      ok: false,
+      reason: "no readable text",
+      chars,
+      root,
+      density,
+      paragraphs,
+    };
   }
   if (quality.password) {
     return {

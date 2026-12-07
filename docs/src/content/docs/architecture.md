@@ -311,7 +311,7 @@ after the candidate legs, so it behaves the same in text, semantic and hybrid mo
 ## Capture decisions
 
 Automatic capture is a policy question, and the browser answers most of it without
-the server: user filters, optional site registries uploaded by the user, a
+the server: user filters, optional site lists uploaded by the user, a
 readability gate and the recapture window. No site list is bundled. `POST /decide`
 is the second stage for candidates that survive those gates.
 

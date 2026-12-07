@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import {
   buildYouTubeDocument,
   canonicalWatchUrl,
@@ -10,9 +11,7 @@ import {
 
 describe("YouTube URLs", () => {
   it("recognises YouTube hosts", () => {
-    expect(isYouTubeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(
-      true,
-    );
+    expect(isYouTubeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
     expect(isYouTubeUrl("https://example.com/watch?v=dQw4w9WgXcQ")).toBe(false);
     expect(isYouTubeUrl("not a url")).toBe(false);
   });
@@ -28,9 +27,7 @@ describe("YouTube URLs", () => {
   });
 
   it("builds one canonical watch URL", () => {
-    expect(canonicalWatchUrl("dQw4w9WgXcQ")).toBe(
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    );
+    expect(canonicalWatchUrl("dQw4w9WgXcQ")).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
   });
 });
 
@@ -89,8 +86,6 @@ describe("buildYouTubeDocument", () => {
       videoId: "dQw4w9WgXcQ",
       error: "no caption track is available",
     });
-    expect(doc.body).toContain(
-      "Transcript: unavailable — no caption track is available.",
-    );
+    expect(doc.body).toContain("Transcript: unavailable — no caption track is available.");
   });
 });

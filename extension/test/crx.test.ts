@@ -1,9 +1,5 @@
-import {
-  createHash,
-  createPublicKey,
-  generateKeyPairSync,
-  verify,
-} from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { extensionId, packCrx, publicKeyBase64 } from "../scripts/crx.mjs";
@@ -89,9 +85,7 @@ describe("CRX3 packer", () => {
 
     const id = createHash("sha256").update(spki).digest().subarray(0, 16);
     const alphabet = "abcdefghijklmnop";
-    const expected = [...id]
-      .map((byte) => alphabet[byte >> 4] + alphabet[byte & 0x0f])
-      .join("");
+    const expected = [...id].map((byte) => alphabet[byte >> 4] + alphabet[byte & 0x0f]).join("");
     expect(extensionId(privateKey)).toBe(expected);
     expect(extensionId(privateKey)).toMatch(/^[a-p]{32}$/);
   });

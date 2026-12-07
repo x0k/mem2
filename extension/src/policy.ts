@@ -29,12 +29,7 @@
 // keyboard shortcut can still capture it manually.
 
 import { compilePattern, parseUrl } from "./settings";
-import type {
-  CompiledRegistry,
-  PolicyVerdict,
-  Registry,
-  UrlPatternInput,
-} from "./types";
+import type { CompiledRegistry, PolicyVerdict, Registry, UrlPatternInput } from "./types";
 
 export const REGISTRIES_KEY = "mem2.registries";
 export const MAX_REGISTRY_PATTERNS = 5000;
@@ -86,9 +81,7 @@ function normalizePattern(entry: unknown): UrlPatternInput | null {
   }
 
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-    throw new Error(
-      "Every pattern must be a string or a URLPattern object.",
-    );
+    throw new Error("Every pattern must be a string or a URLPattern object.");
   }
   const object = entry as Record<string, unknown>;
   const keys = Object.keys(object);
@@ -104,9 +97,7 @@ function normalizePattern(entry: unknown): UrlPatternInput | null {
       throw new Error(`URLPattern field ${key} must be a string.`);
     }
     if (value.length > 2_048) {
-      throw new Error(
-        `URLPattern field ${key} is longer than 2048 characters.`,
-      );
+      throw new Error(`URLPattern field ${key} is longer than 2048 characters.`);
     }
   }
   if (!compilePattern(object)) {
@@ -200,10 +191,7 @@ export function parseStoredRegistry(value: unknown): {
 
 /// A registry parsed from the file plus the storage fields the options page and
 /// the worker need.
-export function registryFromFile(
-  value: unknown,
-  fileName: string,
-): Registry {
+export function registryFromFile(value: unknown, fileName: string): Registry {
   const name = String(fileName || "")
     .replace(/^.*[\\/]/, "")
     .replace(/\.json$/i, "")

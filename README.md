@@ -35,7 +35,7 @@ and select `extension/dist/`. Enter the server URL and an API key created under
 
 - **Browser extension, mem2 Capture** (`extension/`) — a Manifest V3 extension
   for Chromium browsers. It captures pages, selections, highlights and YouTube
-  transcripts, with URLPattern filters, optional site registries, a readability
+  transcripts, with URLPattern filters, optional site lists, a readability
   gate and a recapture window. See [`extension/README.md`](extension/README.md)
   for the filters and the popup overrides.
 - **Scripts and other clients** — anything that can send JSON:
