@@ -249,7 +249,7 @@ jobs:
             echo "CHANGELOG.md has no content for $version" >&2
             exit 1
           fi
-          cat RELEASE_CHANGELOG.md .github/release-notes.md > RELEASE_NOTES.md
+          { cat RELEASE_CHANGELOG.md; echo; cat .github/release-notes.md; } > RELEASE_NOTES.md
       - name: Tag the merge commit
         if: github.event_name == 'pull_request'
         run: |

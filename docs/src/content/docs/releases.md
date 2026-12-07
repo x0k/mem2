@@ -30,6 +30,11 @@ Choose the change type and write a short summary. Knope creates a Markdown file
 in `.changeset/`; commit it with the change. You can add as much detail below the
 heading as the change needs.
 
+Change files are normal Markdown, so you can hard-wrap paragraphs for review.
+Before a release, Knope runs `scripts/normalize-changesets.mjs`, which joins
+soft-wrapped prose so GitHub does not turn each source line into a hard break.
+Run `pnpm run release:normalize` to apply the same formatting locally.
+
 The type controls both the version bump and the changelog section:
 
 | Type | Changelog section | Bump before `1.0` | Bump from `1.0` |
@@ -168,7 +173,8 @@ share the same id and switching between them keeps settings.
 Knope turns the pending change files into a version section, so the change
 files should read like release notes, not like commit messages. Breaking
 changes, configuration changes and backend/auth/tag/migration changes are
-called out under their own headings.
+called out under their own headings. Each entry also links to the pull request,
+commit and author that introduced it.
 
 Release notes on GitHub combine that section with
 [`.github/release-notes.md`](https://github.com/x0k/mem2/blob/main/.github/release-notes.md),

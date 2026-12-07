@@ -6,8 +6,10 @@
   "scripts": {
     "release:check": "knope check --dry-run",
     "release:document": "knope document-change",
+    "release:normalize": "node scripts/normalize-changesets.mjs",
     "release:prepare": "knope prepare",
     "release:prepare-pr": "knope prepare-release",
-    "release:tag": "knope tag"
+    "release:tag": "knope tag",
+    "test:scripts": "node --test scripts/*.test.mjs"
   }
 }
