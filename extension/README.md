@@ -29,7 +29,7 @@ anything in `extension/src/`. Release archives contain the same files; unzip
 publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 [Releases](/releases/#signed-crx). For development,
 `pnpm --filter mem2-extension run verify` runs the `oxfmt` check, type-checks and
-lints the sources, builds the bundle and runs the Vitest suite. Node 24 or newer
+lints the sources, builds the bundle and runs the Vitest suite. Node 26 or newer
 is required for the tests, which use the built-in `URLPattern`.
 
 ## Develop

@@ -4,7 +4,7 @@
 # server/build.rs. Keeping it in its own stage means pnpm dependencies are cached
 # separately from Cargo's, and the runtime image still contains one process and no
 # assets.
-FROM node:22-bookworm-slim AS web
+FROM node:26-bookworm-slim AS web
 
 WORKDIR /src
 RUN npm install -g pnpm@12.9.0
