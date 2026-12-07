@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "mem2 Capture",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Capture the pages you read into your mem2 instance.",
   "permissions": ["scripting", "storage", "unlimitedStorage", "contextMenus", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],
