@@ -4,6 +4,7 @@
   import Button from "#lib/components/Button.svelte";
   import KeysPanel from "#lib/components/KeysPanel.svelte";
   import Panel from "#lib/components/Panel.svelte";
+  import { askConfirm } from "#lib/confirm.svelte.ts";
   import { beginOidcLogin } from "#lib/oidc.ts";
   import { createQuery } from "#lib/task.svelte.ts";
   import type { Health, Me } from "#lib/types.ts";
@@ -30,6 +31,9 @@
   let signingIn = $state(false);
   let loginError = $state("");
   let sessionError = $state("");
+  let deletingAll = $state(false);
+  let deleteAllError = $state("");
+  let deleteAllResult = $state("");
 
   async function signInWithToken(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
@@ -67,6 +71,31 @@
     } catch (problem) {
       loginError = failureText({ reason: "error", error: problem });
       signingIn = false;
+    }
+  }
+
+  async function deleteAll(): Promise<void> {
+    const confirmed = await askConfirm(
+      "Delete every memory you captured? This removes all documents, chunks, embeddings and tags from this account. It cannot be undone.",
+      {
+        title: "Delete all memories",
+        confirmLabel: "Delete everything",
+        danger: true,
+      },
+    );
+    if (!confirmed) return;
+    deletingAll = true;
+    deleteAllError = "";
+    deleteAllResult = "";
+    try {
+      const result = await api<{ deleted: number }>("/documents", { method: "DELETE" });
+      const noun = result.deleted === 1 ? "memory" : "memories";
+      deleteAllResult = `Deleted ${result.deleted} ${noun}.`;
+      healthQuery.run();
+    } catch (problem) {
+      deleteAllError = failureText({ reason: "error", error: problem });
+    } finally {
+      deletingAll = false;
     }
   }
 </script>
@@ -174,5 +203,24 @@
         </tbody>
       </table>
     </div>
+  {/if}
+</Panel>
+
+<Panel>
+  <h2 class="text-lg font-semibold">Danger zone</h2>
+  <p class="text-muted mt-2 text-sm leading-6">
+    Remove every memory captured by this account: documents, chunks, embeddings, tags and capture
+    history. Other users and your API keys are not affected. This cannot be undone.
+  </p>
+  <div class="mt-3 flex flex-wrap items-center gap-2">
+    <Button variant="danger" onclick={deleteAll} disabled={deletingAll}>
+      {deletingAll ? "Deleting…" : "Delete all memories"}
+    </Button>
+  </div>
+  {#if deleteAllError}
+    <div class="mt-3"><Alert variant="error">{deleteAllError}</Alert></div>
+  {/if}
+  {#if deleteAllResult}
+    <div class="mt-3"><Alert variant="success">{deleteAllResult}</Alert></div>
   {/if}
 </Panel>

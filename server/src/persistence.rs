@@ -103,6 +103,9 @@ pub trait Store: TextIndex + VectorIndex {
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>>;
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>>;
+    /// Deletes every document owned by `user_id`, with their chunks, vectors,
+    /// tags and idempotency records. Returns the number of documents removed.
+    async fn delete_all_documents(&self, user_id: i64) -> Result<u64>;
     async fn requeue_user(&self, user_id: i64) -> Result<usize>;
     async fn counts(&self) -> Result<Counts>;
 

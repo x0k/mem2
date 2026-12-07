@@ -50,6 +50,7 @@ paths still answer `404`.
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until` and `tag` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
+| `DELETE /documents` | Delete every document owned by the caller, with their derived rows; returns `{"deleted": n}`. |
 | `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |
 | `GET /api/session` | Rotate and return the CSRF token for an existing session. |
 | `DELETE /api/session` | Delete the server-side session and clear the cookie. |

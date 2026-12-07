@@ -355,6 +355,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
 | `GET /taxonomy`, `PUT /taxonomy` | auth | read or replace the caller's tag kinds and variants |
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200, same filters as `/search` |
+| `DELETE /documents` | auth | remove the caller's whole archive |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
 | `GET /api/session` | open | rotate and return the CSRF token for an existing session |

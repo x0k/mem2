@@ -1149,6 +1149,35 @@ pub fn delete_document(conn: &Connection, user_id: i64, id: &str) -> Result<Opti
     Ok(Some(seq))
 }
 
+/// Deletes every document one user owns, with its chunks, vectors, FTS rows,
+/// tags and idempotency records. Other users are left untouched.
+pub fn delete_all_documents(conn: &Connection, user_id: i64) -> Result<u64> {
+    let tx = conn.unchecked_transaction().context("begin delete all")?;
+    tx.execute(
+        "DELETE FROM document_fts WHERE rowid IN (
+             SELECT seq FROM document WHERE user_id = ?1
+         )",
+        [user_id],
+    )
+    .context("delete fts rows")?;
+    tx.execute(
+        "DELETE FROM chunk_vec WHERE chunk_id IN (
+             SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id
+             WHERE d.user_id = ?1
+         )",
+        [user_id],
+    )
+    .context("delete vector rows")?;
+    tx.execute("DELETE FROM idempotency WHERE user_id = ?1", [user_id])
+        .context("delete idempotency records")?;
+    // Chunks and document tags cascade from the document rows.
+    let deleted = tx
+        .execute("DELETE FROM document WHERE user_id = ?1", [user_id])
+        .context("delete document rows")?;
+    tx.commit().context("commit delete all")?;
+    Ok(deleted as u64)
+}
+
 /// Requeues one user's chunks and empties their vectors, for a model or dimension
 /// change. Other users' work is left alone.
 pub fn requeue_user(conn: &Connection, user_id: i64) -> Result<usize> {
