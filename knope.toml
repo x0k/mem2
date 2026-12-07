@@ -29,6 +29,18 @@ extra_changelog_sections = [
 [changes]
 ignore_conventional_commits = true
 
+# Link each entry to the pull request, commit and author that introduced it.
+# The fallback templates keep uncommitted or non-PR changes readable.
+[release_notes]
+change_templates = [
+  "### $summary\n\n$details\n\n_By [@$pr_author_login](https://github.com/$pr_author_login) in [#$pr_number](https://github.com/x0k/mem2/pull/$pr_number) ([`$commit_hash`](https://github.com/x0k/mem2/commit/$commit_hash))._",
+  "- $summary ([#$pr_number](https://github.com/x0k/mem2/pull/$pr_number), [`$commit_hash`](https://github.com/x0k/mem2/commit/$commit_hash)) by [@$pr_author_login](https://github.com/$pr_author_login)",
+  "### $summary\n\n$details\n\n_By $commit_author_name ([`$commit_hash`](https://github.com/x0k/mem2/commit/$commit_hash))._",
+  "- $summary by $commit_author_name ([`$commit_hash`](https://github.com/x0k/mem2/commit/$commit_hash))",
+  "### $summary\n\n$details",
+  "- $summary",
+]
+
 # `knope check --dry-run` validates the config and that every manifest agrees.
 [[workflows]]
 name = "check"
@@ -50,6 +62,10 @@ type = "CreateChangeFile"
 name = "prepare"
 
 [[workflows.steps]]
+type = "Command"
+command = "node scripts/normalize-changesets.mjs"
+
+[[workflows.steps]]
 type = "PrepareRelease"
 
 # `knope prepare-release` is what CI runs on every push to main: it does the
@@ -61,6 +77,10 @@ name = "prepare-release"
 [[workflows.steps]]
 type = "Command"
 command = "git switch -C release"
+
+[[workflows.steps]]
+type = "Command"
+command = "node scripts/normalize-changesets.mjs"
 
 [[workflows.steps]]
 type = "PrepareRelease"
@@ -85,7 +105,7 @@ base = "main"
 template = "chore: release $version"
 
 [workflows.steps.body]
-template = "Merging this pull request releases v$version.\n\n$changelog"
+template = "Merging this pull request releases **v$version**.\n\n$changelog"
 
 # `knope tag` creates vX.Y.Z for the prepared version. Pushing that tag is the
 # manual fallback; normally the merged release pull request creates it.
