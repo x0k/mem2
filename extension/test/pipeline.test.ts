@@ -72,6 +72,66 @@ describe("defaultPipeline", () => {
     const pipeline = defaultPipeline();
     expect(parsePipeline(pipeline)).toEqual(pipeline);
   });
+
+  it("routes sites without empty no-op filters", () => {
+    const pipeline = defaultPipeline();
+    const kinds = pipeline.nodes.map((entry) => entry.kind);
+    expect(kinds).toContain("switch");
+    expect(kinds).not.toContain("url");
+    expect(kinds).not.toContain("registry");
+    const siteSwitch = pipeline.nodes.find((entry) => entry.kind === "switch");
+    expect(siteSwitch?.cases?.map((entry) => entry.id)).toEqual(["youtube"]);
+    expect(
+      pipeline.edges.some(
+        (entry) =>
+          entry.source === siteSwitch?.id && entry.sourceHandle === "default",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("switch validation", () => {
+  it("requires an Other edge on every switch", () => {
+    const pipeline: Pipeline = {
+      version: 1,
+      nodes: [
+        node("entry", "entry"),
+        node("switch", "switch", {
+          cases: [
+            { id: "video", label: "Video", patterns: ["*://*.youtube.com/*"] },
+          ],
+        }),
+        node("capture", "capture"),
+      ],
+      edges: [
+        edge("entry", "out", "switch"),
+        edge("switch", "case-video", "capture"),
+      ],
+    };
+    expect(validatePipeline(pipeline)).toContain(
+      "The switch node switch needs an Other edge.",
+    );
+  });
+
+  it("rejects duplicate case ids", () => {
+    expect(() =>
+      parsePipeline({
+        version: 1,
+        nodes: [
+          {
+            id: "switch",
+            kind: "switch",
+            position: { x: 0, y: 0 },
+            cases: [
+              { id: "same", patterns: ["*://a.example/*"] },
+              { id: "same", patterns: ["*://b.example/*"] },
+            ],
+          },
+        ],
+        edges: [],
+      }),
+    ).toThrow(/Duplicate switch case id/);
+  });
 });
 
 describe("runPipeline", () => {
@@ -164,6 +224,104 @@ describe("runPipeline", () => {
         })
       ).action,
     ).toBe("skip");
+  });
+
+  it("keeps YouTube on its own default branch", async () => {
+    const pipeline = defaultPipeline();
+    const context = { settings: settings(pipeline), registries: [] };
+    const video = await runPipeline(pipeline, {
+      ...context,
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+    });
+    const videoSteps = video.steps.map((step) => step.nodeId);
+    expect(videoSteps).toContain("youtube");
+    expect(videoSteps).not.toContain("quality");
+    expect(videoSteps).not.toContain("decision");
+
+    const article = await runPipeline(pipeline, {
+      ...context,
+      url: "https://example.com/an-article",
+    });
+    const articleSteps = article.steps.map((step) => step.nodeId);
+    expect(articleSteps).toContain("quality");
+    expect(articleSteps).not.toContain("youtube");
+  });
+
+  it("routes through a switch by first matching case and default", async () => {
+    const pipeline: Pipeline = {
+      version: 1,
+      nodes: [
+        node("entry", "entry"),
+        node("switch", "switch", {
+          cases: [
+            {
+              id: "video",
+              label: "YouTube",
+              patterns: ["*://*.youtube.com/*"],
+            },
+          ],
+        }),
+        node("video", "capture"),
+        node("other", "capture"),
+        node("skip", "skip"),
+      ],
+      edges: [
+        edge("entry", "out", "switch"),
+        edge("switch", "case-video", "video"),
+        edge("switch", "default", "other"),
+      ],
+    };
+    const context = { settings: settings(pipeline), registries: [] };
+    const video = await runPipeline(pipeline, {
+      ...context,
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    });
+    expect(video.action).toBe("capture");
+    expect(video.steps.map((step) => step.nodeId)).toContain("video");
+    const other = await runPipeline(pipeline, {
+      ...context,
+      url: "https://example.com/article",
+    });
+    expect(other.action).toBe("capture");
+    expect(other.steps.map((step) => step.nodeId)).toContain("other");
+  });
+
+  it("lets the first switch case win", async () => {
+    const pipeline: Pipeline = {
+      version: 1,
+      nodes: [
+        node("entry", "entry"),
+        node("switch", "switch", {
+          cases: [
+            {
+              id: "narrow",
+              label: "Articles",
+              patterns: ["*://example.com/article/*"],
+            },
+            {
+              id: "wide",
+              label: "Everything on the site",
+              patterns: ["*://example.com/*"],
+            },
+          ],
+        }),
+        node("first", "capture"),
+        node("second", "capture"),
+      ],
+      edges: [
+        edge("entry", "out", "switch"),
+        edge("switch", "case-narrow", "first"),
+        edge("switch", "case-wide", "second"),
+        edge("switch", "default", "second"),
+      ],
+    };
+    const outcome = await runPipeline(pipeline, {
+      settings: settings(pipeline),
+      url: "https://example.com/article/one",
+      registries: [],
+    });
+    expect(outcome.steps.map((step) => step.nodeId)).toContain("first");
+    expect(outcome.steps.map((step) => step.nodeId)).not.toContain("second");
   });
 
   it("runs page-dependent nodes only when the page is available", async () => {

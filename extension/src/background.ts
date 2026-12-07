@@ -738,9 +738,9 @@ function hostRulesFor(host: string): string[] {
 }
 
 /// Adds or removes a host rule on every URL rule node in the pipeline. Block
-/// rules are written to block nodes; allow rules go to allow nodes and to the
-/// registry override list, which keeps "Always allow" useful in the default
-/// everything-except-the-blocklist graph where there is no allow node.
+/// rules are written to block nodes and create one when the graph has none;
+/// allow rules go to allow nodes and site-list overrides, creating a Site list
+/// node when the graph has nowhere to store the override.
 async function setSiteRule(
   tabId: number,
   action: "allow" | "block",

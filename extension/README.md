@@ -41,8 +41,12 @@ pnpm --filter mem2-extension run dev   # or `mk extd` at the repository root
 ```
 
 It rebuilds `extension/dist/` when a TypeScript or Svelte file changes, and
-recopies the HTML, CSS, icons and manifest when those change. Chrome has no
-extension hot reload, so what to reload depends on what changed:
+recopies the HTML, CSS, icons and manifest when those change. A watch build is
+marked **`[dev] mem2 Capture`** in the manifest, the toolbar tooltip and the
+page titles, so it stays distinguishable from an installed release. Use
+`node scripts/build.mjs --dev` for a one-off development build with the same
+marker. Chrome has no extension hot reload, so what to reload depends on what
+changed:
 
 - **Popup or options** — close and reopen the popup, or reload the options tab.
   The rebuilt page bundle is picked up by the tab; the extension itself does not
@@ -63,18 +67,22 @@ right-click the page and choose **Inspect**.
 
 ## Configure
 
-Open the extension's **Settings**, enter the mem2 base URL
-(`http://127.0.0.1:8799` by default) and an API key, then **Save**.
+Open the extension's **Settings**, choose the **Connection** tab, enter the mem2
+base URL (`http://127.0.0.1:8799` by default) and an API key, then **Save**.
+Settings are grouped into tabs: Connection, Capture, Backup and About. The
+Capture tab holds both the automatic-capture switch and timing, and the pipeline
+editor below them.
 
 Create the key in the mem2 web UI under **Settings → API keys**. It is an extension credential:
 it can capture and search, but it cannot list, mint or revoke other keys. That
 is why the extension does not use `MEM2_TOKEN` or a browser session.
 
 Use the URL you would open in a browser, for example `https://mem.example`.
-Keep the key out of the URL. **Test connection** calls `/health` and `/api/me`,
-so it reports the schema version, document count and which user the key belongs
-to, and it says so if the key was rejected. **Open Settings** goes straight to the
-key page on the configured server.
+Keep the key out of the URL. **Test connection** calls `/health` and `/api/me`
+and shows a Connected card with the schema version, document count and the user
+the key belongs to; a rejected key is reported in place, with a failed card and
+a toast. **Create API key** goes straight to the key page on the configured
+server.
 
 Automatic capture needs access to every http(s) page, so that permission is
 granted at install time. The API key is stored with `chrome.storage.local` in
@@ -88,31 +96,38 @@ graph is validated before it replaces the current one.
 
 ## Capture pipeline
 
-Automatic capture is a small graph, edited under **Automatic capture** in
-Settings. It is drawn with
-[SvelteFlow](https://svelteflow.dev) and stored with the rest of the settings in
-`chrome.storage.local`. A fresh install starts with the same behaviour as the old
-filter form:
+Automatic capture is a small graph, edited on the **Capture** tab in Settings
+below the timing controls. It is drawn with [SvelteFlow](https://svelteflow.dev)
+and stored with the rest of the settings in `chrome.storage.local`. A fresh
+install starts with a small graph that only contains nodes that do something:
 
 ```
-Page loaded → URL rule: Blocklist → Site registry → YouTube video
-  → Recapture window → Readability → Decision model → Capture
-                                                   ↘ Skip
+Page loaded → Recapture window → Site switch ─ YouTube ──────────────┐
+                                      └ Other → Readability          │
+                                                  → Decision model ─┤
+                                                                     ├→ Capture
+                                                                     └→ Skip
 ```
 
 Each node has named outputs. Drag from an output dot to the next node; a filter
 can send `Pass` and `Fail` to different places, so the graph may branch and the
 paths may merge. The editor refuses to save a graph with a missing required
-output, a cycle, an unusable URL pattern, or no `Capture` terminal. The worker
-waits **Wait before reading** seconds before the first page read, which gives
-client-rendered pages time to settle.
+output, a cycle, an unusable URL pattern, an empty switch case, or no `Capture`
+terminal. The worker waits **Wait before reading** seconds before the first page
+read, which gives client-rendered pages time to settle.
 
 - **URL rule** — full
   [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) strings,
   one per line. A block rule fails matching pages; an allow rule fails pages that
   do not match. An empty allow rule fails every page.
-- **Site registry** — applies an uploaded registry (see below). A registry match
+- **Site switch** — an ordered list of routes, each with a name and URL patterns.
+  The first matching case wins; pages that match no case follow the **Other**
+  output. Use it to give YouTube (or any other site) its own branch. A case with
+  no patterns is dropped on save.
+- **Site list** — applies an uploaded registry (see below). A registry match
   fails the node unless the URL also matches one of the node's override patterns.
+  Upload and remove registries in this node's settings panel; there is no
+  separate Site registries section.
 - **YouTube video** — fails YouTube home, search, channel and other non-video
   pages.
 - **Recapture window** — fails pages already captured within the configured
@@ -132,18 +147,19 @@ graph.
 
 The **Always allow** and **Never capture** buttons in the popup edit the graph
 for the current host. **Never capture** adds the host and its subdomains to every
-block rule. **Always allow** removes them from every block rule and adds them to
-allow rules and registry overrides, which keeps the button useful in the default
-graph where there is no allow rule.
+block rule, and creates a blocklist node when the graph has none. **Always allow**
+removes them from every block rule and adds them to allow rules and site-list
+overrides, creating a Site list node when no place exists to store the override.
 
-### Site registries
+### Site lists (registries)
 
 A registry is a small JSON file for a set of sites, usually a language or region.
-Upload it under **Site registries** in Settings; uploading a file with the same
-name again replaces the previous one. It is stored in the browser profile, never
-bundled with the extension, and can be included in a settings backup. Starter
-lists live in [`registries/`](../registries/) in this repository; they are not
-loaded automatically.
+Add a **Site list** node to the pipeline and upload the file in its settings
+panel; uploading a file with the same name again replaces the previous one. It is
+stored in the browser profile, never bundled with the extension, and can be
+included in a settings backup. Starter lists live in
+[`registries/`](../registries/) in this repository; they are not loaded
+automatically.
 
 ```json
 {
@@ -166,8 +182,8 @@ object or a full URLPattern string. The apex and its subdomains are separate
 patterns: `{ "hostname": "example.com" }` does not match `www.example.com`, so
 list both when you mean both. A registry only removes pages from automatic
 capture; the popup, context menu and keyboard shortcut still capture them
-manually. A URL rule can override a registry rule, and the graph order decides
-which rule runs first.
+manually. A Site list node's override patterns can pass a listed page, and the
+graph order decides which rule runs first.
 
 ### Readability and decisions
 
@@ -326,7 +342,7 @@ cannot be scripted and are never captured.
 | `src/background.ts` | pipeline execution, outbox, site rules, menus, shortcuts. |
 | `src/youtube.ts` | YouTube URL parsing, canonical links, transcript grouping and document building. |
 | `src/popup.html`, `src/popup.ts`, `src/Popup.svelte` | preview, policy/quality verdict, site rules, outbox, last result. |
-| `src/options.html`, `src/options.ts`, `src/Options.svelte` | connection, SvelteFlow pipeline editor, registries, backup, health check. |
+| `src/options.html`, `src/options.ts`, `src/Options.svelte` | tabbed settings page, SvelteFlow pipeline editor, site lists, backup, health check. |
 | `src/PipelineEditor.svelte`, `src/PipelineNode.svelte` | graph editor, node configuration and custom node rendering. |
 | `svelte.config.js` | Svelte compiler options for the popup and options pages. |
 | `src/style.css` | shared dark UI. |

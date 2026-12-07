@@ -43,7 +43,12 @@ const GRAY = "#6b7280";
 const AMBER = "#f59e0b";
 const RED = "#ef4444";
 
-const NAME = "mem2 Capture";
+// `__MEM2_DEV__` is replaced at build time. Tests and normal builds leave it
+// undefined, so the release name is used.
+const NAME =
+  typeof __MEM2_DEV__ !== "undefined" && __MEM2_DEV__
+    ? "[dev] mem2 Capture"
+    : "mem2 Capture";
 
 /** The icon paths for one status, in every size Chrome may ask for. */
 export function actionIcon(status: ActionStatus): Record<string, string> {

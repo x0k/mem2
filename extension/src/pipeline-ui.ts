@@ -4,8 +4,14 @@
 // `pipeline.ts`, not this file, so the SvelteFlow dependency never reaches the
 // MV3 bundle.
 
-import type { Edge, Node } from "@xyflow/svelte";
-import type { Pipeline, PipelineEdge, PipelineNode, PipelineNodeKind } from "./types";
+import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
+import type {
+  Pipeline,
+  PipelineEdge,
+  PipelineNode,
+  PipelineNodeKind,
+  SwitchCase,
+} from "./types";
 
 export interface PipelineNodeData extends Record<string, unknown> {
   node: PipelineNode;
@@ -15,6 +21,7 @@ export type FlowNode = Node<PipelineNodeData>;
 
 export const NODE_KINDS: PipelineNodeKind[] = [
   "url",
+  "switch",
   "registry",
   "youtube",
   "seen",
@@ -38,7 +45,7 @@ const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
   ],
   registry: [
     { id: "pass", label: "Pass" },
-    { id: "fail", label: "Registry" },
+    { id: "fail", label: "Listed" },
   ],
   youtube: [
     { id: "pass", label: "Pass" },
@@ -63,12 +70,21 @@ const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
   ],
 };
 
-export function outputsFor(kind: PipelineNodeKind): OutputHandle[] {
-  return OUTPUTS[kind] || [];
+export function outputsFor(node: PipelineNode): OutputHandle[] {
+  if (node.kind === "switch") {
+    return [
+      ...(node.cases || []).map((entry, index) => ({
+        id: `case-${entry.id}`,
+        label: entry.label || `Case ${index + 1}`,
+      })),
+      { id: "default", label: "Other" },
+    ];
+  }
+  return OUTPUTS[node.kind] || [];
 }
 
-export function hasOutputs(kind: PipelineNodeKind): boolean {
-  return outputsFor(kind).length > 0;
+export function handleLabel(node: PipelineNode, handle: string): string {
+  return outputsFor(node).find((output) => output.id === handle)?.label || handle;
 }
 
 export function kindLabel(kind: PipelineNodeKind): string {
@@ -77,8 +93,10 @@ export function kindLabel(kind: PipelineNodeKind): string {
       return "Page loaded";
     case "url":
       return "URL rule";
+    case "switch":
+      return "Site switch";
     case "registry":
-      return "Site registry";
+      return "Site list";
     case "youtube":
       return "YouTube video";
     case "seen":
@@ -100,6 +118,13 @@ export function nodeLabel(node: PipelineNode): string {
   return node.label || kindLabel(node.kind);
 }
 
+/** True when a node is syntactically valid but cannot change the outcome. */
+export function nodeDoesNothing(node: PipelineNode): boolean {
+  if (node.kind === "url") return !(node.patterns || []).length;
+  if (node.kind === "min-chars") return !(node.minChars || 0);
+  return false;
+}
+
 /** A short line under the node title so the graph is readable when zoomed out. */
 export function nodeSummary(node: PipelineNode): string {
   switch (node.kind) {
@@ -107,14 +132,26 @@ export function nodeSummary(node: PipelineNode): string {
       return "when a page finishes loading";
     case "url": {
       const count = node.patterns?.length || 0;
-      if (!count) return node.action === "allow" ? "empty allowlist" : "no patterns";
+      if (!count) {
+        return node.action === "allow"
+          ? "empty allowlist — does nothing"
+          : "no patterns — does nothing";
+      }
       return `${node.action === "allow" ? "match" : "block"} · ${count} pattern${
         count === 1 ? "" : "s"
       }`;
     }
+    case "switch": {
+      const cases = node.cases || [];
+      if (!cases.length) return "everything goes to Other";
+      const first = cases[0].label || "case 1";
+      return cases.length === 1
+        ? `${first} · rest to Other`
+        : `${cases.length} routes · ${first} first`;
+    }
     case "registry": {
       const count = node.allowPatterns?.length || 0;
-      return count ? `${count} override${count === 1 ? "" : "s"}` : "no overrides";
+      return count ? `${count} override${count === 1 ? "" : "s"}` : "uses your site lists";
     }
     case "youtube":
       return "video pages only";
@@ -138,6 +175,7 @@ export function flowFromPipeline(pipeline: Pipeline): {
   nodes: FlowNode[];
   edges: Edge[];
 } {
+  const byId = new Map(pipeline.nodes.map((node) => [node.id, node]));
   return {
     nodes: pipeline.nodes.map((node) => ({
       id: node.id,
@@ -145,17 +183,32 @@ export function flowFromPipeline(pipeline: Pipeline): {
       position: { ...node.position },
       data: { node: { ...node } },
     })),
-    edges: pipeline.edges.map((edge) => flowEdge(edge)),
+    edges: pipeline.edges.map((edge) => flowEdgeFor(edge, byId.get(edge.source))),
   };
 }
 
-function flowEdge(edge: PipelineEdge): Edge {
+function edgeStyle(handle: string): string {
+  if (handle === "fail" || handle === "skip") return "stroke:#fbbf24";
+  if (handle === "keep" || handle === "pass") return "stroke:#4ade80";
+  if (handle === "unsure") return "stroke:#c4b5fd";
+  return "stroke:#60a5fa";
+}
+
+/** Converts one stored edge to SvelteFlow, with a readable label and colour. */
+export function flowEdgeFor(
+  edge: PipelineEdge,
+  source?: PipelineNode,
+): Edge {
+  const handle = edge.sourceHandle || "";
   return {
     id: edge.id,
     source: edge.source,
     target: edge.target,
-    sourceHandle: edge.sourceHandle || null,
-    label: edge.sourceHandle || undefined,
+    sourceHandle: handle || null,
+    label: source ? handleLabel(source, handle) : handle || undefined,
+    labelStyle: "fill:#cbd5e1;font-size:10px;font-weight:600",
+    style: edgeStyle(handle),
+    markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
   };
 }
 
@@ -189,19 +242,23 @@ export function newNode(
     node.action = "block";
     node.patterns = [];
   }
+  if (kind === "switch") node.cases = [];
   if (kind === "registry") node.allowPatterns = [];
   if (kind === "min-chars" || kind === "quality") node.minChars = 500;
   if (kind === "skip") node.reason = "";
   return node;
 }
 
-/** Trims pattern lists and drops blank lines before validation or saving. */
+/** Trims pattern lists and drops blank or rule-less switch cases on save. */
 export function normalisePipeline(pipeline: Pipeline): Pipeline {
   return {
     ...pipeline,
     nodes: pipeline.nodes.map((node) => {
       if (node.kind === "url") {
         return { ...node, patterns: cleanList(node.patterns) };
+      }
+      if (node.kind === "switch") {
+        return { ...node, cases: cleanCases(node.cases) };
       }
       if (node.kind === "registry") {
         return { ...node, allowPatterns: cleanList(node.allowPatterns) };
@@ -220,4 +277,21 @@ function cleanList(value: string[] | undefined): string[] {
       (value || []).map((entry) => String(entry).trim()).filter(Boolean),
     ),
   ];
+}
+
+function cleanCases(value: SwitchCase[] | undefined): SwitchCase[] {
+  const seen = new Set<string>();
+  const cases: SwitchCase[] = [];
+  for (const entry of value || []) {
+    const patterns = cleanList(entry.patterns);
+    // A case with no patterns can never match; drop it instead of saving a
+    // block that looks configured but does nothing.
+    if (!patterns.length) continue;
+    let id = String(entry.id || "").trim() || `case-${crypto.randomUUID().slice(0, 8)}`;
+    while (seen.has(id)) id = `case-${crypto.randomUUID().slice(0, 8)}`;
+    seen.add(id);
+    const label = String(entry.label || "").trim().slice(0, 80);
+    cases.push({ id, ...(label ? { label } : {}), patterns });
+  }
+  return cases;
 }

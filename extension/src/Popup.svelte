@@ -211,7 +211,7 @@
     } else if (rule.allowedBy) {
       text = `allowed by “${rule.allowedBy}”`;
     } else if (entry.policy && entry.policy.action === "manual") {
-      text = `skipped by the “${entry.policy.registry}” site registry`;
+      text = `skipped by the “${entry.policy.registry}” site list`;
     } else {
       text = "eligible for automatic capture";
     }

@@ -19,11 +19,13 @@ export type UrlTest = (url: string) => boolean;
  * so one node can branch into several paths:
  *
  *   url, registry, youtube, seen, min-chars, quality -> pass | fail
+ *   switch                                           -> case-<id> | default
  *   decision                                         -> keep | skip | unsure
  */
 export type PipelineNodeKind =
   | "entry"
   | "url"
+  | "switch"
   | "registry"
   | "youtube"
   | "seen"
@@ -32,6 +34,13 @@ export type PipelineNodeKind =
   | "decision"
   | "capture"
   | "skip";
+
+/** One ordered case on a `switch` node. The first matching case wins. */
+export interface SwitchCase {
+  id: string;
+  label?: string;
+  patterns: string[];
+}
 
 export interface PipelineNode {
   id: string;
@@ -42,6 +51,8 @@ export interface PipelineNode {
   action?: "allow" | "block";
   /** `url` patterns. Full URLPattern strings, one per entry. */
   patterns?: string[];
+  /** `switch`: ordered site routes. Empty patterns never match. */
+  cases?: SwitchCase[];
   /** `registry`: patterns that override a registry match. */
   allowPatterns?: string[];
   /** `min-chars` and `quality`: character threshold. 0 disables it. */

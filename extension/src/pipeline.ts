@@ -132,6 +132,18 @@ async function evaluateNode(
         ? { handle: "fail", reason: `blocked by ${matched}` }
         : { handle: "pass" };
     }
+    case "switch": {
+      for (const entry of node.cases || []) {
+        const matched = patternMatch(entry.patterns, context.url);
+        if (matched) {
+          return {
+            handle: `case-${entry.id}`,
+            reason: `matched the “${entry.label || entry.id}” route`,
+          };
+        }
+      }
+      return { handle: "default" };
+    }
     case "registry": {
       const policy = policyFor(context.url, context.registries);
       if (policy.action !== "manual") return { handle: "pass", policy };
@@ -139,7 +151,7 @@ async function evaluateNode(
       if (overridden) return { handle: "pass", policy };
       return {
         handle: "fail",
-        reason: `skipped by the site registry “${policy.registry}” — capture manually if needed`,
+        reason: `skipped by the “${policy.registry}” site list — capture manually if needed`,
         policy,
       };
     }
@@ -373,17 +385,117 @@ function withoutRules(existing: string[] | undefined, rules: string[]): string[]
   return (existing || []).filter((pattern) => !remove.has(pattern));
 }
 
+function uniqueNodeId(prefix: string, nodes: PipelineNode[]): string {
+  const used = new Set(nodes.map((node) => node.id));
+  let id = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  while (used.has(id)) id = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  return id;
+}
+
+/**
+ * Inserts a pass/fail filter in front of the entry's current path. The default
+ * graph ships no empty filter nodes, so quick rules from the popup create the
+ * node that stores them: the entry is rewired through it and its fail branch
+ * goes to Skip.
+ */
+function withFilterNode(pipeline: Pipeline, filter: PipelineNode): Pipeline {
+  const entry = pipeline.nodes.find((node) => node.kind === "entry");
+  if (!entry) return pipeline;
+
+  const nodes = [...pipeline.nodes];
+  let edges = [...pipeline.edges];
+
+  let skip = nodes.find((node) => node.kind === "skip");
+  if (!skip) {
+    skip = {
+      id: uniqueNodeId("skip", nodes),
+      kind: "skip",
+      position: { x: entry.position.x, y: entry.position.y + 220 },
+      label: "Skip",
+    };
+    nodes.push(skip);
+  }
+  nodes.push(filter);
+
+  const outEdge = edges.find(
+    (edge) => edge.source === entry.id && (edge.sourceHandle || "out") === "out",
+  );
+  const target =
+    outEdge?.target ||
+    nodes.find((node) => node.kind === "capture")?.id ||
+    skip.id;
+  edges = edges.filter((edge) => edge !== outEdge);
+  edges.push({
+    id: `${entry.id}-out-${filter.id}`,
+    source: entry.id,
+    target: filter.id,
+    sourceHandle: "out",
+  });
+  edges.push({
+    id: `${filter.id}-pass-${target}`,
+    source: filter.id,
+    target,
+    sourceHandle: "pass",
+  });
+  edges.push({
+    id: `${filter.id}-fail-${skip.id}`,
+    source: filter.id,
+    target: skip.id,
+    sourceHandle: "fail",
+  });
+
+  return { ...pipeline, nodes, edges };
+}
+
+function withBlockNode(pipeline: Pipeline, rules: string[]): Pipeline {
+  return withFilterNode(pipeline, {
+    id: uniqueNodeId("block", pipeline.nodes),
+    kind: "url",
+    position: {
+      x: pipelineEntry(pipeline).x,
+      y: pipelineEntry(pipeline).y - 190,
+    },
+    label: "Blocklist",
+    action: "block",
+    patterns: [...rules],
+  });
+}
+
+function withRegistryNode(pipeline: Pipeline, rules: string[]): Pipeline {
+  return withFilterNode(pipeline, {
+    id: uniqueNodeId("registry", pipeline.nodes),
+    kind: "registry",
+    position: {
+      x: pipelineEntry(pipeline).x,
+      y: pipelineEntry(pipeline).y + 190,
+    },
+    label: "Site list",
+    allowPatterns: [...rules],
+  });
+}
+
+function pipelineEntry(pipeline: Pipeline): { x: number; y: number } {
+  const entry = pipeline.nodes.find((node) => node.kind === "entry");
+  return entry ? entry.position : { x: 0, y: 220 };
+}
+
 /**
  * Applies a popup quick rule to the graph. A block rule is written to every URL
- * block node; an allow rule is written to every URL allow node and to the
- * registry override list, which keeps "Always allow" meaningful in the default
- * everything-except-the-blocklist pipeline where there is no allow node.
+ * block node and creates one when the graph has none; an allow rule is written
+ * to every URL allow node and site-list override list, and removes the host from
+ * every blocklist.
  */
 export function applySiteRule(
   pipeline: Pipeline,
   action: SiteAction,
   hostRules: string[],
 ): Pipeline {
+  const hasBlockNode = pipeline.nodes.some(
+    (node) => node.kind === "url" && node.action === "block",
+  );
+  const hasRegistryNode = pipeline.nodes.some(
+    (node) => node.kind === "registry",
+  );
   const nodes = pipeline.nodes.map((node) => {
     if (node.kind === "url") {
       if (action === "block") {
@@ -414,7 +526,14 @@ export function applySiteRule(
     }
     return node;
   });
-  return { ...pipeline, nodes };
+  const next = { ...pipeline, nodes };
+  if (action === "block" && !hasBlockNode) {
+    return withBlockNode(next, hostRules);
+  }
+  if (action === "allow" && !hasRegistryNode) {
+    return withRegistryNode(next, hostRules);
+  }
+  return next;
 }
 
 /** The first URL-pattern rule that matches a URL for the given action. */
