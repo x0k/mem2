@@ -91,6 +91,35 @@ describe("assessQuality", () => {
     );
     expect(verdict.ok).toBe(true);
   });
+
+  it("honours a custom link-density limit", () => {
+    const verdict = assessQuality(
+      { minChars: 0, maxLinkDensity: 0.4 },
+      page({ quality: { root: "body", linkDensity: 0.5, paragraphs: 10 } }),
+      "x".repeat(2_000),
+    );
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain("mostly links");
+  });
+
+  it("honours a custom paragraph floor", () => {
+    const verdict = assessQuality(
+      { minChars: 0, minParagraphs: 4 },
+      page({ quality: { root: "body", linkDensity: 0.1, paragraphs: 3 } }),
+      "x".repeat(1_000),
+    );
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toBe("no article-like content");
+  });
+
+  it("lets 100% link density and 0 paragraphs disable those checks", () => {
+    const verdict = assessQuality(
+      { minChars: 0, minParagraphs: 0, maxLinkDensity: 1 },
+      page({ quality: { root: "body", linkDensity: 0.99, paragraphs: 0 } }),
+      "tiny",
+    );
+    expect(verdict).toMatchObject({ ok: true, reason: "" });
+  });
 });
 
 describe("qualitySummary", () => {

@@ -37,7 +37,7 @@ import {
   markSkipped,
   normalizedUrl,
   parseUrl,
-  pipelineMinChars,
+  pipelineQuality,
   readLast,
   readSkipped,
   recordLast,
@@ -114,9 +114,9 @@ async function hasServerAccess(serverUrl: string): Promise<boolean> {
 }
 
 /// A URL-only preview of the pipeline. Page-dependent nodes are treated as a
-/// pass so later URL rules still apply; the real capture path loads the page.
+/// pass so later URL matchers still apply; the real capture path loads the page.
 /// The popup uses the page-aware preview instead, and the quick site-rule
-/// buttons only need the URL rules.
+/// buttons only need the pinned global lists and URL matchers.
 async function autoVerdict(
   settings: Settings,
   url: string,
@@ -534,7 +534,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
         loadedText = text;
         return { page, text };
       },
-      decide: (page, text) => decideCapture(settings, page, text),
+      decide: (page, text, prompt) => decideCapture(settings, page, text, prompt),
     });
     if (outcome.action === "skip") {
       await applyActionState(tabId, skippedStatus(outcome.reason));
@@ -694,10 +694,9 @@ function hostRulesFor(host: string): string[] {
   return [`*://${host}/*`, `*://*.${host}/*`];
 }
 
-/// Adds or removes a host rule on every URL rule node in the pipeline. Block
-/// rules are written to block nodes and create one when the graph has none;
-/// allow rules go to allow nodes and site-list overrides, creating a Site list
-/// node when the graph has nowhere to store the override.
+/// Adds or removes a host rule on the pinned global lists. A block rule goes to
+/// the global blocklist; an allow rule goes to the global allowlist and is
+/// removed from the blocklist (and the other way round).
 async function setSiteRule(tabId: number, action: "allow" | "block"): Promise<SiteRuleResult> {
   if (action !== "allow" && action !== "block") {
     throw new Error("Unknown site rule.");
@@ -840,7 +839,7 @@ async function preview(tabId: number): Promise<Preview> {
       }
     : { allowed: false, reason: "auto-capture is off" };
   const policy = outcome.policy || policyFor(page.url, registries);
-  const quality = assessQuality({ minChars: pipelineMinChars(settings.pipeline) }, page, text);
+  const quality = assessQuality(pipelineQuality(settings.pipeline), page, text);
   const seen = await seenRecently(normalizedUrl(page.url), settings.recaptureMinutes);
   const skip = await readSkipped(normalizedUrl(page.url));
   const rule = {

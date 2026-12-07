@@ -4,7 +4,6 @@
   import { nodeIcons } from "./icons";
   import {
     kindLabel,
-    nodeDoesNothing,
     nodeLabel,
     nodeSummary,
     outputsFor,
@@ -16,14 +15,12 @@
   const Icon = $derived(nodeIcons[node.kind]);
   const outputs = $derived(outputsFor(node));
   const terminal = $derived(node.kind === "capture" || node.kind === "skip");
-  const noop = $derived(nodeDoesNothing(node));
 </script>
 
 <div
   class="pipeline-node kind-{node.kind}"
   class:selected
   class:terminal
-  class:noop
   aria-label={nodeLabel(node)}
 >
   {#if node.kind !== "entry"}
@@ -33,11 +30,6 @@
   <div class="node-head">
     <Icon class="glyph" aria-hidden="true" />
     <span class="title">{nodeLabel(node)}</span>
-    {#if noop}
-      <span class="noop-badge" title="This node has no rules and cannot change the outcome">
-        no-op
-      </span>
-    {/if}
   </div>
 
   <div class="summary">{nodeSummary(node)}</div>
@@ -94,11 +86,6 @@
     border-width: 2px;
   }
 
-  .pipeline-node.noop {
-    border-style: dashed;
-    opacity: 0.78;
-  }
-
   .kind-entry {
     --node-accent: #60a5fa;
   }
@@ -107,23 +94,10 @@
     --node-accent: #f472b6;
   }
 
-  .kind-switch {
-    --node-accent: #22d3ee;
-  }
-
-  .kind-registry {
-    --node-accent: #a78bfa;
-  }
-
-  .kind-youtube {
-    --node-accent: #fb7185;
-  }
-
   .kind-seen {
     --node-accent: #94a3b8;
   }
 
-  .kind-min-chars,
   .kind-quality {
     --node-accent: #fbbf24;
   }
@@ -161,18 +135,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .noop-badge {
-    flex: none;
-    padding: 1px 5px;
-    border: 1px dashed color-mix(in srgb, var(--node-accent) 60%, transparent);
-    border-radius: 999px;
-    color: var(--node-accent);
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
 
   .summary {
@@ -225,14 +187,16 @@
     background: #60a5fa;
   }
 
-  .outputs :global(.handle-fail),
-  .outputs :global(.handle-skip) {
-    background: #fbbf24;
-  }
-
+  .outputs :global(.handle-match),
   .outputs :global(.handle-keep),
   .outputs :global(.handle-pass) {
     background: #4ade80;
+  }
+
+  .outputs :global(.handle-else),
+  .outputs :global(.handle-fail),
+  .outputs :global(.handle-skip) {
+    background: #fbbf24;
   }
 
   .outputs :global(.handle-unsure) {

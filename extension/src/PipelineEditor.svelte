@@ -12,12 +12,10 @@
   import FlowFit from "./FlowFit.svelte";
   import { icons, nodeIcons } from "./icons";
   import {
-    NODE_KINDS,
+    NODE_GROUPS,
     flowEdgeFor,
-    handleLabel,
     kindLabel,
     newNode,
-    nodeDoesNothing,
     nodeLabel,
     normalisePipeline,
     outputsFor,
@@ -25,8 +23,13 @@
     type FlowNode,
   } from "./pipeline-ui";
   import PipelineNode from "./PipelineNode.svelte";
-  import { validatePipeline } from "./settings";
-  import type { PipelineNode as PipelineNodeModel, Registry, SwitchCase } from "./types";
+  import {
+    GLOBAL_ALLOWLIST_ID,
+    GLOBAL_BLOCKLIST_ID,
+    isGlobalBlocklist,
+    validatePipeline,
+  } from "./settings";
+  import type { PipelineNode as PipelineNodeModel, Registry } from "./types";
 
   // The parent owns the graph while it is being edited. SvelteFlow updates
   // `nodes` and `edges` directly (drag, connect, delete); the parent derives the
@@ -52,8 +55,6 @@
   const DeleteIcon = icons.delete;
   const CloseIcon = icons.close;
   const UploadIcon = icons.upload;
-  const UpIcon = icons.up;
-  const DownIcon = icons.down;
 
   let addMenu = $state<HTMLDetailsElement>();
   let registryInput = $state<HTMLInputElement>();
@@ -63,7 +64,6 @@
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   const errors = $derived(validatePipeline(pipeline));
-  const noopCount = $derived(nodes.filter((node) => nodeDoesNothing(node.data.node)).length);
 
   function selectNode(id: string | null): void {
     nodes = nodes.map((node) =>
@@ -74,68 +74,17 @@
   function updateNode(patch: Partial<PipelineNodeModel>): void {
     if (!selected || !selectedNode) return;
     const id = selected.id;
-    const updated: PipelineNodeModel = { ...selectedNode, ...patch };
+    // A patch never changes the node's kind; the cast keeps the union member.
+    const updated = { ...selectedNode, ...patch } as PipelineNodeModel;
     nodes = nodes.map((node) => (node.id === id ? { ...node, data: { node: updated } } : node));
-    // Case names double as output labels, so keep the edges in sync while the
-    // inspector is edited instead of waiting for a reload.
-    if (patch.cases) {
-      edges = edges.map((edge) =>
-        edge.source === id
-          ? { ...edge, label: handleLabel(updated, edge.sourceHandle || "") }
-          : edge,
-      );
-    }
   }
 
-  function updatePatterns(field: "patterns" | "allowPatterns", value: string): void {
-    updateNode({
-      [field]: value.split(/\r?\n/).map((line) => line.trim()),
-    } as Partial<PipelineNodeModel>);
+  function updatePatterns(value: string): void {
+    updateNode({ patterns: value.split(/\r?\n/).map((line) => line.trim()) });
   }
 
-  function addCase(): void {
-    if (!selectedNode) return;
-    const cases: SwitchCase[] = [
-      ...(selectedNode.cases || []),
-      { id: crypto.randomUUID().slice(0, 8), patterns: [] },
-    ];
-    updateNode({ cases });
-  }
-
-  function updateCase(id: string, patch: Partial<SwitchCase>): void {
-    if (!selectedNode) return;
-    updateNode({
-      cases: (selectedNode.cases || []).map((entry) =>
-        entry.id === id ? { ...entry, ...patch } : entry,
-      ),
-    });
-  }
-
-  function updateCasePatterns(id: string, value: string): void {
-    updateCase(id, {
-      patterns: value.split(/\r?\n/).map((line) => line.trim()),
-    });
-  }
-
-  function removeCase(id: string): void {
-    if (!selected || !selectedNode) return;
-    const source = selected.id;
-    updateNode({
-      cases: (selectedNode.cases || []).filter((entry) => entry.id !== id),
-    });
-    edges = edges.filter(
-      (edge) => !(edge.source === source && (edge.sourceHandle || "") === `case-${id}`),
-    );
-  }
-
-  function moveCase(id: string, direction: -1 | 1): void {
-    if (!selectedNode) return;
-    const cases = [...(selectedNode.cases || [])];
-    const index = cases.findIndex((entry) => entry.id === id);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= cases.length) return;
-    [cases[index], cases[target]] = [cases[target], cases[index]];
-    updateNode({ cases });
+  function isGlobalList(node: PipelineNodeModel): boolean {
+    return node.id === GLOBAL_BLOCKLIST_ID || node.id === GLOBAL_ALLOWLIST_ID;
   }
 
   function addNode(kind: PipelineNodeModel["kind"]): void {
@@ -156,7 +105,7 @@
 
   function removeSelected(): void {
     const node = selected;
-    if (!node || node.data.node.kind === "entry") return;
+    if (!node || node.data.node.kind === "entry" || isGlobalList(node.data.node)) return;
     nodes = nodes.filter((entry) => entry.id !== node.id);
     edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
   }
@@ -178,25 +127,26 @@
     );
   }
 
-  function connect(connection: Connection): void {
-    if (!isValidConnection(connection)) return;
-    const source = connection.source as string;
-    const target = connection.target as string;
-    const handle = connection.sourceHandle as string;
+  // Svelte Flow adds the edge itself before calling `onconnect`, so decorating
+  // or rejecting a connection has to happen in `onbeforeconnect`; adding it in
+  // `onconnect` would store every edge twice.
+  function beforeConnect(connection: Connection): Edge | null {
+    if (!isValidConnection(connection)) return null;
+    const source = connection.source;
+    const target = connection.target;
+    const handle = connection.sourceHandle;
+    if (!source || !target || !handle) return null;
     const sourceNode = nodes.find((node) => node.id === source);
-    if (!sourceNode) return;
-    edges = [
-      ...edges,
-      flowEdgeFor(
-        {
-          id: `${source}-${handle}-${target}`,
-          source,
-          target,
-          sourceHandle: handle,
-        },
-        sourceNode.data.node,
-      ),
-    ];
+    if (!sourceNode) return null;
+    return flowEdgeFor(
+      {
+        id: `${source}-${handle}-${target}`,
+        source,
+        target,
+        sourceHandle: handle,
+      },
+      sourceNode.data.node,
+    );
   }
 
   function onRegistryFile(event: Event): void {
@@ -241,10 +191,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="hint">
-        No site lists uploaded. They are optional; a Site list node uses them to skip whole groups
-        of sites.
-      </p>
+      <p class="hint">No site lists uploaded; they are optional.</p>
     {/if}
     <input
       type="file"
@@ -263,12 +210,17 @@
         <AddIcon class="icon-sm" aria-hidden="true" /> Add node
       </summary>
       <div class="add-menu" role="menu">
-        {#each NODE_KINDS as kind (kind)}
-          {@const KindIcon = nodeIcons[kind]}
-          <button type="button" role="menuitem" onclick={() => addNode(kind)}>
-            <KindIcon class="menu-icon" aria-hidden="true" />
-            <span>{kindLabel(kind)}</span>
-          </button>
+        {#each NODE_GROUPS as group (group.label)}
+          <div class="add-group">
+            <span class="add-group-label">{group.label}</span>
+            {#each group.kinds as kind (kind)}
+              {@const KindIcon = nodeIcons[kind]}
+              <button type="button" role="menuitem" onclick={() => addNode(kind)}>
+                <KindIcon class="menu-icon" aria-hidden="true" />
+                <span>{kindLabel(kind)}</span>
+              </button>
+            {/each}
+          </div>
         {/each}
       </div>
     </details>
@@ -280,13 +232,6 @@
       {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Pipeline ready"}
     </span>
   </div>
-
-  {#if noopCount}
-    <p class="pipeline-warning">
-      {noopCount} node{noopCount === 1 ? "" : "s"} cannot change the outcome yet — add a rule or remove
-      {noopCount === 1 ? "it" : "them"}.
-    </p>
-  {/if}
 
   <div class="pipeline-workspace">
     <div class="pipeline-canvas">
@@ -301,8 +246,8 @@
         onnodeclick={({ node }) => selectNode(node.id)}
         onpaneclick={() => selectNode(null)}
         onbeforedelete={async ({ nodes: toDelete }) =>
-          !toDelete.some((node) => node.data.node.kind === "entry")}
-        onconnect={connect}
+          !toDelete.some((node) => node.data.node.kind === "entry" || isGlobalList(node.data.node))}
+        onbeforeconnect={beforeConnect}
         {isValidConnection}
       >
         <FlowFit {active} />
@@ -341,19 +286,9 @@
           </label>
 
           {#if selectedNode.kind === "url"}
-            <label class="field">
-              Action
-              <select
-                value={selectedNode.action || "block"}
-                onchange={(event) =>
-                  updateNode({
-                    action: event.currentTarget.value === "allow" ? "allow" : "block",
-                  })}
-              >
-                <option value="block">Skip matching pages</option>
-                <option value="allow">Only continue for matching pages</option>
-              </select>
-            </label>
+            {#if isGlobalList(selectedNode)}
+              <p class="hint">Pinned. The popup's quick rules edit this list.</p>
+            {/if}
             <label class="field">
               URL patterns
               <textarea
@@ -361,108 +296,20 @@
                 spellcheck="false"
                 placeholder="*://example.com/*&#10;*://*.example.com/*"
                 value={(selectedNode.patterns || []).join("\n")}
-                oninput={(event) => updatePatterns("patterns", event.currentTarget.value)}
-              ></textarea>
-              <span class="hint">
-                One URLPattern per line. An empty allow list fails every page; an empty block list
-                does nothing.
-              </span>
+                oninput={(event) => updatePatterns(event.currentTarget.value)}></textarea>
+              <span class="hint">One URLPattern per line.</span>
             </label>
-          {:else if selectedNode.kind === "switch"}
-            <div class="case-list">
-              {#each selectedNode.cases || [] as entry, index (entry.id)}
-                <div class="case-card">
-                  <div class="case-head">
-                    <span class="case-index">Case {index + 1}</span>
-                    <div class="case-controls">
-                      <button
-                        type="button"
-                        class="icon-button tiny"
-                        aria-label={`Move case ${index + 1} up`}
-                        title="Move up"
-                        disabled={index === 0}
-                        onclick={() => moveCase(entry.id, -1)}
-                      >
-                        <UpIcon class="icon-sm" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-button tiny"
-                        aria-label={`Move case ${index + 1} down`}
-                        title="Move down"
-                        disabled={index === (selectedNode.cases || []).length - 1}
-                        onclick={() => moveCase(entry.id, 1)}
-                      >
-                        <DownIcon class="icon-sm" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-button tiny"
-                        aria-label={`Remove case ${index + 1}`}
-                        title="Remove case"
-                        onclick={() => removeCase(entry.id)}
-                      >
-                        <CloseIcon class="icon-sm" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                  <label class="field">
-                    Name
-                    <input
-                      type="text"
-                      value={entry.label || ""}
-                      placeholder={`Case ${index + 1}`}
-                      oninput={(event) =>
-                        updateCase(entry.id, {
-                          label: event.currentTarget.value,
-                        })}
-                    />
-                  </label>
-                  <label class="field">
-                    URL patterns
-                    <textarea
-                      rows="3"
-                      spellcheck="false"
-                      placeholder="*://*.youtube.com/*"
-                      value={entry.patterns.join("\n")}
-                      oninput={(event) => updateCasePatterns(entry.id, event.currentTarget.value)}
-                    ></textarea>
-                  </label>
-                </div>
-              {/each}
-              <button type="button" class="secondary" onclick={addCase}>
-                <AddIcon class="icon-sm" aria-hidden="true" /> Add case
-              </button>
-              <p class="hint">
-                The first matching case wins. Pages that match no case follow
-                <strong>Other</strong>. Connect each case output; an unconnected case skips the
-                page.
-              </p>
-            </div>
-          {:else if selectedNode.kind === "registry"}
-            <label class="field">
-              Override patterns
-              <textarea
-                rows="4"
-                spellcheck="false"
-                placeholder="*://example.com/*"
-                value={(selectedNode.allowPatterns || []).join("\n")}
-                oninput={(event) => updatePatterns("allowPatterns", event.currentTarget.value)}
-              ></textarea>
-              <span class="hint">
-                Pages matching an uploaded site list are skipped unless they also match one of these
-                patterns.
-              </span>
-            </label>
-            {@render registryPanel()}
-          {:else if selectedNode.kind === "min-chars" || selectedNode.kind === "quality"}
+            {#if isGlobalBlocklist(selectedNode)}
+              {@render registryPanel()}
+            {/if}
+          {:else if selectedNode.kind === "quality"}
             <label class="field">
               Minimum characters
               <input
                 type="number"
                 min="0"
                 step="100"
-                value={selectedNode.minChars ?? 500}
+                value={selectedNode.minChars}
                 oninput={(event) =>
                   updateNode({
                     minChars: Math.max(0, Number(event.currentTarget.value) || 0),
@@ -470,12 +317,42 @@
               />
               <span class="hint">0 disables the length check.</span>
             </label>
-            {#if selectedNode.kind === "quality"}
-              <p class="hint">
-                Readability also rejects link-heavy pages, login forms and pages with no
-                article-like text.
-              </p>
-            {/if}
+            <label class="field">
+              Minimum paragraphs
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={selectedNode.minParagraphs}
+                oninput={(event) =>
+                  updateNode({
+                    minParagraphs: Math.max(0, Math.round(Number(event.currentTarget.value) || 0)),
+                  })}
+              />
+              <span class="hint">0 disables the paragraph check.</span>
+            </label>
+            <label class="field">
+              Maximum link density (%)
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="5"
+                value={Math.round(selectedNode.maxLinkDensity * 100)}
+                oninput={(event) =>
+                  updateNode({
+                    maxLinkDensity: Math.min(
+                      1,
+                      Math.max(0, (Number(event.currentTarget.value) || 0) / 100),
+                    ),
+                  })}
+              />
+              <span class="hint">Share of the text inside links. 100 disables the check.</span>
+            </label>
+            <p class="hint">
+              Readability also rejects login forms, pages with no readable text, and pages without
+              article-like content.
+            </p>
           {:else if selectedNode.kind === "skip"}
             <label class="field">
               Skip reason
@@ -487,14 +364,21 @@
               />
             </label>
           {:else if selectedNode.kind === "decision"}
+            <label class="field">
+              Prompt
+              <textarea
+                rows="4"
+                value={selectedNode.prompt || ""}
+                placeholder="Optional extra guidance, e.g. “keep long interviews, skip product pages”"
+                oninput={(event) => updateNode({ prompt: event.currentTarget.value })}></textarea>
+              <span class="hint">
+                Sent with the URL, title and readability numbers. The Keep, Skip and Unsure answers
+                stay fixed.
+              </span>
+            </label>
             <p class="hint">
-              Sends the URL, title and readability numbers to the server for a keep, skip or unsure
-              answer. Only pages that reach this node are sent.
-            </p>
-          {:else if selectedNode.kind === "youtube"}
-            <p class="hint">
-              Passes video pages and fails channel, playlist, home and search pages. Use a Site
-              switch before it to keep other sites on their own branch.
+              Only pages that reach this node are sent. The server's policy decides whether the
+              model is called.
             </p>
           {:else if selectedNode.kind === "seen"}
             <p class="hint">
@@ -511,7 +395,7 @@
         </div>
 
         <div class="config-foot">
-          {#if selectedNode.kind !== "entry"}
+          {#if selectedNode.kind !== "entry" && !isGlobalList(selectedNode)}
             <button type="button" class="danger" onclick={removeSelected}>
               <DeleteIcon class="icon-sm" aria-hidden="true" /> Delete node
             </button>
@@ -525,9 +409,8 @@
             > removes a selected node.
           </p>
           <div class="legend">
-            <span><i class="legend-dot pass"></i> Pass / Keep</span>
-            <span><i class="legend-dot fail"></i> Fail / Skip</span>
-            <span><i class="legend-dot route"></i> Switch route</span>
+            <span><i class="legend-dot pass"></i> Matched / Pass / Keep</span>
+            <span><i class="legend-dot fail"></i> Not matched / Fail / Skip</span>
           </div>
         </div>
       {/if}
@@ -592,16 +475,32 @@
     z-index: 20;
     top: calc(100% + 6px);
     left: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(150px, 1fr));
-    gap: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     width: max-content;
-    max-width: min(420px, 80vw);
+    min-width: 200px;
+    max-width: min(320px, 80vw);
     padding: 6px;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--panel);
     box-shadow: 0 14px 40px rgb(0 0 0 / 45%);
+  }
+
+  .add-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .add-group-label {
+    padding: 6px 10px 2px;
+    color: var(--dim);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 
   .add-menu button {
@@ -664,16 +563,6 @@
 
   .validation.err .validation-dot {
     background: var(--err);
-  }
-
-  .pipeline-warning {
-    margin: 0;
-    padding: 7px 10px;
-    border: 1px dashed #5c4a2e;
-    border-radius: 8px;
-    background: color-mix(in srgb, #e0b45c 8%, transparent);
-    color: #e0b45c;
-    font-size: 12px;
   }
 
   .pipeline-workspace {
@@ -825,7 +714,6 @@
   }
 
   .field input,
-  .field select,
   .field textarea {
     width: 100%;
     margin: 0;
@@ -834,57 +722,6 @@
 
   .field textarea {
     white-space: pre;
-  }
-
-  .field select {
-    padding: 9px 10px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: #151a21;
-    color: var(--fg);
-  }
-
-  .case-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .case-card {
-    padding: 9px 10px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    background: #151a21;
-  }
-
-  .case-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-
-  .case-index {
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
-
-  .case-controls {
-    display: flex;
-    gap: 4px;
-  }
-
-  .icon-button:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-
-  .case-card .field:last-child {
-    margin-bottom: 0;
   }
 
   .site-lists {
@@ -954,10 +791,6 @@
 
   .legend-dot.fail {
     background: #fbbf24;
-  }
-
-  .legend-dot.route {
-    background: #22d3ee;
   }
 
   .danger {

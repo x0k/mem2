@@ -18,7 +18,6 @@ import Download from "~icons/lucide/download";
 import ExternalLink from "~icons/lucide/external-link";
 import KeyRound from "~icons/lucide/key-round";
 import Link from "~icons/lucide/link";
-import List from "~icons/lucide/list";
 import Loader from "~icons/lucide/loader";
 import Plug from "~icons/lucide/plug";
 import Plus from "~icons/lucide/plus";
@@ -28,9 +27,7 @@ import ScanEye from "~icons/lucide/scan-eye";
 import Server from "~icons/lucide/server";
 import ShieldCheck from "~icons/lucide/shield-check";
 import Sparkles from "~icons/lucide/sparkles";
-import Split from "~icons/lucide/split";
 import Trash from "~icons/lucide/trash";
-import Type from "~icons/lucide/type";
 import Upload from "~icons/lucide/upload";
 import Workflow from "~icons/lucide/workflow";
 import X from "~icons/lucide/x";
@@ -46,11 +43,7 @@ export type UiIcon = Component<{
 export const nodeIcons: Record<PipelineNodeKind, UiIcon> = {
   entry: CircleDot,
   url: Link,
-  switch: Split,
-  registry: List,
-  youtube: Youtube,
   seen: Clock,
-  "min-chars": Type,
   quality: ScanEye,
   decision: Sparkles,
   capture: Save,

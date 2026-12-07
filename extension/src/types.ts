@@ -18,48 +18,76 @@ export type UrlTest = (url: string) => boolean;
  * Conditional nodes expose named source handles. Edges are followed by handle,
  * so one node can branch into several paths:
  *
- *   url, registry, youtube, seen, min-chars, quality -> pass | fail
- *   switch                                           -> case-<id> | default
- *   decision                                         -> keep | skip | unsure
+ *   url                    -> match | else
+ *   seen, quality          -> pass | fail
+ *   decision               -> keep | skip | unsure
+ *
+ * `url` is the URL matcher. It matches its own patterns. The Global blocklist
+ * matcher also matches every pattern in the uploaded site lists; the wiring
+ * decides whether a match captures or skips, so there is no block/allow flag on
+ * the node.
+ *
+ * The two global lists are pre-wired `url` nodes with the fixed ids `blocklist`
+ * and `allowlist`. The default graph sends blocklist matches through the
+ * allowlist so an explicit allow wins; both are protected from deletion by the
+ * editor, but they are otherwise ordinary matchers.
  */
-export type PipelineNodeKind =
-  | "entry"
-  | "url"
-  | "switch"
-  | "registry"
-  | "youtube"
-  | "seen"
-  | "min-chars"
-  | "quality"
-  | "decision"
-  | "capture"
-  | "skip";
+export type PipelineNodeKind = PipelineNode["kind"];
 
-/** One ordered case on a `switch` node. The first matching case wins. */
-export interface SwitchCase {
+interface PipelineNodeBase {
   id: string;
+  position: { x: number; y: number };
   label?: string;
+}
+
+export interface EntryNode extends PipelineNodeBase {
+  kind: "entry";
+}
+
+export interface UrlNode extends PipelineNodeBase {
+  kind: "url";
+  /** URLPattern strings, one per entry. */
   patterns: string[];
 }
 
-export interface PipelineNode {
-  id: string;
-  kind: PipelineNodeKind;
-  position: { x: number; y: number };
-  label?: string;
-  /** `url`: whether a match passes (`allow`) or fails (`block`) the node. */
-  action?: "allow" | "block";
-  /** `url` patterns. Full URLPattern strings, one per entry. */
-  patterns?: string[];
-  /** `switch`: ordered site routes. Empty patterns never match. */
-  cases?: SwitchCase[];
-  /** `registry`: patterns that override a registry match. */
-  allowPatterns?: string[];
-  /** `min-chars` and `quality`: character threshold. 0 disables it. */
-  minChars?: number;
-  /** `skip`: why this terminal stopped the capture. */
+export interface SeenNode extends PipelineNodeBase {
+  kind: "seen";
+}
+
+export interface QualityNode extends PipelineNodeBase {
+  kind: "quality";
+  /** Character threshold. 0 disables it. */
+  minChars: number;
+  /** Paragraph floor for article-like content. 0 disables it. */
+  minParagraphs: number;
+  /** Link density above which a body-rooted page counts as a feed. 0..1; 1 disables it. */
+  maxLinkDensity: number;
+}
+
+export interface DecisionNode extends PipelineNodeBase {
+  kind: "decision";
+  /** Extra guidance sent with the capture question. */
+  prompt?: string;
+}
+
+export interface CaptureNode extends PipelineNodeBase {
+  kind: "capture";
+}
+
+export interface SkipNode extends PipelineNodeBase {
+  kind: "skip";
+  /** Why this terminal stopped the capture. */
   reason?: string;
 }
+
+export type PipelineNode =
+  | EntryNode
+  | UrlNode
+  | SeenNode
+  | QualityNode
+  | DecisionNode
+  | CaptureNode
+  | SkipNode;
 
 export interface PipelineEdge {
   id: string;

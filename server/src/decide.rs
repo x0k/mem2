@@ -25,6 +25,13 @@ use serde_json::{Value, json};
 /// Answers accepted for the `capture` question.
 pub const DECISIONS: [&str; 3] = ["keep", "skip", "unsure"];
 
+/// Longest custom prompt accepted from the extension.
+pub const MAX_PROMPT_CHARS: usize = 2_000;
+
+/// Base instructions. The label set stays fixed, so a custom prompt can only
+/// add guidance, never invent an answer.
+const INSTRUCTIONS: &str = "Should this page be saved to a personal memory archive? You only have its URL, title, source type and readability numbers; there is no page text. Keep pages whose URL and title clearly name durable, reference-like content. Skip obvious feeds, search results, login, checkout and application routes. Answer unsure when the URL alone cannot tell.";
+
 /// What the extension sends. `url` is required because it is the decision input;
 /// the rest is context that may be missing on a poorly marked-up page.
 #[derive(Debug, Deserialize)]
@@ -40,6 +47,9 @@ pub struct Request {
     pub trusted: bool,
     #[serde(default)]
     pub quality: Option<Quality>,
+    /// Extra guidance from the pipeline's Decision model node.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 /// The readability numbers computed in the page. They are context for the model,
@@ -93,6 +103,13 @@ impl Request {
                 return Err("link_density must be a finite number");
             }
         }
+        if self
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.trim().chars().count() > MAX_PROMPT_CHARS)
+        {
+            return Err("prompt is too long");
+        }
         Ok(())
     }
 }
@@ -107,12 +124,17 @@ impl Response {
 }
 
 /// The one closed question. The instructions describe the decision the archive
-/// wants; the criteria are the only labels the model may answer with.
-pub fn questions() -> Value {
+/// wants; the criteria are the only labels the model may answer with. A custom
+/// prompt is appended to the base instructions and cannot change the labels.
+pub fn questions(prompt: Option<&str>) -> Value {
+    let instructions = match prompt.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(extra) => format!("{INSTRUCTIONS} The archive owner adds: {extra}"),
+        None => INSTRUCTIONS.to_string(),
+    };
     json!({
         "capture": {
             "type": "choice",
-            "instructions": "Should this page be saved to a personal memory archive? You only have its URL, title, source type and readability numbers; there is no page text. Keep pages whose URL and title clearly name durable, reference-like content. Skip obvious feeds, search results, login, checkout and application routes. Answer unsure when the URL alone cannot tell.",
+            "instructions": instructions,
             "criteria": {
                 "keep": "an article, documentation page, video or other durable content identified by the URL and title",
                 "skip": "a feed, app shell, search results, login or checkout route, or another page with no durable content",
@@ -229,7 +251,10 @@ pub async fn evaluate(
     let Some(source) = source else {
         return Response::degraded();
     };
-    match source.decide(state(req), questions()).await {
+    match source
+        .decide(state(req), questions(req.prompt.as_deref()))
+        .await
+    {
         Ok(answers) => from_answers(&answers),
         Err(error) => {
             // The upstream error can contain the request URL, but never page text
@@ -276,6 +301,7 @@ mod tests {
                 link_density: Some(0.6),
                 paragraphs: Some(1),
             }),
+            prompt: None,
         }
     }
 
@@ -393,6 +419,29 @@ mod tests {
         assert_eq!(state["source_type"], "web");
         assert!(state.get("excerpt").is_none());
         assert!(state.get("body").is_none());
+    }
+
+    #[test]
+    fn a_custom_prompt_extends_the_instructions_without_changing_labels() {
+        let questions = questions(Some("  prefer documentation pages  "));
+        let capture = &questions["capture"];
+        let instructions = capture["instructions"].as_str().unwrap();
+        assert!(instructions.contains("prefer documentation pages"));
+        assert!(!instructions.contains("  prefer documentation pages"));
+        for label in DECISIONS {
+            assert!(capture["criteria"].get(label).is_some(), "missing {label}");
+        }
+    }
+
+    #[test]
+    fn blank_prompts_are_ignored_and_long_ones_are_rejected() {
+        assert_eq!(questions(Some("   ")), questions(None));
+
+        let mut req = request();
+        req.prompt = Some("x".repeat(MAX_PROMPT_CHARS + 1));
+        assert_eq!(req.validate(), Err("prompt is too long"));
+        req.prompt = Some("x".repeat(MAX_PROMPT_CHARS));
+        assert!(req.validate().is_ok());
     }
 
     #[test]

@@ -10,6 +10,14 @@
 
 import type { PageDocument, QualityInfo } from "./types";
 
+export interface QualityThresholds {
+  minChars: number;
+  /** Paragraph floor for article-like content. Defaults to 2; 0 disables it. */
+  minParagraphs?: number;
+  /** Link density above which a body-rooted page is a feed. Defaults to 0.55; 1 disables it. */
+  maxLinkDensity?: number;
+}
+
 export interface QualityResult {
   ok: boolean;
   reason: string;
@@ -19,8 +27,16 @@ export interface QualityResult {
   paragraphs: number;
 }
 
+/** A body-rooted page below this many characters needs paragraphs to count. */
+const ARTICLE_CHARS = 1500;
+
+function finite(value: unknown, fallback: number): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
 export function assessQuality(
-  settings: { minChars: number },
+  settings: QualityThresholds,
   page: Pick<PageDocument, "trusted" | "quality">,
   text: string,
 ): QualityResult {
@@ -29,6 +45,9 @@ export function assessQuality(
   const root = String(quality.root || "body");
   const density = Number(quality.linkDensity) || 0;
   const paragraphs = Number(quality.paragraphs) || 0;
+  const minChars = Math.max(0, finite(settings.minChars, 0));
+  const minParagraphs = Math.max(0, Math.round(finite(settings.minParagraphs, 2)));
+  const maxLinkDensity = Math.min(1, Math.max(0, finite(settings.maxLinkDensity, 0.55)));
 
   if (page.trusted) {
     return { ok: true, reason: "", chars, root, density, paragraphs };
@@ -53,17 +72,17 @@ export function assessQuality(
       paragraphs,
     };
   }
-  if (settings.minChars > 0 && chars < settings.minChars) {
+  if (minChars > 0 && chars < minChars) {
     return {
       ok: false,
-      reason: `short page (${chars} < ${settings.minChars} characters)`,
+      reason: `short page (${chars} < ${minChars} characters)`,
       chars,
       root,
       density,
       paragraphs,
     };
   }
-  if (root === "body" && density > 0.55 && paragraphs < 6) {
+  if (root === "body" && maxLinkDensity < 1 && density > maxLinkDensity) {
     return {
       ok: false,
       reason: "mostly links (feed or app shell)",
@@ -73,7 +92,7 @@ export function assessQuality(
       paragraphs,
     };
   }
-  if (root === "body" && paragraphs < 2 && chars < 1500) {
+  if (root === "body" && minParagraphs > 0 && paragraphs < minParagraphs && chars < ARTICLE_CHARS) {
     return {
       ok: false,
       reason: "no article-like content",

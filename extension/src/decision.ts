@@ -109,6 +109,7 @@ export async function decideCapture(
   settings: Settings,
   page: PageDocument,
   text: string,
+  prompt?: string,
 ): Promise<Decision> {
   // A site adapter already identified durable content (a video with a transcript,
   // for example). Asking a URL classifier about it would add nothing.
@@ -121,7 +122,8 @@ export async function decideCapture(
     return { decision: "unsure", degraded: true };
   }
 
-  const key = url;
+  const extra = String(prompt || "").trim();
+  const key = extra ? `${url}\u0000${extra}` : url;
   const hit = await cached(key);
   if (hit) return hit;
 
@@ -140,6 +142,7 @@ export async function decideCapture(
         source_type: page.sourceType || "web",
         trusted: Boolean(page.trusted),
         quality: qualitySummary(page, text),
+        ...(extra ? { prompt: extra } : {}),
       }),
       signal: controller.signal,
     });

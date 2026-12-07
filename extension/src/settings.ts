@@ -13,7 +13,6 @@ import type {
   PipelineNodeKind,
   Settings,
   SkipEntry,
-  SwitchCase,
   UrlPatternInput,
   UrlTest,
 } from "./types";
@@ -24,31 +23,62 @@ export const SEEN_KEY = "mem2.seen";
 export const SKIP_KEY = "mem2.skips";
 export const AUTH_BLOCK_KEY = "mem2.auth-block";
 
-const DEFAULT_MIN_CHARS = 500;
+export const DEFAULT_MIN_CHARS = 500;
+export const DEFAULT_MIN_PARAGRAPHS = 2;
+export const DEFAULT_MAX_LINK_DENSITY = 0.55;
+/** Longest custom decision prompt the pipeline stores and sends. */
+export const MAX_DECISION_PROMPT = 2000;
 const PIPELINE_NODE_KINDS = new Set<PipelineNodeKind>([
   "entry",
   "url",
-  "switch",
-  "registry",
-  "youtube",
   "seen",
-  "min-chars",
   "quality",
   "decision",
   "capture",
   "skip",
 ]);
 
+/** Kinds that were stored by older versions and are migrated on parse. */
+const LEGACY_NODE_KINDS = new Set([
+  "youtube",
+  "switch",
+  "registry",
+  "min-chars",
+  "blocklist",
+  "allowlist",
+]);
+
+/** Fixed ids of the two pre-wired global list matchers. */
+export const GLOBAL_BLOCKLIST_ID = "blocklist";
+export const GLOBAL_ALLOWLIST_ID = "allowlist";
+
+/** The blocklist matcher is the one that also checks uploaded site lists. */
+export function isGlobalBlocklist(node: PipelineNode): boolean {
+  return (
+    node.kind === "url" && (node.id === GLOBAL_BLOCKLIST_ID || node.label === "Global blocklist")
+  );
+}
+
 const FILTER_HANDLES: Partial<Record<PipelineNodeKind, string[]>> = {
-  url: ["pass", "fail"],
-  registry: ["pass", "fail"],
-  youtube: ["pass", "fail"],
+  url: ["match", "else"],
   seen: ["pass", "fail"],
-  "min-chars": ["pass", "fail"],
   quality: ["pass", "fail"],
   decision: ["keep", "skip", "unsure"],
   entry: ["out"],
 };
+
+/** The URL patterns a YouTube URL matcher ships with in the default graph. */
+export const YOUTUBE_PATTERNS = [
+  "*://*.youtube.com/watch*",
+  "*://youtube.com/watch*",
+  "*://*.youtube.com/shorts/*",
+  "*://youtube.com/shorts/*",
+  "*://*.youtube.com/live/*",
+  "*://youtube.com/live/*",
+  "*://*.youtube.com/embed/*",
+  "*://youtube.com/embed/*",
+  "*://youtu.be/*",
+];
 
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -60,75 +90,77 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
   return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
 }
 
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+}
+
 /**
- * The initial graph. It starts with the recapture window, then a site switch
- * sends YouTube to its own branch while everything else goes through the
- * readability gate and the decision model. Only nodes that do something are
- * included: there is no empty blocklist or registry node. Quick site rules
- * from the popup add a blocklist node when they need one.
+ * The initial graph. The blocklist comes first so a blocked page never touches
+ * the recapture window. Everything else passes the window and then the
+ * allowlist: a match captures at once, and the rest runs YouTube, readability,
+ * and the decision model.
  */
 export function defaultPipeline(): Pipeline {
   const nodes: PipelineNode[] = [
     {
+      id: "blocklist",
+      kind: "url",
+      position: { x: 280, y: 120 },
+      label: "Global blocklist",
+      patterns: [],
+    },
+    {
+      id: "allowlist",
+      kind: "url",
+      position: { x: 860, y: 300 },
+      label: "Global allowlist",
+      patterns: [],
+    },
+    {
       id: "entry",
       kind: "entry",
-      position: { x: 0, y: 220 },
+      position: { x: 0, y: 240 },
       label: "Page loaded",
     },
     {
       id: "seen",
       kind: "seen",
-      position: { x: 260, y: 220 },
+      position: { x: 560, y: 240 },
       label: "Recapture window",
     },
     {
-      id: "switch",
-      kind: "switch",
-      position: { x: 520, y: 220 },
-      label: "Site",
-      cases: [
-        {
-          id: "youtube",
-          label: "YouTube",
-          patterns: [
-            "*://*.youtube.com/*",
-            "*://youtube.com/*",
-            "*://youtu.be/*",
-            "*://*.youtube-nocookie.com/*",
-            "*://youtube-nocookie.com/*",
-          ],
-        },
-      ],
-    },
-    {
       id: "youtube",
-      kind: "youtube",
-      position: { x: 790, y: 40 },
+      kind: "url",
+      position: { x: 1140, y: 160 },
       label: "YouTube video",
+      patterns: [...YOUTUBE_PATTERNS],
     },
     {
       id: "quality",
       kind: "quality",
-      position: { x: 790, y: 260 },
+      position: { x: 1400, y: 320 },
       label: "Readability",
       minChars: DEFAULT_MIN_CHARS,
+      minParagraphs: DEFAULT_MIN_PARAGRAPHS,
+      maxLinkDensity: DEFAULT_MAX_LINK_DENSITY,
     },
     {
       id: "decision",
       kind: "decision",
-      position: { x: 1050, y: 260 },
+      position: { x: 1660, y: 320 },
       label: "Decision model",
     },
     {
       id: "capture",
       kind: "capture",
-      position: { x: 1310, y: 150 },
+      position: { x: 1920, y: 200 },
       label: "Capture",
     },
     {
       id: "skip",
       kind: "skip",
-      position: { x: 1310, y: 460 },
+      position: { x: 1920, y: 500 },
       label: "Skip",
     },
   ];
@@ -143,13 +175,15 @@ export function defaultPipeline(): Pipeline {
     });
   };
 
-  connect("entry", "seen", "out");
-  connect("seen", "switch", "pass");
+  connect("entry", "blocklist", "out");
+  connect("blocklist", "skip", "match");
+  connect("blocklist", "seen", "else");
+  connect("seen", "allowlist", "pass");
   connect("seen", "skip", "fail");
-  connect("switch", "youtube", "case-youtube");
-  connect("switch", "quality", "default");
-  connect("youtube", "capture", "pass");
-  connect("youtube", "skip", "fail");
+  connect("allowlist", "capture", "match");
+  connect("allowlist", "youtube", "else");
+  connect("youtube", "capture", "match");
+  connect("youtube", "quality", "else");
   connect("quality", "decision", "pass");
   connect("quality", "skip", "fail");
   connect("decision", "capture", "keep");
@@ -173,16 +207,43 @@ export const DEFAULT_SETTINGS: Settings = {
   pipeline: defaultPipeline(),
 };
 
+interface LegacyCase {
+  id: string;
+  label?: string;
+  patterns: string[];
+}
+
+/**
+ * The stored shape of a node before migration. It is a superset of the current
+ * `PipelineNode`: older versions had YouTube, switch, registry and min-chars
+ * nodes, plus an `action` flag on URL rules.
+ */
+interface StoredNode {
+  id: string;
+  kind: string;
+  position: { x: number; y: number };
+  label?: string;
+  patterns?: string[];
+  action?: "allow" | "block";
+  cases?: LegacyCase[];
+  allowPatterns?: string[];
+  minChars?: number;
+  minParagraphs?: number;
+  maxLinkDensity?: number;
+  prompt?: string;
+  reason?: string;
+}
+
 const MAX_SWITCH_CASES = 24;
 const CASE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 
-function parseSwitchCases(value: unknown): SwitchCase[] {
+function parseCases(value: unknown): LegacyCase[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
     throw new Error("A switch node's cases must be an array.");
   }
   const seen = new Set<string>();
-  const cases: SwitchCase[] = [];
+  const cases: LegacyCase[] = [];
   for (const entry of value) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new Error("A switch case must be an object.");
@@ -207,15 +268,15 @@ function parseSwitchCases(value: unknown): SwitchCase[] {
   return cases;
 }
 
-function parseNode(value: unknown): PipelineNode {
+function parseStoredNode(value: unknown): StoredNode {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("A pipeline node must be an object.");
   }
   const raw = value as Record<string, unknown>;
   const id = String(raw.id || "").trim();
   if (!id) throw new Error("A pipeline node needs an id.");
-  const kind = String(raw.kind || "") as PipelineNodeKind;
-  if (!PIPELINE_NODE_KINDS.has(kind)) {
+  const kind = String(raw.kind || "").trim();
+  if (!PIPELINE_NODE_KINDS.has(kind as PipelineNodeKind) && !LEGACY_NODE_KINDS.has(kind)) {
     throw new Error(`Unknown pipeline node kind: ${kind}`);
   }
   const position = raw.position as Record<string, unknown> | undefined;
@@ -225,24 +286,35 @@ function parseNode(value: unknown): PipelineNode {
     throw new Error(`Pipeline node ${id} needs a position.`);
   }
 
-  const node: PipelineNode = {
+  const node: StoredNode = {
     id,
     kind,
     position: { x, y },
     label: raw.label === undefined ? undefined : String(raw.label).slice(0, 80),
   };
-  if (kind === "url") {
-    node.action = raw.action === "allow" ? "allow" : "block";
+  if (kind === "url" || kind === "blocklist" || kind === "allowlist") {
     node.patterns = stringList(raw.patterns);
   }
+  if (kind === "url" && (raw.action === "allow" || raw.action === "block")) {
+    // An `action` means this URL node predates the matcher rewrite.
+    node.action = raw.action;
+  }
   if (kind === "switch") {
-    node.cases = parseSwitchCases(raw.cases);
+    node.cases = parseCases(raw.cases);
   }
   if (kind === "registry") {
     node.allowPatterns = stringList(raw.allowPatterns);
   }
   if (kind === "min-chars" || kind === "quality") {
     node.minChars = clampInt(raw.minChars, 0, 0, 1_000_000);
+    node.minParagraphs = clampInt(raw.minParagraphs, DEFAULT_MIN_PARAGRAPHS, 0, 1_000);
+    node.maxLinkDensity = clampNumber(raw.maxLinkDensity, DEFAULT_MAX_LINK_DENSITY, 0, 1);
+  }
+  if (kind === "decision") {
+    const prompt = String(raw.prompt || "")
+      .trim()
+      .slice(0, MAX_DECISION_PROMPT);
+    if (prompt) node.prompt = prompt;
   }
   if (kind === "skip") {
     const reason = String(raw.reason || "")
@@ -253,7 +325,7 @@ function parseNode(value: unknown): PipelineNode {
   return node;
 }
 
-function parseEdge(value: unknown, nodes: Map<string, PipelineNode>): PipelineEdge {
+function parseEdge(value: unknown, nodeIds: Set<string>): PipelineEdge {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("A pipeline edge must be an object.");
   }
@@ -264,7 +336,7 @@ function parseEdge(value: unknown, nodes: Map<string, PipelineNode>): PipelineEd
   if (!id || !source || !target) {
     throw new Error("A pipeline edge needs an id, source and target.");
   }
-  if (!nodes.has(source) || !nodes.has(target)) {
+  if (!nodeIds.has(source) || !nodeIds.has(target)) {
     throw new Error(`Pipeline edge ${id} points at a missing node.`);
   }
   const edge: PipelineEdge = { id, source, target };
@@ -274,7 +346,365 @@ function parseEdge(value: unknown, nodes: Map<string, PipelineNode>): PipelineEd
   return edge;
 }
 
-/** Parses a stored pipeline and rejects malformed graphs. */
+function toPipelineNode(node: StoredNode): PipelineNode {
+  const base = {
+    id: node.id,
+    position: { ...node.position },
+    ...(node.label !== undefined ? { label: node.label } : {}),
+  };
+  switch (node.kind) {
+    case "entry":
+    case "seen":
+    case "capture":
+      return { ...base, kind: node.kind };
+    case "decision":
+      return {
+        ...base,
+        kind: "decision",
+        ...(node.prompt ? { prompt: node.prompt } : {}),
+      };
+    case "url":
+      return { ...base, kind: "url", patterns: [...(node.patterns || [])] };
+    case "quality":
+      return {
+        ...base,
+        kind: "quality",
+        minChars: node.minChars || 0,
+        minParagraphs: node.minParagraphs ?? DEFAULT_MIN_PARAGRAPHS,
+        maxLinkDensity: node.maxLinkDensity ?? DEFAULT_MAX_LINK_DENSITY,
+      };
+    case "skip":
+      return { ...base, kind: "skip", ...(node.reason ? { reason: node.reason } : {}) };
+    default:
+      throw new Error(`Unknown pipeline node kind: ${node.kind}`);
+  }
+}
+
+function uniqueNodeId(base: string, used: Set<string>): string {
+  let id = base;
+  for (let suffix = 2; used.has(id); suffix += 1) id = `${base}-${suffix}`;
+  used.add(id);
+  return id;
+}
+
+function uniqueEdgeId(source: string, handle: string, target: string, used: Set<string>): string {
+  const base = `${source}-${handle}-${target}`;
+  let id = base;
+  for (let suffix = 2; used.has(id); suffix += 1) id = `${base}-${suffix}`;
+  used.add(id);
+  return id;
+}
+
+function isStoredLegacy(node: StoredNode): boolean {
+  return LEGACY_NODE_KINDS.has(node.kind) || (node.kind === "url" && node.action !== undefined);
+}
+
+/**
+ * Rewrites the graphs older versions stored. Switch nodes become a chain of URL
+ * matchers (case N's "Not matched" feeds case N+1), a registry node is dropped
+ * because uploaded site lists are checked by the global blocklist, and YouTube
+ * and min-chars fold into URL matcher and Readability. Edges keep their targets;
+ * only the handles change where the node's meaning was inverted.
+ */
+function migrateLegacyNodes(
+  nodes: StoredNode[],
+  edges: PipelineEdge[],
+): { nodes: PipelineNode[]; edges: PipelineEdge[]; allowPatterns: string[] } {
+  const order = nodes.map((node) => node.id);
+  const byId = new Map<string, PipelineNode>();
+  const allowPatterns: string[] = [];
+  const usedNodeIds = new Set(nodes.map((node) => node.id));
+  const usedEdgeIds = new Set(edges.map((edge) => edge.id));
+  let allEdges = edges.map((edge) => ({ ...edge }));
+
+  for (const node of nodes) {
+    if (!isStoredLegacy(node)) byId.set(node.id, toPipelineNode(node));
+  }
+
+  const ensureSkip = (): string => {
+    const existing = [...byId.values()].find((node) => node.kind === "skip");
+    if (existing) return existing.id;
+    const id = uniqueNodeId("skip-legacy", usedNodeIds);
+    byId.set(id, { id, kind: "skip", position: { x: 0, y: 0 }, label: "Skip" });
+    order.push(id);
+    return id;
+  };
+
+  // Legacy nodes that no longer need a node of their own (the registry) are
+  // dropped; edges landing on them are redirected to their replacement.
+  const dropped = new Map<string, string>();
+  const resolve = (id: string): string => {
+    let current = id;
+    const seen = new Set<string>();
+    while (dropped.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = dropped.get(current) as string;
+    }
+    return current;
+  };
+  const targetId = (target: string | undefined): string => {
+    if (!target) return ensureSkip();
+    return resolve(target);
+  };
+  const addEdge = (source: string, handle: string, target: string): void => {
+    allEdges.push({
+      id: uniqueEdgeId(source, handle, target, usedEdgeIds),
+      source,
+      target,
+      sourceHandle: handle,
+    });
+  };
+
+  for (const node of nodes) {
+    if (!isStoredLegacy(node)) continue;
+    const outgoing = allEdges.filter((edge) => edge.source === node.id);
+    allEdges = allEdges.filter((edge) => edge.source !== node.id);
+    const target = (handle: string): string | undefined =>
+      outgoing.find((edge) => (edge.sourceHandle || "") === handle)?.target;
+
+    if (node.kind === "blocklist" || node.kind === "allowlist") {
+      // These were separate kinds in an intermediate version. They are plain
+      // URL matcher nodes now; their match/else edges stay valid as they are.
+      byId.set(node.id, {
+        id: node.id,
+        kind: "url",
+        position: { ...node.position },
+        label: node.label || (node.kind === "blocklist" ? "Global blocklist" : "Global allowlist"),
+        patterns: [...(node.patterns || [])],
+      });
+      allEdges.push(...outgoing);
+      continue;
+    }
+
+    if (node.kind === "youtube") {
+      byId.set(node.id, {
+        id: node.id,
+        kind: "url",
+        position: { ...node.position },
+        label: node.label || "YouTube video",
+        patterns: [...YOUTUBE_PATTERNS],
+      });
+      addEdge(node.id, "match", targetId(target("pass")));
+      addEdge(node.id, "else", targetId(target("fail")));
+      continue;
+    }
+
+    if (node.kind === "min-chars") {
+      byId.set(node.id, {
+        id: node.id,
+        kind: "quality",
+        position: { ...node.position },
+        ...(node.label ? { label: node.label } : {}),
+        minChars: node.minChars || 0,
+        minParagraphs: DEFAULT_MIN_PARAGRAPHS,
+        maxLinkDensity: DEFAULT_MAX_LINK_DENSITY,
+      });
+      addEdge(node.id, "pass", targetId(target("pass")));
+      if (target("fail")) addEdge(node.id, "fail", targetId(target("fail")));
+      continue;
+    }
+
+    if (node.kind === "url") {
+      const allow = node.action === "allow";
+      byId.set(node.id, {
+        id: node.id,
+        kind: "url",
+        position: { ...node.position },
+        ...(node.label ? { label: node.label } : {}),
+        patterns: [...(node.patterns || [])],
+      });
+      addEdge(node.id, "match", targetId(target(allow ? "pass" : "fail")));
+      const other = target(allow ? "fail" : "pass");
+      if (other) addEdge(node.id, "else", targetId(other));
+      continue;
+    }
+
+    if (node.kind === "registry") {
+      // The global blocklist checks uploaded lists now. Keep the registry's
+      // explicit allow overrides by folding them into the global allowlist,
+      // and reconnect incoming edges to the "not listed" target.
+      allowPatterns.push(...(node.allowPatterns || []));
+      dropped.set(node.id, targetId(target("pass")));
+      continue;
+    }
+
+    // switch: one URL matcher per case, chained through Not matched.
+    const cases = node.cases || [];
+    if (!cases.length) {
+      byId.set(node.id, {
+        id: node.id,
+        kind: "url",
+        position: { ...node.position },
+        label: node.label || "URL matcher",
+        patterns: [],
+      });
+      const fallback = targetId(target("default"));
+      addEdge(node.id, "match", fallback);
+      addEdge(node.id, "else", fallback);
+      continue;
+    }
+    const caseIds: string[] = [];
+    cases.forEach((entry, index) => {
+      const id = index === 0 ? node.id : uniqueNodeId(`${node.id}-case-${index + 1}`, usedNodeIds);
+      caseIds.push(id);
+      if (index > 0) order.push(id);
+      byId.set(id, {
+        id,
+        kind: "url",
+        position: { x: node.position.x + index * 280, y: node.position.y },
+        label: entry.label || `Case ${index + 1}`,
+        patterns: [...entry.patterns],
+      });
+    });
+    const fallback = targetId(target("default"));
+    cases.forEach((entry, index) => {
+      const id = caseIds[index];
+      addEdge(id, "match", targetId(target(`case-${entry.id}`)));
+      addEdge(id, "else", index + 1 < caseIds.length ? caseIds[index + 1] : fallback);
+    });
+  }
+
+  for (const edge of allEdges) {
+    edge.target = resolve(edge.target);
+  }
+
+  const migratedNodes = order
+    .map((id) => byId.get(id))
+    .filter((node): node is PipelineNode => Boolean(node));
+  return { nodes: migratedNodes, edges: allEdges, allowPatterns };
+}
+
+/**
+ * Re-adds the two global list matchers to a graph that lost them. They are
+ * ordinary URL matcher nodes with fixed ids: a blocklist match skips at once, an
+ * allowlist match captures at once, and everything else continues. When the
+ * graph already starts with a recapture window, it is kept between the lists, so
+ * a blocklisted page skips before the window and an allowlist capture still
+ * respects it.
+ */
+export function ensureGlobalLists(pipeline: Pipeline): Pipeline {
+  const findList = (id: string, label: string): PipelineNode | undefined =>
+    pipeline.nodes.find((node) => node.id === id || (node.kind === "url" && node.label === label));
+  const existingBlocklist = findList(GLOBAL_BLOCKLIST_ID, "Global blocklist");
+  const existingAllowlist = findList(GLOBAL_ALLOWLIST_ID, "Global allowlist");
+  if (existingBlocklist && existingAllowlist) return pipeline;
+
+  const entry = pipeline.nodes.find((node) => node.kind === "entry");
+  if (!entry) return pipeline;
+
+  const usedNodeIds = new Set(pipeline.nodes.map((node) => node.id));
+  const usedEdgeIds = new Set(pipeline.edges.map((edge) => edge.id));
+  const createList = (
+    id: string,
+    label: string,
+    position: { x: number; y: number },
+  ): PipelineNode => ({
+    id: uniqueNodeId(id, usedNodeIds),
+    kind: "url",
+    position,
+    label,
+    patterns: [],
+  });
+
+  const blocklist =
+    existingBlocklist ||
+    createList(GLOBAL_BLOCKLIST_ID, "Global blocklist", {
+      x: entry.position.x + 280,
+      y: entry.position.y - 140,
+    });
+  const allowlist =
+    existingAllowlist ||
+    createList(GLOBAL_ALLOWLIST_ID, "Global allowlist", {
+      x: entry.position.x + 560,
+      y: entry.position.y + 140,
+    });
+
+  // Existing list nodes keep their patterns and labels; only their edges are
+  // rewritten so the chain is reachable from the entry again.
+  const listIds = new Set([blocklist.id, allowlist.id]);
+  const nodes = pipeline.nodes.filter((node) => !listIds.has(node.id));
+  let edges = pipeline.edges.filter(
+    (edge) => !listIds.has(edge.source) && !listIds.has(edge.target),
+  );
+
+  const outEdge = edges.find(
+    (edge) => edge.source === entry.id && (edge.sourceHandle || "") === "out",
+  );
+  edges = edges.filter((edge) => edge !== outEdge);
+  const head = outEdge?.target;
+
+  // Keep a recapture window that already follows the entry between the lists:
+  // a blocklisted page skips before the window, and an allowlist capture still
+  // respects it.
+  const seen =
+    head !== undefined ? nodes.find((node) => node.id === head && node.kind === "seen") : undefined;
+  let tail = head;
+  if (seen) {
+    const seenPass = edges.find(
+      (edge) => edge.source === seen.id && (edge.sourceHandle || "") === "pass",
+    );
+    if (seenPass) {
+      tail = seenPass.target;
+      edges = edges.filter((edge) => edge !== seenPass);
+    } else {
+      tail = undefined;
+    }
+  }
+
+  const downstream = nodes.filter((node) => node !== seen);
+  const fallback =
+    downstream.find((node) => node.kind === "seen") ||
+    downstream.find((node) => node.kind === "quality") ||
+    downstream.find((node) => node.kind === "capture") ||
+    downstream.find((node) => node.kind === "skip");
+
+  let skip = nodes.find((node) => node.kind === "skip");
+  if (!skip) {
+    skip = {
+      id: uniqueNodeId("skip", usedNodeIds),
+      kind: "skip",
+      position: { x: entry.position.x + 560, y: entry.position.y + 260 },
+      label: "Skip",
+    };
+    nodes.push(skip);
+  }
+  const capture = nodes.find((node) => node.kind === "capture");
+
+  nodes.push(blocklist, allowlist);
+
+  const addEdge = (source: string, handle: string, target: string): void => {
+    edges.push({
+      id: uniqueEdgeId(source, handle, target, usedEdgeIds),
+      source,
+      target,
+      sourceHandle: handle,
+    });
+  };
+  const next = tail || fallback?.id || skip.id;
+  addEdge(entry.id, "out", blocklist.id);
+  addEdge(blocklist.id, "match", skip.id);
+  addEdge(blocklist.id, "else", seen ? seen.id : allowlist.id);
+  if (seen) addEdge(seen.id, "pass", allowlist.id);
+  addEdge(allowlist.id, "match", capture ? capture.id : next);
+  addEdge(allowlist.id, "else", next);
+
+  return { version: 1, nodes, edges };
+}
+
+/** Adds the registry's legacy allow overrides to the global allowlist. */
+function addAllowlistPatterns(pipeline: Pipeline, patterns: string[]): Pipeline {
+  const extra = [...new Set(patterns)];
+  return {
+    ...pipeline,
+    nodes: pipeline.nodes.map((node) => {
+      if (node.kind !== "url") return node;
+      if (node.id !== GLOBAL_ALLOWLIST_ID && node.label !== "Global allowlist") return node;
+      return { ...node, patterns: [...new Set([...node.patterns, ...extra])] };
+    }),
+  };
+}
+
+/** Parses a stored pipeline, migrates older node kinds and rejects bad graphs. */
 export function parsePipeline(value: unknown): Pipeline {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("A pipeline must be an object.");
@@ -283,23 +713,23 @@ export function parsePipeline(value: unknown): Pipeline {
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
     throw new Error("A pipeline needs nodes and edges arrays.");
   }
-  const nodes = raw.nodes.map(parseNode);
-  const byId = new Map<string, PipelineNode>();
+  const nodes = raw.nodes.map(parseStoredNode);
+  const nodeIds = new Set<string>();
   for (const node of nodes) {
-    if (byId.has(node.id)) {
+    if (nodeIds.has(node.id)) {
       throw new Error(`Duplicate pipeline node id: ${node.id}`);
     }
-    byId.set(node.id, node);
+    nodeIds.add(node.id);
   }
-  const edges = raw.edges.map((edge) => parseEdge(edge, byId));
-  const pipeline: Pipeline = { version: 1, nodes, edges };
+  const edges = raw.edges.map((edge) => parseEdge(edge, nodeIds));
+  const migrated = migrateLegacyNodes(nodes, edges);
+  let pipeline = ensureGlobalLists({ version: 1, nodes: migrated.nodes, edges: migrated.edges });
+  if (migrated.allowPatterns.length) {
+    pipeline = addAllowlistPatterns(pipeline, migrated.allowPatterns);
+  }
   const errors = validatePipeline(pipeline);
   if (errors.length) throw new Error(errors[0]);
   return pipeline;
-}
-
-function switchHandles(node: PipelineNode): string[] {
-  return [...(node.cases || []).map((entry) => `case-${entry.id}`), "default"];
 }
 
 /** Human-readable problems, in the order the editor should show them. */
@@ -331,7 +761,7 @@ export function validatePipeline(pipeline: Pipeline): string[] {
       errors.push(`Edge ${edge.id} points at a missing node.`);
       continue;
     }
-    const handles = source.kind === "switch" ? switchHandles(source) : FILTER_HANDLES[source.kind];
+    const handles = FILTER_HANDLES[source.kind];
     if (!handles) {
       errors.push(`${source.kind} node ${source.id} cannot have outgoing edges.`);
     } else if (!handles.includes(edge.sourceHandle || "")) {
@@ -347,63 +777,33 @@ export function validatePipeline(pipeline: Pipeline): string[] {
     if (target.kind === "entry") {
       errors.push("The entry node cannot be a target.");
     }
-    if (source.kind === "url") {
-      for (const pattern of source.patterns || []) {
-        if (!compilePattern(pattern)) {
-          errors.push(`Not a usable URLPattern on ${source.label || source.id}: ${pattern}`);
-        }
-      }
-    }
-    if (source.kind === "registry") {
-      for (const pattern of source.allowPatterns || []) {
-        if (!compilePattern(pattern)) {
-          errors.push(`Not a usable URLPattern on ${source.label || source.id}: ${pattern}`);
-        }
-      }
-    }
-    if (source.kind === "switch") {
-      for (const entry of source.cases || []) {
-        for (const pattern of entry.patterns || []) {
-          if (!compilePattern(pattern)) {
-            errors.push(
-              `Not a usable URLPattern on ${source.label || source.id} (${entry.label || entry.id}): ${pattern}`,
-            );
-          }
-        }
-      }
-    }
   }
 
   for (const node of pipeline.nodes) {
-    if (node.kind === "switch") {
-      const ids = new Set<string>();
-      for (const entry of node.cases || []) {
-        const id = String(entry.id || "").trim();
-        if (!id) {
-          errors.push(`A switch case on ${node.label || node.id} has no id.`);
-        } else if (ids.has(id)) {
-          errors.push(`Duplicate switch case id on ${node.label || node.id}: ${id}`);
+    if (node.kind === "url") {
+      for (const pattern of node.patterns) {
+        if (!compilePattern(pattern)) {
+          errors.push(`Not a usable URLPattern on ${node.label || node.id}: ${pattern}`);
         }
-        ids.add(id);
       }
-      if (!usedHandles.has(`${node.id}:default`)) {
-        errors.push(`The switch node ${node.label || node.id} needs an Other edge.`);
+    }
+    if (!FILTER_HANDLES[node.kind]) continue;
+    if (node.kind === "entry") {
+      if (!usedHandles.has(`${node.id}:out`)) {
+        errors.push("The entry node needs an outgoing edge.");
       }
-      continue;
-    }
-    const handles = FILTER_HANDLES[node.kind];
-    if (!handles) continue;
-    if (node.kind === "entry" && !usedHandles.has(`${node.id}:out`)) {
-      errors.push("The entry node needs an outgoing edge.");
-    }
-    if (node.kind === "decision") {
+    } else if (node.kind === "decision") {
       if (!usedHandles.has(`${node.id}:keep`)) {
         errors.push("The decision node needs a Keep edge.");
       }
       if (!usedHandles.has(`${node.id}:skip`)) {
         errors.push("The decision node needs a Skip edge.");
       }
-    } else if (node.kind !== "entry" && !usedHandles.has(`${node.id}:pass`)) {
+    } else if (node.kind === "url") {
+      if (!usedHandles.has(`${node.id}:match`)) {
+        errors.push(`The URL matcher ${node.label || node.id} needs a Matched edge.`);
+      }
+    } else if (!usedHandles.has(`${node.id}:pass`)) {
       errors.push(`${node.kind} node ${node.label || node.id} needs a Pass edge.`);
     }
   }
@@ -433,12 +833,21 @@ export function validatePipeline(pipeline: Pipeline): string[] {
   return [...new Set(errors)];
 }
 
-/** The first character threshold in the graph, for the popup quality summary. */
-export function pipelineMinChars(pipeline: Pipeline): number {
-  const node = pipeline.nodes.find(
-    (entry) => entry.kind === "quality" || entry.kind === "min-chars",
-  );
-  return node ? node.minChars || 0 : 0;
+/** The readability thresholds of the first quality node, for the popup summary. */
+export function pipelineQuality(pipeline: Pipeline): {
+  minChars: number;
+  minParagraphs: number;
+  maxLinkDensity: number;
+} {
+  const node = pipeline.nodes.find((entry) => entry.kind === "quality");
+  if (node?.kind !== "quality") {
+    return { minChars: 0, minParagraphs: 0, maxLinkDensity: 1 };
+  }
+  return {
+    minChars: node.minChars,
+    minParagraphs: node.minParagraphs,
+    maxLinkDensity: node.maxLinkDensity,
+  };
 }
 
 export async function getSettings(): Promise<Settings> {

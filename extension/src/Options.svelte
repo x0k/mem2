@@ -256,14 +256,6 @@
     if (!settings.apiKey) {
       notes.push("Automatic capture stays idle until an API key is set.");
     }
-    if (
-      settings.autoCapture &&
-      settings.pipeline.nodes.some(
-        (node) => node.kind === "url" && node.action === "allow" && !(node.patterns || []).length,
-      )
-    ) {
-      notes.push("A URL allow node has no patterns, so pages that reach it are skipped.");
-    }
     if (!(await hostAccess())) {
       notes.push("Host access was not granted; enable site access for the extension.");
     }

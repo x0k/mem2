@@ -102,62 +102,70 @@ and stored with the rest of the settings in `chrome.storage.local`. A fresh
 install starts with a small graph that only contains nodes that do something:
 
 ```
-Page loaded → Recapture window → Site switch ─ YouTube ──────────────┐
-                                      └ Other → Readability          │
-                                                  → Decision model ─┤
-                                                                     ├→ Capture
-                                                                     └→ Skip
+Page loaded → Global blocklist ─ Matched → Skip
+                    └ Not matched → Recapture window ─ Pass → Global allowlist ─ Matched → Capture
+                                                            └ Fail → Skip              └ Not matched → YouTube matcher
+                                                                                                          ├ Matched → Capture
+                                                                                                          └ Not matched → Readability
+                                                                                                                            → Decision
+                                                                                                                              ├→ Capture
+                                                                                                                              └→ Skip
 ```
 
-Each node has named outputs. Drag from an output dot to the next node; a filter
-can send `Pass` and `Fail` to different places, so the graph may branch and the
-paths may merge. The editor refuses to save a graph with a missing required
-output, a cycle, an unusable URL pattern, an empty switch case, or no `Capture`
-terminal. The worker waits **Wait before reading** seconds before the first page
-read, which gives client-rendered pages time to settle.
+Each node has named outputs. Drag from an output dot to the next node; a matcher
+can send `Matched` and `Not matched` to different places, so the graph may branch
+and the paths may merge. The editor refuses to save a graph with a missing
+required output, a cycle, an unusable URL pattern, or no `Capture` terminal. The
+worker waits **Wait before reading** seconds before the first page read, which
+gives client-rendered pages time to settle.
 
-- **URL rule** — full
+- **Global blocklist** and **Global allowlist** — ordinary **URL matcher** nodes
+  with fixed ids, pre-wired into every graph and protected from deletion. A
+  blocklist **Matched** skips at once; the blocklist's **Not matched** passes the
+  recapture window and then the allowlist, whose **Matched** captures at once and
+  whose **Not matched** joins the normal path. Both hold URLPattern strings, one
+  per line, and the popup's Never capture and Always allow buttons edit them. The
+  blocklist also checks every uploaded site list, so uploads apply without extra
+  wiring.
+- **URL matcher** — full
   [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) strings,
-  one per line. A block rule fails matching pages; an allow rule fails pages that
-  do not match. An empty allow rule fails every page.
-- **Site switch** — an ordered list of routes, each with a name and URL patterns.
-  The first matching case wins; pages that match no case follow the **Other**
-  output. Use it to give YouTube (or any other site) its own branch. A case with
-  no patterns is dropped on save.
-- **Site list** — applies an uploaded registry (see below). A registry match
-  fails the node unless the URL also matches one of the node's override patterns.
-  Upload and remove registries in this node's settings panel; there is no
-  separate Site registries section.
-- **YouTube video** — fails YouTube home, search, channel and other non-video
-  pages.
-- **Recapture window** — fails pages already captured within the configured
-  window. This failure is silent and is not written to the skip log.
-- **Minimum characters** and **Readability** — read the page and fail short or
-  low-quality pages. Readability also rejects link-heavy pages, login forms and
-  pages with no article-like text.
+  one per line. `Matched` and `Not matched` are plain wiring: connect `Matched`
+  to Skip for a blocklist, or to Capture for an allowlist. The default graph uses
+  one for YouTube video URLs. Uploaded site lists are checked by the Global
+  blocklist, not by individual matchers.
+- **Recapture window** — sits between the blocklist and the allowlist and fails
+  pages already captured within the configured window, so an allowlist capture
+  cannot repeat one. Blocklisted pages skip before it. This failure is silent and
+  is not written to the skip log.
+- **Readability** — reads the page and applies three adjustable thresholds:
+  minimum characters, minimum paragraphs, and maximum link density. 0 disables the
+  character or paragraph check; 100% disables the link check. It also rejects
+  login forms and pages with no readable text.
 - **Decision model** — asks the server about the page. `Keep` continues, `Skip`
   stops, and an unconnected `Unsure` output falls back to `Keep`.
 - **Capture** and **Skip** — terminals. The page is sent only when the graph
   reaches `Capture`. A Skip terminal may carry its own reason; otherwise the
-  reason from the filter that failed is used.
+  reason from the check that failed is used.
 
 Some guards are not nodes: non-http(s) URLs, private/local addresses and the mem2
 server itself are always skipped automatically. Manual capture bypasses the whole
 graph.
 
-The **Always allow** and **Never capture** buttons in the popup edit the graph
-for the current host. **Never capture** adds the host and its subdomains to every
-block rule, and creates a blocklist node when the graph has none. **Always allow**
-removes them from every block rule and adds them to allow rules and site-list
-overrides, creating a Site list node when no place exists to store the override.
+The **Always allow** and **Never capture** buttons in the popup edit the pinned
+global lists for the current host. **Never capture** adds the host and its
+subdomains to the blocklist and removes them from the allowlist. **Always allow**
+does the reverse.
 
 ### Site lists (registries)
 
 A registry is a small JSON file for a set of sites, usually a language or region.
-Add a **Site list** node to the pipeline and upload the file in its settings
-panel; uploading a file with the same name again replaces the previous one. It is
-stored in the browser profile, never bundled with the extension, and can be
-included in a settings backup. Starter lists live in
+Select the **Global blocklist** node and upload the file under **Site lists**.
+The lists are checked by that node after its inline patterns, so every uploaded
+list guards automatic capture. A listed page skips before the recapture window;
+remove it from the blocklist to capture it, and the allowlist only sees pages the
+blocklist did not match. Uploading a file with the same name again replaces
+the previous one. It is stored in the browser profile, never bundled with the
+extension, and can be included in a settings backup. Starter lists live in
 [`registries/`](../registries/) in this repository; they are not loaded
 automatically.
 
@@ -174,10 +182,8 @@ flattens them. Each entry is either a
 [`URLPattern`](https://developer.mozilla.org/docs/Web/API/URLPattern) input
 object or a full URLPattern string. The apex and its subdomains are separate
 patterns: `{ "hostname": "example.com" }` does not match `www.example.com`, so
-list both when you mean both. A registry only removes pages from automatic
-capture; the popup, context menu and keyboard shortcut still capture them
-manually. A Site list node's override patterns can pass a listed page, and the
-graph order decides which rule runs first.
+list both when you mean both. A site list only affects automatic capture; the
+popup, context menu and keyboard shortcut still capture pages manually.
 
 ### Readability and decisions
 
@@ -190,7 +196,9 @@ Site-specific extractors (currently YouTube) are trusted and pass this node,
 because the adapter has already identified durable content.
 
 The `Decision model` node sends the URL, title and readability numbers to
-`/decide`. The server's `MEM2_CAPTURE_DECISIONS` setting decides whether the model
+`/decide`. Its optional **Prompt** setting adds guidance to the server's capture
+question; the allowed `keep` / `skip` / `unsure` answers stay fixed. The server's
+`MEM2_CAPTURE_DECISIONS` setting decides whether the model
 is actually called (`off`, `ambiguous` or `all`). The answer is one closed
 `keep` / `skip` / `unsure` label; `Keep` continues, `Skip` stops, and an
 unconnected `Unsure` output falls back to `Keep`. A timeout, a missing API key or
@@ -292,8 +300,9 @@ a manual track over an auto-generated one. Videos without captions are stored wi
 their metadata and `Transcript: unavailable`; the popup shows
 `transcript: en (auto)`, `transcript: de`, or `no transcript`.
 
-Automatic capture ignores YouTube home, search, channel, playlist and other
-non-video pages. The transcript is read from the player response and
+YouTube home, search, channel, playlist and other non-video pages fall through
+the YouTube node's `Fail` output; the default Readability gate rejects them as
+link-heavy. The transcript is read from the player response and
 `get_panel` data inside the page, not by scraping the visible panel, so it also
 works during in-page navigation between videos. A short video is captured even
 below the readability threshold, because the transcript is more meaningful than

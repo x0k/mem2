@@ -6,7 +6,14 @@
 
 import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
 
-import type { Pipeline, PipelineEdge, PipelineNode, PipelineNodeKind, SwitchCase } from "./types";
+import {
+  DEFAULT_MAX_LINK_DENSITY,
+  DEFAULT_MIN_CHARS,
+  DEFAULT_MIN_PARAGRAPHS,
+  MAX_DECISION_PROMPT,
+  isGlobalBlocklist,
+} from "./settings";
+import type { Pipeline, PipelineEdge, PipelineNode, PipelineNodeKind } from "./types";
 
 export interface PipelineNodeData extends Record<string, unknown> {
   node: PipelineNode;
@@ -14,18 +21,21 @@ export interface PipelineNodeData extends Record<string, unknown> {
 
 export type FlowNode = Node<PipelineNodeData>;
 
-export const NODE_KINDS: PipelineNodeKind[] = [
-  "url",
-  "switch",
-  "registry",
-  "youtube",
-  "seen",
-  "min-chars",
-  "quality",
-  "decision",
-  "capture",
-  "skip",
+/**
+ * The Add menu. The global list matchers stay out of this menu: they are
+ * pre-wired and edited in place.
+ */
+export interface NodeGroup {
+  label: string;
+  kinds: PipelineNodeKind[];
+}
+
+export const NODE_GROUPS: NodeGroup[] = [
+  { label: "Checks", kinds: ["url", "seen", "quality"] },
+  { label: "Outcomes", kinds: ["decision", "capture", "skip"] },
 ];
+
+export const NODE_KINDS: PipelineNodeKind[] = NODE_GROUPS.flatMap((group) => group.kinds);
 
 export interface OutputHandle {
   id: string;
@@ -35,24 +45,12 @@ export interface OutputHandle {
 const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
   entry: [{ id: "out", label: "Start" }],
   url: [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Fail" },
-  ],
-  registry: [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Listed" },
-  ],
-  youtube: [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Not a video" },
+    { id: "match", label: "Matched" },
+    { id: "else", label: "Not matched" },
   ],
   seen: [
     { id: "pass", label: "Pass" },
     { id: "fail", label: "Seen" },
-  ],
-  "min-chars": [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Too short" },
   ],
   quality: [
     { id: "pass", label: "Pass" },
@@ -66,15 +64,6 @@ const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
 };
 
 export function outputsFor(node: PipelineNode): OutputHandle[] {
-  if (node.kind === "switch") {
-    return [
-      ...(node.cases || []).map((entry, index) => ({
-        id: `case-${entry.id}`,
-        label: entry.label || `Case ${index + 1}`,
-      })),
-      { id: "default", label: "Other" },
-    ];
-  }
   return OUTPUTS[node.kind] || [];
 }
 
@@ -87,17 +76,9 @@ export function kindLabel(kind: PipelineNodeKind): string {
     case "entry":
       return "Page loaded";
     case "url":
-      return "URL rule";
-    case "switch":
-      return "Site switch";
-    case "registry":
-      return "Site list";
-    case "youtube":
-      return "YouTube video";
+      return "URL matcher";
     case "seen":
       return "Recapture window";
-    case "min-chars":
-      return "Minimum characters";
     case "quality":
       return "Readability";
     case "decision":
@@ -113,52 +94,30 @@ export function nodeLabel(node: PipelineNode): string {
   return node.label || kindLabel(node.kind);
 }
 
-/** True when a node is syntactically valid but cannot change the outcome. */
-export function nodeDoesNothing(node: PipelineNode): boolean {
-  if (node.kind === "url") return !(node.patterns || []).length;
-  if (node.kind === "min-chars") return !(node.minChars || 0);
-  return false;
-}
-
 /** A short line under the node title so the graph is readable when zoomed out. */
 export function nodeSummary(node: PipelineNode): string {
   switch (node.kind) {
     case "entry":
       return "when a page finishes loading";
     case "url": {
-      const count = node.patterns?.length || 0;
-      if (!count) {
-        return node.action === "allow"
-          ? "empty allowlist — does nothing"
-          : "no patterns — does nothing";
+      const count = node.patterns.length;
+      const plural = count === 1 ? "" : "s";
+      if (isGlobalBlocklist(node)) {
+        return count ? `${count} pattern${plural} + site lists` : "site lists only";
       }
-      return `${node.action === "allow" ? "match" : "block"} · ${count} pattern${
-        count === 1 ? "" : "s"
-      }`;
+      return count ? `${count} pattern${plural}` : "no patterns";
     }
-    case "switch": {
-      const cases = node.cases || [];
-      if (!cases.length) return "everything goes to Other";
-      const first = cases[0].label || "case 1";
-      return cases.length === 1
-        ? `${first} · rest to Other`
-        : `${cases.length} routes · ${first} first`;
-    }
-    case "registry": {
-      const count = node.allowPatterns?.length || 0;
-      return count ? `${count} override${count === 1 ? "" : "s"}` : "uses your site lists";
-    }
-    case "youtube":
-      return "video pages only";
     case "seen":
       return "skip recent captures";
-    case "min-chars":
     case "quality": {
-      const min = node.minChars || 0;
-      return min > 0 ? `at least ${min} characters` : "length check off";
+      const parts: string[] = [];
+      if (node.minChars > 0) parts.push(`≥ ${node.minChars} chars`);
+      if (node.minParagraphs > 0) parts.push(`≥ ${node.minParagraphs} paragraphs`);
+      if (node.maxLinkDensity < 1) parts.push(`≤ ${Math.round(node.maxLinkDensity * 100)}% links`);
+      return parts.join(" · ") || "all checks off";
     }
     case "decision":
-      return "ask the server";
+      return node.prompt ? "ask the server · custom prompt" : "ask the server";
     case "capture":
       return "save to mem2";
     case "skip":
@@ -183,8 +142,8 @@ export function flowFromPipeline(pipeline: Pipeline): {
 }
 
 function edgeStyle(handle: string): string {
-  if (handle === "fail" || handle === "skip") return "stroke:#fbbf24";
-  if (handle === "keep" || handle === "pass") return "stroke:#4ade80";
+  if (handle === "else" || handle === "fail" || handle === "skip") return "stroke:#fbbf24";
+  if (handle === "match" || handle === "keep" || handle === "pass") return "stroke:#4ade80";
   if (handle === "unsure") return "stroke:#c4b5fd";
   return "stroke:#60a5fa";
 }
@@ -226,19 +185,26 @@ export function newNodeId(kind: PipelineNodeKind): string {
 }
 
 export function newNode(kind: PipelineNodeKind, position: { x: number; y: number }): PipelineNode {
-  const node: PipelineNode = { id: newNodeId(kind), kind, position };
-  if (kind === "url") {
-    node.action = "block";
-    node.patterns = [];
+  const base = { id: newNodeId(kind), position };
+  switch (kind) {
+    case "url":
+      return { ...base, kind, patterns: [] };
+    case "quality":
+      return {
+        ...base,
+        kind,
+        minChars: DEFAULT_MIN_CHARS,
+        minParagraphs: DEFAULT_MIN_PARAGRAPHS,
+        maxLinkDensity: DEFAULT_MAX_LINK_DENSITY,
+      };
+    case "skip":
+      return { ...base, kind, reason: "" };
+    default:
+      return { ...base, kind };
   }
-  if (kind === "switch") node.cases = [];
-  if (kind === "registry") node.allowPatterns = [];
-  if (kind === "min-chars" || kind === "quality") node.minChars = 500;
-  if (kind === "skip") node.reason = "";
-  return node;
 }
 
-/** Trims pattern lists and drops blank or rule-less switch cases on save. */
+/** Trims pattern lists and skip reasons on save. */
 export function normalisePipeline(pipeline: Pipeline): Pipeline {
   return {
     ...pipeline,
@@ -246,39 +212,25 @@ export function normalisePipeline(pipeline: Pipeline): Pipeline {
       if (node.kind === "url") {
         return { ...node, patterns: cleanList(node.patterns) };
       }
-      if (node.kind === "switch") {
-        return { ...node, cases: cleanCases(node.cases) };
-      }
-      if (node.kind === "registry") {
-        return { ...node, allowPatterns: cleanList(node.allowPatterns) };
-      }
       if (node.kind === "skip") {
         return { ...node, reason: String(node.reason || "").trim() };
+      }
+      if (node.kind === "decision") {
+        const prompt = String(node.prompt || "")
+          .trim()
+          .slice(0, MAX_DECISION_PROMPT);
+        if (!prompt) {
+          const copy = { ...node };
+          delete copy.prompt;
+          return copy;
+        }
+        return { ...node, prompt };
       }
       return node;
     }),
   };
 }
 
-function cleanList(value: string[] | undefined): string[] {
-  return [...new Set((value || []).map((entry) => String(entry).trim()).filter(Boolean))];
-}
-
-function cleanCases(value: SwitchCase[] | undefined): SwitchCase[] {
-  const seen = new Set<string>();
-  const cases: SwitchCase[] = [];
-  for (const entry of value || []) {
-    const patterns = cleanList(entry.patterns);
-    // A case with no patterns can never match; drop it instead of saving a
-    // block that looks configured but does nothing.
-    if (!patterns.length) continue;
-    let id = String(entry.id || "").trim() || `case-${crypto.randomUUID().slice(0, 8)}`;
-    while (seen.has(id)) id = `case-${crypto.randomUUID().slice(0, 8)}`;
-    seen.add(id);
-    const label = String(entry.label || "")
-      .trim()
-      .slice(0, 80);
-    cases.push({ id, ...(label ? { label } : {}), patterns });
-  }
-  return cases;
+function cleanList(value: string[]): string[] {
+  return [...new Set(value.map((entry) => String(entry).trim()).filter(Boolean))];
 }
