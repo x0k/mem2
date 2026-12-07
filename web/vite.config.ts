@@ -87,6 +87,7 @@ export default defineConfig(({ mode }) => {
           "/discover",
           "/decide",
           "/tags",
+          "/topics",
           "/documents",
           "/api",
           "/admin",
