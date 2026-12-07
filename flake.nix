@@ -48,7 +48,7 @@
         };
 
         nativeBuildInputs = [
-          pkgs.nodejs
+          pkgs.nodejs_26
           pkgs.pnpmConfigHook
           pkgs.pnpm_12
         ];
@@ -140,7 +140,7 @@
           pkgs.jq
           pkgs.git
           pkgs.openssl # `openssl genrsa` for the extension's CRX signing key
-          pkgs.nodejs # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
+          pkgs.nodejs_26 # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
           pkgs.knope # `knope check`, `knope prepare`, `knope tag`
           mk.packages.${system}.default
