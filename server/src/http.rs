@@ -150,7 +150,10 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             "/taxonomy",
             get(list_kinds_route::<E>).put(replace_kinds_route::<E>),
         )
-        .route("/documents", get(list_documents::<E>))
+        .route(
+            "/documents",
+            get(list_documents::<E>).delete(delete_all_documents::<E>),
+        )
         .route(
             "/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
@@ -1173,6 +1176,15 @@ async fn delete_document<E: EmbedSource>(
     }
 }
 
+/// `DELETE /documents` — the caller's whole archive. Other users are untouched.
+async fn delete_all_documents<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let deleted = state.store.delete_all_documents(user.0).await?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
+}
+
 async fn requeue<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -2141,6 +2153,65 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_of(missing).await["error"], "not_found");
 
+        let counts = json_of(
+            call(
+                &app,
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(counts["counts"]["documents"], 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deleting_all_documents_empties_the_archive() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        for (body, url) in [
+            (
+                "Sourdough needs a levain and a long, slow fermentation.",
+                "https://example.org/sourdough",
+            ),
+            (
+                "A brushless motor switches windings with hall sensors.",
+                "https://example.org/brushless",
+            ),
+        ] {
+            let resp = call(
+                &app,
+                post_json(
+                    "/capture",
+                    &serde_json::json!({
+                        "body": body,
+                        "title": "Two memories",
+                        "url": url,
+                        "source_type": "web",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::CREATED);
+        }
+
+        let resp = call(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri("/documents")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(json_of(resp).await["deleted"], 2);
+
+        let listed = json_of(call(&app, get_uri("/documents?limit=10")).await).await;
+        assert!(listed["documents"].as_array().unwrap().is_empty());
         let counts = json_of(
             call(
                 &app,

@@ -366,6 +366,54 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
     assert_eq!(store.counts().await?.documents, 0);
 
+    // Bulk delete empties only the caller's archive, including its derived rows.
+    let alice_second = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared(
+                "A second memory that belongs to Alice alone.",
+                "https://example.test/alice",
+                None,
+            ),
+        )
+        .await?;
+    let bob_first = store
+        .capture(
+            cfg.clone(),
+            bob.id,
+            prepared(
+                "Bob keeps his own memory when Alice clears hers.",
+                "https://example.test/bob",
+                None,
+            ),
+        )
+        .await?;
+    assert_eq!(store.delete_all_documents(alice.id).await?, 1);
+    assert!(
+        store
+            .get_document(alice.id, alice_second.result.id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .get_document(bob.id, bob_first.result.id.clone())
+            .await?
+            .is_some()
+    );
+    assert_eq!(store.counts().await?.documents, 1);
+    assert!(
+        store
+            .text_search(alice.id, request("Alice"))
+            .await?
+            .unwrap_or_default()
+            .is_empty(),
+        "bulk delete removes the FTS row too"
+    );
+    assert_eq!(store.delete_all_documents(bob.id).await?, 1);
+    assert_eq!(store.counts().await?.documents, 0);
+
     // Sessions are opaque, hashed at rest, bound to one user, and deletable.
     let session = store
         .create_session(

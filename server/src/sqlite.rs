@@ -825,6 +825,11 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::delete_document(conn, user_id, &id)).await
     }
 
+    async fn delete_all_documents(&self, user_id: i64) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::delete_all_documents(conn, user_id)).await
+    }
+
     async fn requeue_user(&self, user_id: i64) -> Result<usize> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::requeue_user(conn, user_id)).await

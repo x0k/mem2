@@ -1113,6 +1113,31 @@ impl Store for PostgresStore {
         Ok(Some(seq))
     }
 
+    async fn delete_all_documents(&self, user_id: i64) -> Result<u64> {
+        let mut tx = self.pool.begin().await.context("begin delete all")?;
+        // `chunk_vec` and `document_tag` cascade from the rows this removes.
+        sqlx::query(
+            "DELETE FROM chunk WHERE document_id IN (SELECT id FROM document WHERE user_id = $1)",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .context("delete chunks")?;
+        sqlx::query("DELETE FROM idempotency WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("delete idempotency records")?;
+        let deleted = sqlx::query("DELETE FROM document WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("delete document rows")?
+            .rows_affected();
+        tx.commit().await.context("commit delete all")?;
+        Ok(deleted)
+    }
+
     async fn requeue_user(&self, user_id: i64) -> Result<usize> {
         let mut tx = self.pool.begin().await.context("begin requeue")?;
         let n = sqlx::query(
