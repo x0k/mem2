@@ -83,6 +83,23 @@ impl Mode {
     }
 }
 
+/// The wire form of the filter fields, shared by `/search` and `/documents` so
+/// both accept the same `?domain=`, `?since=`, … names.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FilterQuery {
+    #[serde(default)]
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    /// Restrict to documents carrying this tag label.
+    #[serde(default)]
+    pub tag: Option<String>,
+}
+
 /// The wire form: the same fields arrive as a query string (`GET /search`) or as a
 /// JSON body (`POST /search`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -95,17 +112,8 @@ pub struct SearchQuery {
     pub limit: Option<u32>,
     #[serde(default)]
     pub offset: Option<u32>,
-    #[serde(default)]
-    pub source_type: Option<String>,
-    #[serde(default)]
-    pub domain: Option<String>,
-    #[serde(default)]
-    pub since: Option<String>,
-    #[serde(default)]
-    pub until: Option<String>,
-    /// Restrict to documents carrying this tag label.
-    #[serde(default)]
-    pub tag: Option<String>,
+    #[serde(flatten)]
+    pub filters: FilterQuery,
 }
 
 /// Filters, validated and rendered in the canonical timestamp format so string
@@ -159,47 +167,11 @@ impl Filters {
         }
         true
     }
-}
 
-/// A search request after validation.
-#[derive(Debug, Clone)]
-pub struct SearchRequest {
-    pub q: String,
-    pub mode: Mode,
-    pub limit: usize,
-    pub offset: usize,
-    pub filters: Filters,
-}
-
-impl SearchRequest {
-    /// Validates the wire form. `max_query_chars` comes from the configuration.
-    pub fn parse(query: SearchQuery, max_query_chars: usize) -> Result<Self, SearchError> {
-        let q = query.q.trim().to_string();
-        if q.is_empty() {
-            return Err(SearchError::Invalid(
-                "q is required: pass the text you are looking for".into(),
-            ));
-        }
-        if q.chars().count() > max_query_chars {
-            return Err(SearchError::Invalid(format!(
-                "q is {} characters, over the limit of {max_query_chars} \
-                 (MEM2_MAX_QUERY_CHARS); capture long text rather than searching with it",
-                q.chars().count()
-            )));
-        }
-
-        let mode = match query.mode.as_deref() {
-            None => Mode::Hybrid,
-            Some(raw) => Mode::parse(raw)?,
-        };
-
-        if !(1..=200).contains(&query.limit.unwrap_or(25)) {
-            return Err(SearchError::Invalid(
-                "limit must be between 1 and 200".into(),
-            ));
-        }
-
-        let filters = Filters {
+    /// Validates the filter fields shared by `/search` and `/documents`, so both
+    /// listings narrow the archive the same way. `q` and `mode` are ignored.
+    pub fn parse(query: &FilterQuery) -> Result<Self, SearchError> {
+        Ok(Filters {
             source_type: query
                 .source_type
                 .as_deref()
@@ -248,7 +220,49 @@ impl SearchRequest {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_ascii_lowercase()),
+        })
+    }
+}
+
+/// A search request after validation.
+#[derive(Debug, Clone)]
+pub struct SearchRequest {
+    pub q: String,
+    pub mode: Mode,
+    pub limit: usize,
+    pub offset: usize,
+    pub filters: Filters,
+}
+
+impl SearchRequest {
+    /// Validates the wire form. `max_query_chars` comes from the configuration.
+    pub fn parse(query: SearchQuery, max_query_chars: usize) -> Result<Self, SearchError> {
+        let q = query.q.trim().to_string();
+        if q.is_empty() {
+            return Err(SearchError::Invalid(
+                "q is required: pass the text you are looking for".into(),
+            ));
+        }
+        if q.chars().count() > max_query_chars {
+            return Err(SearchError::Invalid(format!(
+                "q is {} characters, over the limit of {max_query_chars} \
+                 (MEM2_MAX_QUERY_CHARS); capture long text rather than searching with it",
+                q.chars().count()
+            )));
+        }
+
+        let mode = match query.mode.as_deref() {
+            None => Mode::Hybrid,
+            Some(raw) => Mode::parse(raw)?,
         };
+
+        if !(1..=200).contains(&query.limit.unwrap_or(25)) {
+            return Err(SearchError::Invalid(
+                "limit must be between 1 and 200".into(),
+            ));
+        }
+
+        let filters = Filters::parse(&query.filters)?;
 
         Ok(SearchRequest {
             q,
@@ -1133,7 +1147,10 @@ mod tests {
 
         let mut query = SearchQuery {
             q: "shared phrase".into(),
-            domain: Some("a.example".into()),
+            filters: FilterQuery {
+                domain: Some("a.example".into()),
+                ..FilterQuery::default()
+            },
             ..SearchQuery::default()
         };
         let request = SearchRequest::parse(query.clone(), MAX_QUERY_CHARS).unwrap();
@@ -1141,8 +1158,8 @@ mod tests {
         assert_eq!(out.total, 1, "only a.example");
         assert_eq!(out.results[0].seq, 1);
 
-        query.domain = None;
-        query.source_type = Some("NOTE".into());
+        query.filters.domain = None;
+        query.filters.source_type = Some("NOTE".into());
         let request = SearchRequest::parse(query, MAX_QUERY_CHARS).unwrap();
         let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
@@ -1182,7 +1199,10 @@ mod tests {
         let request = SearchRequest::parse(
             SearchQuery {
                 q: "shared phrase".into(),
-                tag: Some("TECHNOLOGY".into()),
+                filters: FilterQuery {
+                    tag: Some("TECHNOLOGY".into()),
+                    ..FilterQuery::default()
+                },
                 ..SearchQuery::default()
             },
             MAX_QUERY_CHARS,
@@ -1198,7 +1218,10 @@ mod tests {
         let request = SearchRequest::parse(
             SearchQuery {
                 q: "shared phrase".into(),
-                tag: Some("science".into()),
+                filters: FilterQuery {
+                    tag: Some("science".into()),
+                    ..FilterQuery::default()
+                },
                 ..SearchQuery::default()
             },
             MAX_QUERY_CHARS,
@@ -1227,7 +1250,10 @@ mod tests {
         let request = SearchRequest::parse(
             SearchQuery {
                 q: "recorded".into(),
-                until: Some("2026-11-01".into()),
+                filters: FilterQuery {
+                    until: Some("2026-11-01".into()),
+                    ..FilterQuery::default()
+                },
                 ..SearchQuery::default()
             },
             MAX_QUERY_CHARS,
@@ -1266,7 +1292,10 @@ mod tests {
         let request = SearchRequest::parse(
             SearchQuery {
                 q: "shared phrase".into(),
-                since: Some("2026-11-01".into()),
+                filters: FilterQuery {
+                    since: Some("2026-11-01".into()),
+                    ..FilterQuery::default()
+                },
                 ..SearchQuery::default()
             },
             MAX_QUERY_CHARS,
@@ -1529,7 +1558,10 @@ mod tests {
         let err = SearchRequest::parse(
             SearchQuery {
                 q: "x".into(),
-                since: Some("last tuesday".into()),
+                filters: FilterQuery {
+                    since: Some("last tuesday".into()),
+                    ..FilterQuery::default()
+                },
                 ..SearchQuery::default()
             },
             MAX_QUERY_CHARS,

@@ -6,6 +6,7 @@
 
 use crate::chunk::Chunk;
 use crate::config::Topic;
+use crate::search::Filters;
 use crate::time;
 use crate::vec;
 use anyhow::{Context as _, Result, anyhow};
@@ -1016,28 +1017,41 @@ pub fn counts(conn: &Connection) -> Result<Counts> {
     Ok(c)
 }
 
-/// Lists one user's documents, newest first.
+/// Lists one user's documents, newest first, narrowed by `filters`.
 pub fn list_documents(
     conn: &Connection,
     user_id: i64,
     limit: i64,
     offset: i64,
-    domain: Option<&str>,
-    source_type: Option<&str>,
+    filters: &Filters,
 ) -> Result<Vec<Doc>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, seq, title, url, domain, source_type, captured_at, updated_at,
-                    word_count, chunk_count, embedded_count
-             FROM document
-             WHERE user_id = ?1
-               AND (?2 IS NULL OR domain = ?2)
-               AND (?3 IS NULL OR source_type = ?3)
-             ORDER BY seq DESC LIMIT ?4 OFFSET ?5",
+            "SELECT d.id, d.seq, d.title, d.url, d.domain, d.source_type, d.captured_at,
+                    d.updated_at, d.word_count, d.chunk_count, d.embedded_count
+             FROM document d
+             WHERE d.user_id = ?1
+               AND (?2 IS NULL OR d.domain = ?2)
+               AND (?3 IS NULL OR lower(d.source_type) = ?3)
+               AND (?4 IS NULL OR d.captured_at >= ?4)
+               AND (?5 IS NULL OR d.captured_at <= ?5)
+               AND (?6 IS NULL OR EXISTS (
+                     SELECT 1 FROM document_tag t
+                     WHERE t.document_id = d.id AND lower(t.label) = ?6))
+             ORDER BY d.seq DESC LIMIT ?7 OFFSET ?8",
         )
         .context("prepare document list")?;
     let rows = stmt.query_map(
-        params![user_id, domain, source_type, limit, offset],
+        params![
+            user_id,
+            filters.domain.as_deref(),
+            filters.source_type.as_deref(),
+            filters.since.as_deref(),
+            filters.until.as_deref(),
+            filters.tag.as_deref(),
+            limit,
+            offset
+        ],
         map_doc,
     )?;
     let mut docs: Vec<Doc> = rows

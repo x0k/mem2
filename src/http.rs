@@ -1164,16 +1164,16 @@ async fn delete_tag_route<E: EmbedSource>(
     Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
 }
 
+/// The list takes the same filter fields as `/search`, so a filtered archive
+/// listing and a filtered search narrow the corpus identically.
 #[derive(Debug, Default, Deserialize)]
 struct ListParams {
     #[serde(default)]
     limit: Option<u32>,
     #[serde(default)]
     offset: Option<u32>,
-    #[serde(default)]
-    domain: Option<String>,
-    #[serde(default)]
-    source_type: Option<String>,
+    #[serde(flatten)]
+    filters: search::FilterQuery,
 }
 
 async fn list_documents<E: EmbedSource>(
@@ -1183,20 +1183,25 @@ async fn list_documents<E: EmbedSource>(
 ) -> Result<Response, ApiError> {
     let limit = params.limit.unwrap_or(25).clamp(1, MAX_LIMIT);
     let offset = params.offset.unwrap_or(0);
+    let filters = search::Filters::parse(&params.filters).map_err(list_filter_failure)?;
     let docs = state
         .store
-        .list_documents(
-            user.0,
-            limit as i64,
-            offset as i64,
-            params.domain.clone(),
-            params.source_type.clone(),
-        )
+        .list_documents(user.0, limit as i64, offset as i64, filters)
         .await?;
     Ok(
         Json(serde_json::json!({ "documents": docs, "limit": limit, "offset": offset }))
             .into_response(),
     )
+}
+
+fn list_filter_failure(err: search::SearchError) -> ApiError {
+    match err {
+        search::SearchError::Invalid(message) => ApiError::bad_request(message),
+        search::SearchError::Db(err) => {
+            tracing::error!("document filters failed: {err:#}");
+            ApiError::internal("list documents failed")
+        }
+    }
 }
 
 async fn get_document<E: EmbedSource>(
@@ -2151,6 +2156,24 @@ mod tests {
         assert_eq!(listed["documents"][0]["domain"], "example.org");
         // The list never carries the stored text.
         assert!(listed["documents"][0].get("body").is_none());
+
+        // The archive listing narrows by the same filters as search.
+        let by_domain = json_of(call(&app, get_uri("/documents?domain=example.org")).await).await;
+        assert_eq!(by_domain["documents"].as_array().unwrap().len(), 1);
+        let other_domain =
+            json_of(call(&app, get_uri("/documents?domain=example.net")).await).await;
+        assert_eq!(other_domain["documents"].as_array().unwrap().len(), 0);
+        let by_source = json_of(call(&app, get_uri("/documents?source_type=web")).await).await;
+        assert_eq!(by_source["documents"].as_array().unwrap().len(), 1);
+        let other_source = json_of(call(&app, get_uri("/documents?source_type=note")).await).await;
+        assert_eq!(other_source["documents"].as_array().unwrap().len(), 0);
+        // A bare `since` date includes that day, which is well before this capture.
+        let since = json_of(call(&app, get_uri("/documents?since=2000-01-01")).await).await;
+        assert_eq!(since["documents"].as_array().unwrap().len(), 1);
+        let until = json_of(call(&app, get_uri("/documents?until=2000-01-01")).await).await;
+        assert_eq!(until["documents"].as_array().unwrap().len(), 0);
+        let bad_filter = call(&app, get_uri("/documents?since=nonsense")).await;
+        assert_eq!(bad_filter.status(), StatusCode::BAD_REQUEST);
 
         let one = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
         assert_eq!(one["id"], id);

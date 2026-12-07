@@ -1,14 +1,10 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
-  import { resolve } from "$app/paths";
-
-  import { api, failureText, isUnauthorized, jsonInit } from "../api";
-  import { createQuery, debounce } from "../task.svelte";
-  import type { SearchResponse, TagCount } from "../types";
-  import Alert from "./Alert.svelte";
-  import Button from "./Button.svelte";
+  import { api, jsonInit } from "../api";
+  import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
+  import { debounce } from "../task.svelte";
+  import type { DocumentSummary, SearchResponse, TagCount } from "../types";
+  import PagedList from "./PagedList.svelte";
   import Panel from "./Panel.svelte";
-  import TagChips from "./TagChips.svelte";
 
   interface Props {
     tags?: TagCount[];
@@ -24,11 +20,21 @@
   let until = $state("");
   let tag = $state("");
 
-  /// The body of `POST /search`. A body keeps the query out of the URL, browser
-  /// history and any reverse-proxy access log.
+  let searching = $derived(q.trim() !== "");
+  let filtering = $derived(Boolean(sourceType || domain.trim() || since || until || tag));
+
+  let listTitle = $derived(searching ? "Results" : "Latest");
+  let listDescription = $derived.by(() => {
+    if (searching) return "Matches, best first. Loads more as you scroll.";
+    if (filtering) return "Newest matches for your filters. Loads more as you scroll.";
+    return "Everything you captured, newest first. Loads more as you scroll.";
+  });
+
   interface SearchBody {
     q: string;
     mode: string;
+    limit: number;
+    offset: number;
     source_type?: string;
     domain?: string;
     since?: string;
@@ -36,8 +42,16 @@
     tag?: string;
   }
 
-  function searchBody(query: string): SearchBody {
-    const body: SearchBody = { q: query, mode };
+  /// One cursor, one list: the key decides which source the list pages through.
+  function requestKey(): string {
+    const filters = [sourceType, domain.trim(), since, until, tag];
+    return searching
+      ? JSON.stringify(["search", q.trim(), mode, ...filters])
+      : JSON.stringify(["latest", ...filters]);
+  }
+
+  function searchBody(offset: number): SearchBody {
+    const body: SearchBody = { q: q.trim(), mode, limit: PAGE_SIZE, offset };
     for (const [key, value] of [
       ["source_type", sourceType],
       ["domain", domain.trim()],
@@ -50,46 +64,70 @@
     return body;
   }
 
-  const runSearch = debounce(
+  /// Debounce covers typing, where the first page replaces the list. Later pages
+  /// are explicit requests (scroll or button), so they go out immediately.
+  const fetchFirstSearchPage = debounce(
     (signal: AbortSignal, body: SearchBody) =>
       api<SearchResponse>("/search", { ...jsonInit("POST", body), signal }),
     () => 300,
   );
 
-  // `deps` re-runs the query when the text, mode, or any filter changes. An
-  // empty query resolves to null instead of hitting the API.
-  const searchQuery = createQuery({
-    execute: (signal: AbortSignal, body: SearchBody) =>
-      body.q ? runSearch(signal, body) : Promise.resolve(null),
-    initialValue: null as SearchResponse | null,
-    deps: (): [SearchBody] => [searchBody(q.trim())],
-  });
+  /// `/documents` takes the same filter fields as `/search`, so the list narrows
+  /// even without a query. Built by hand rather than with `URLSearchParams` to keep
+  /// this a plain request URL, not reactive component state.
+  function documentQuery(offset: number): string {
+    const params: Array<[string, string]> = [
+      ["limit", String(PAGE_SIZE)],
+      ["offset", String(offset)],
+    ];
+    for (const [key, value] of Object.entries({
+      source_type: sourceType,
+      domain: domain.trim(),
+      since,
+      until,
+      tag,
+    })) {
+      if (value) params.push([key, value]);
+    }
+    return params.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+  }
 
-  let results = $derived(
-    searchQuery.error && searchQuery.error.reason !== "aborted" ? null : searchQuery.current,
-  );
-  let actionError = $derived.by(() => {
-    const failure = searchQuery.error;
-    if (!failure || failure.reason === "aborted") return "";
-    return failureText(failure);
-  });
-  let authError = $derived.by(() => {
-    const failure = searchQuery.error;
-    if (failure?.reason !== "error") return false;
-    return isUnauthorized(failure.error);
-  });
-  let searching = $derived(searchQuery.isProcessing);
-  let summary = $derived.by(() => {
-    if (!results) return "";
-    const matches = results.total === 1 ? "match" : "matches";
-    return `${results.total} ${matches} · ${results.mode} · ${results.took_ms} ms`;
-  });
+  /// `/documents` is ordered by `seq DESC` in the store, so offset paging walks
+  /// from the newest capture backwards.
+  async function loadLatestPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+    const out = await api<{ documents: DocumentSummary[] }>(`/documents?${documentQuery(offset)}`, {
+      signal,
+    });
+    return {
+      cards: out.documents.map(documentCard),
+      count: out.documents.length,
+      hasMore: out.documents.length === PAGE_SIZE,
+    };
+  }
+
+  async function loadSearchPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+    const body = searchBody(offset);
+    const out =
+      offset > 0
+        ? await api<SearchResponse>("/search", { ...jsonInit("POST", body), signal })
+        : await fetchFirstSearchPage(signal, body);
+    const matches = out.total === 1 ? "match" : "matches";
+    return {
+      cards: out.results.map(hitCard),
+      count: out.results.length,
+      hasMore: out.offset + out.results.length < out.total,
+      summary: `${out.total} ${matches} · ${out.mode} · ${out.took_ms} ms${out.degraded ? " · degraded" : ""}`,
+      notes: out.notes,
+    };
+  }
+
+  /// The one loader: hits when there is a query, the newest captures otherwise.
+  async function loadPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+    return searching ? loadSearchPage(signal, offset) : loadLatestPage(signal, offset);
+  }
 </script>
 
-<Panel
-  title="Search"
-  description="Find a memory by exact words, meaning, or both. Results update as you type; filters are optional."
->
+<Panel title="Search" description="Find a memory by exact words, meaning, or both.">
   <form class="space-y-3">
     <div class="flex flex-wrap gap-2">
       <input
@@ -104,9 +142,6 @@
         <option value="text">text</option>
         <option value="semantic">semantic</option>
       </select>
-      {#if searching}
-        <span class="text-muted self-center text-sm" aria-live="polite">Searching…</span>
-      {/if}
     </div>
 
     <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
@@ -144,72 +179,16 @@
       </label>
     </div>
   </form>
+</Panel>
 
-  {#if actionError}
-    <div class="mt-3">
-      <Alert variant="error">
-        {actionError}
-        {#if authError}
-          · <a href={resolve("/account")}>Open Account</a>
-        {/if}
-      </Alert>
-    </div>
-  {/if}
-
-  {#if results}
-    <p class="text-muted mt-4 text-sm">
-      {summary}
-      {#if results.degraded}<span class="text-warn"> · degraded</span>{/if}
-    </p>
-    {#each results.notes as note, index (index)}
-      <p class="border-accent/40 text-muted mt-2 border-l-2 pl-3 text-sm">{note}</p>
-    {/each}
-
-    {#if results.results.length === 0}
-      <p class="text-muted mt-3 text-sm">No memories matched.</p>
-    {:else}
-      <div class="mt-3 space-y-3">
-        {#each results.results as hit (hit.document_id + ":" + hit.seq)}
-          <article class="border-line bg-panel-2/50 rounded-lg border p-3">
-            <h3 class="text-sm font-semibold break-words">
-              {#if hit.url}
-                <a href={hit.url} rel="external noreferrer noopener" target="_blank">
-                  {hit.title || hit.url}
-                </a>
-              {:else}
-                {hit.title || hit.document_id}
-              {/if}
-            </h3>
-
-            <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-              <span class="border-line rounded-full border px-2 py-0.5">{hit.matched}</span>
-              <span class="border-line rounded-full border px-2 py-0.5">{hit.source_type}</span>
-              <TagChips tags={hit.tags} />
-              {#if hit.domain}
-                <span class="border-line rounded-full border px-2 py-0.5">{hit.domain}</span>
-              {/if}
-              <span>{hit.captured_at}</span>
-              {#if hit.chunk_ordinal !== null}
-                <span>· chunk {hit.chunk_ordinal}</span>
-              {/if}
-              {#if hit.distance !== null}
-                <span>· d={hit.distance.toFixed(3)}</span>
-              {/if}
-            </div>
-
-            <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">{hit.snippet}</p>
-
-            <div class="mt-3">
-              <Button
-                size="sm"
-                onclick={() => void goto(resolve("/document/[id]", { id: hit.document_id }))}
-              >
-                Open memory
-              </Button>
-            </div>
-          </article>
-        {/each}
-      </div>
-    {/if}
-  {/if}
+<Panel title={listTitle} description={listDescription}>
+  <PagedList
+    requestKey={requestKey()}
+    {loadPage}
+    emptyText={searching
+      ? "No memories matched."
+      : filtering
+        ? "No memories match these filters."
+        : "No memories yet. Capture a page and it will appear here."}
+  />
 </Panel>

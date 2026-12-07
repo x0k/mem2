@@ -27,7 +27,7 @@ use mem2::Shared;
 use mem2::capture::{self, Request};
 use mem2::config::Config;
 use mem2::schema::Expect;
-use mem2::search::{self, SearchQuery, SearchRequest};
+use mem2::search::{self, FilterQuery, SearchQuery, SearchRequest};
 use mem2::sqlite::{self, SqliteStore};
 use mem2::store::{self, PendingChunk};
 use mem2::vec;
@@ -1151,11 +1151,10 @@ fn run_bench(
                 mode: Some(query.mode.to_string()),
                 limit: Some(10),
                 offset: Some(0),
-                source_type: query.source_type.map(|s| s.to_string()),
-                domain: None,
-                since: None,
-                until: None,
-                tag: None,
+                filters: FilterQuery {
+                    source_type: query.source_type.map(|s| s.to_string()),
+                    ..FilterQuery::default()
+                },
             },
             cfg.max_query_chars,
         )

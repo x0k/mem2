@@ -129,14 +129,14 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
     assert_eq!(
         store
-            .list_documents(alice.id, 50, 0, None, None)
+            .list_documents(alice.id, 50, 0, Default::default())
             .await?
             .len(),
         1
     );
     assert!(
         store
-            .list_documents(bob.id, 50, 0, None, None)
+            .list_documents(bob.id, 50, 0, Default::default())
             .await?
             .is_empty()
     );
