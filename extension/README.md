@@ -32,6 +32,35 @@ publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 bundle and runs the Vitest suite. Node 24 or newer is required for the tests,
 which use the built-in `URLPattern`.
 
+## Develop
+
+Run the watch build while editing:
+
+```sh
+pnpm --filter mem2-extension run dev   # or `mk extd` at the repository root
+```
+
+It rebuilds `extension/dist/` when a TypeScript or Svelte file changes, and
+recopies the HTML, CSS, icons and manifest when those change. Chrome has no
+extension hot reload, so what to reload depends on what changed:
+
+- **Popup or options** — close and reopen the popup, or reload the options tab.
+  The rebuilt page bundle is picked up by the tab; the extension itself does not
+  need a reload. Opening `chrome-extension://<id>/popup.html` or
+  `chrome-extension://<id>/options.html` in a tab keeps DevTools open between
+  reloads.
+- **Worker, manifest or icons** — click the reload icon for **mem2 Capture** on
+  `chrome://extensions`.
+- **Page-side code** — the extractors and highlighter are serialised from the
+  worker by `chrome.scripting.executeScript`, so there is no content script to
+  reinstall: the next capture or highlight uses the new worker. Reload the page
+  only if the highlighter toolbar is already open there.
+
+The service worker's DevTools (the **service worker** link on
+`chrome://extensions`) keeps the console and network log for capture, outbox
+retries and decisions. The popup and options pages have their own DevTools;
+right-click the page and choose **Inspect**.
+
 ## Configure
 
 Open the extension's **Settings**, enter the mem2 base URL

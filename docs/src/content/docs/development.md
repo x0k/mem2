@@ -11,6 +11,8 @@ mk t        # unit tests, no network
 mk c        # fmt + clippy + tests
 mk w        # format check, type check, lint and build for the SPA
 mk wd       # SvelteKit dev server alone, proxying the API to 127.0.0.1:8799
+mk ext      # type-check, build and test the browser extension
+mk extd     # watch build for the browser extension
 mk docs     # type-check and build the documentation site
 mk docsd    # Starlight dev server on 127.0.0.1:4321
 mk e        # release binary + HTTP e2e test (set MEM2_E2E_EMBEDDINGS=1 for real endpoints)
@@ -28,6 +30,15 @@ ESLint and the production build. `pnpm --filter mem2-web run build` writes
 that names the missing build step, so the Rust tests do not depend on Node. The
 package manager is pnpm 12 (the root `package.json` pins the exact version); run
 `pnpm install` at the repository root after changing `pnpm-lock.yaml`.
+
+`mk extd` watch-builds the browser extension into `extension/dist/`. Chrome does
+not hot-reload extensions: reload **mem2 Capture** on `chrome://extensions` after
+changing the worker or manifest, and just reopen the popup or reload the options
+tab after a page change. The extension registers no content script; extractors
+are injected as functions from the worker, so a page picks up new code on the
+next capture. See
+[`extension/README.md`](https://github.com/x0k/mem2/blob/main/extension/README.md)
+for the full loop.
 
 The SPA keeps the session in an `HttpOnly; Secure` cookie, so open the dev
 server at `http://localhost:5173` (localhost is treated as a secure context).
