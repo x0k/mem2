@@ -13,7 +13,7 @@ One executable, one SQLite file, one process:
 
 ```text
 client (browser extension / CLI / curl)
-   │  POST /capture      body text already extracted at the edge
+   │  POST /documents    body text already extracted at the edge
    │  POST /decide       should the extension capture this URL? (metadata only)
    │  GET  /search       text | semantic | hybrid
    │  POST /discover     proxy one web search, store nothing
@@ -39,10 +39,10 @@ nothing from more runtime threads while paying for their stacks, so `main` uses
 
 `/discover` is the exception to "the server never fetches": it proxies one call to
 the configured search endpoint, returns the results, and writes nothing. Capturing
-one is still a `POST /capture`. Neither the query nor the result text is logged.
+one is still a `POST /documents`. Neither the query nor the result text is logged.
 
 The extension decides whether a page is worth sending; the server only sees the
-eventual `POST /capture` (and, for ambiguous pages, a URL/title/readability summary
+eventual `POST /documents` (and, for ambiguous pages, a URL/title/readability summary
 in `POST /decide`). A page the local gates or decision model rejects is never sent,
 so automatic capture does not make the archive a browsing-history log.
 
@@ -164,7 +164,7 @@ re-embedding command yet; the answer is a fresh `MEM2_DB`.
 
 ## Capture path
 
-`POST /capture` with
+`POST /documents` with
 `{"body": …, "title": …, "url": …, "external_id": …, "processing": …, "source_type": …}`.
 The server **never fetches `url`** — it is provenance only, which is the whole
 reason this service fits a 1 GB box (no crawler, no headless browser).
@@ -294,7 +294,7 @@ score}], took_ms}`. It writes nothing, has no cache, and deliberately logs neith
 the query nor the result text. Failures are explicit: `503` without a key, `502` for
 an upstream error or unreadable response, `504` when the proxy times out. The
 Discover page (`/discover`) shows the results and offers a per-result **Capture**
-button, which is an ordinary `POST /capture` with the result's `content`, `title`
+button, which is an ordinary `POST /documents` with the result's `content`, `title`
 and `url`.
 
 Tagging is a second background worker on the same runtime. A document starts
@@ -359,7 +359,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /health` | open | version, schema version, model/dim, counts, public OIDC settings |
 | `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
 | `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
-| `POST /capture` | auth | store captured text |
+| `POST /documents` | auth | store a document; `POST /capture` is the same handler under its old name |
 | `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
@@ -496,7 +496,7 @@ snapshot stays searchable after the original page changes or disappears.
 
 **Discovery is a proxy, not a crawler.** `/discover` makes one explicit call to the
 configured search endpoint and returns what came back; it stores nothing and logs no
-query text. The only write is still a client's `POST /capture`. That keeps the
+query text. The only write is still a client's `POST /documents`. That keeps the
 network surface to two known endpoints (embeddings and decisions/search) and keeps
 the property that matters: nothing is fetched or stored on the server's initiative.
 The client may capture automatically, but the decision to send a page is made at the

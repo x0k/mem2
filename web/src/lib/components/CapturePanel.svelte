@@ -20,7 +20,7 @@
 
   const captureTask = createTask({
     execute: (signal: AbortSignal, payload: Record<string, string>) =>
-      api<{ status: string; id: string; chunk_count: number }>("/capture", {
+      api<{ status: string; id: string; chunk_count: number }>("/documents", {
         ...jsonInit("POST", payload),
         signal,
       }),

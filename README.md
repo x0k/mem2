@@ -5,7 +5,7 @@ watch.
 
 mem2 is one Rust process with one SQLite file by default (FTS5 + `sqlite-vec`;
 an optional Postgres backend uses `pgvector` + `pg_trgm`). Capture is opt-in:
-clients you install extract text at the edge and send it to `POST /capture`.
+clients you install extract text at the edge and send it to `POST /documents`.
 The server has no crawler, no headless browser and no screen recorder, so your
 archive stays small and remains searchable after the original page changes.
 
@@ -41,7 +41,7 @@ and select `extension/dist/`. Enter the server URL and an API key created under
 - **Scripts and other clients** — anything that can send JSON:
 
   ```sh
-  curl -X POST http://127.0.0.1:8799/capture \
+  curl -X POST http://127.0.0.1:8799/documents \
     -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
     -d '{"title":"Brushless commutation","url":"https://example.org/bldc",
          "external_id":"https://example.org/bldc",
@@ -57,7 +57,7 @@ and select `extension/dist/`. Enter the server URL and an API key created under
 ## How it works
 
 ```text
-client (browser / script) ──► POST /capture ──► SQLite
+client (browser / script) ──► POST /documents ──► SQLite
                                                    ├─ documents
                                                    ├─ FTS5 trigram index
                                                    └─ bge-m3 vectors

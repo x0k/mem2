@@ -1,7 +1,7 @@
 // Server-side settings backup.
 //
 // The extension keeps its settings in chrome.storage.local, which is per
-// browser profile. /capture doubles as a client-agnostic document store, so a
+// browser profile. /documents is a client-agnostic document store, so a
 // profile can back its configuration up there and restore it elsewhere. The
 // document is stored verbatim: it is JSON, not prose, and must not be
 // normalised or indexed. The API key is deliberately never part of the body.
@@ -81,7 +81,7 @@ export async function pushSettingsBackup(): Promise<string> {
   const settings = await getSettings();
   const registries = await readRegistries();
   const body = JSON.stringify(settingsBackup(settings, registries));
-  const response = await fetch(`${settings.serverUrl}/capture`, {
+  const response = await fetch(`${settings.serverUrl}/documents`, {
     method: "POST",
     headers: {
       "content-type": "application/json",

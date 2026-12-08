@@ -140,7 +140,9 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
 
     // axum 0.8 path syntax is `{param}`.
     let api = Router::new()
-        .route("/capture", axum::routing::post(capture_route::<E>))
+        // `/documents` is the document store's create route; `/capture` is the
+        // original name kept as an alias for existing clients.
+        .route("/capture", axum::routing::post(create_document::<E>))
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
@@ -152,7 +154,9 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         )
         .route(
             "/documents",
-            get(list_documents::<E>).delete(delete_all_documents::<E>),
+            get(list_documents::<E>)
+                .post(create_document::<E>)
+                .delete(delete_all_documents::<E>),
         )
         .route(
             "/documents/{id}",
@@ -659,7 +663,9 @@ async fn spa_or_not_found<E: EmbedSource>(
     }
 }
 
-async fn capture_route<E: EmbedSource>(
+/// Stores one document: the create half of `/documents`, also mounted at
+/// `/capture` for clients written before the store was general.
+async fn create_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
     headers: HeaderMap,
@@ -2304,6 +2310,55 @@ mod tests {
 
         let stored = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
         assert_eq!(stored["body"], changed);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn documents_and_capture_share_the_create_path() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let text = "Thermal paste matters less than mounting pressure on a small die.";
+        let created = json_of(
+            call(
+                &app,
+                post_json(
+                    "/documents",
+                    &serde_json::json!({
+                        "body": text,
+                        "external_id": "page:thermal",
+                        "source_type": "note",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(created["status"], "created");
+        let id = created["id"].as_str().unwrap().to_string();
+
+        // The old name is the same handler, so a duplicate is recognised across
+        // both routes rather than creating a second document.
+        let replay = json_of(
+            call(
+                &app,
+                post_json(
+                    "/capture",
+                    &serde_json::json!({
+                        "body": text,
+                        "external_id": "page:thermal",
+                        "source_type": "note",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(replay["id"], id);
+        assert_eq!(replay["status"], "duplicate");
+        assert_eq!(replay["matched_by"], "external_id");
+
+        let listed = json_of(call(&app, get_uri("/documents?limit=10")).await).await;
+        assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

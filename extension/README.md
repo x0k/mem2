@@ -2,7 +2,7 @@
 
 A small Manifest V3 extension for Chrome, Edge, Brave, Vivaldi and other
 Chromium browsers. It reads pages in your browser and POSTs the extracted text to
-`/capture`; the mem2 server never fetches the URL.
+`/documents`; the mem2 server never fetches the URL.
 
 Pages are captured **automatically** when they finish loading. A capture
 pipeline decides which pages qualify, and manual capture is always available.

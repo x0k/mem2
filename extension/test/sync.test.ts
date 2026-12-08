@@ -102,7 +102,7 @@ describe("server sync", () => {
     await pushSettingsBackup();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://mem2.test/capture");
+    expect(calls[0].url).toBe("https://mem2.test/documents");
     const body = JSON.parse(String(calls[0].init.body));
     expect(body.external_id).toBe(SETTINGS_EXTERNAL_ID);
     expect(body.processing).toBe("verbatim");
