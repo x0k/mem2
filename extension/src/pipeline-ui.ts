@@ -22,8 +22,8 @@ export interface PipelineNodeData extends Record<string, unknown> {
 export type FlowNode = Node<PipelineNodeData>;
 
 /**
- * The Add menu. The global list matchers stay out of this menu: they are
- * pre-wired and edited in place.
+ * The Add menu. The global list matchers and the terminals stay out of this
+ * menu: they are pre-wired and edited in place.
  */
 export interface NodeGroup {
   label: string;
@@ -32,10 +32,8 @@ export interface NodeGroup {
 
 export const NODE_GROUPS: NodeGroup[] = [
   { label: "Checks", kinds: ["url", "seen", "quality"] },
-  { label: "Outcomes", kinds: ["decision", "capture", "skip"] },
+  { label: "Outcomes", kinds: ["decision"] },
 ];
-
-export const NODE_KINDS: PipelineNodeKind[] = NODE_GROUPS.flatMap((group) => group.kinds);
 
 export interface OutputHandle {
   id: string;

@@ -159,9 +159,9 @@ gives client-rendered pages time to settle.
   login forms and pages with no readable text.
 - **Decision model** — asks the server about the page. `Keep` continues, `Skip`
   stops, and an unconnected `Unsure` output falls back to `Keep`.
-- **Capture** and **Skip** — terminals. The page is sent only when the graph
+- **Capture** and **Skip** — pinned terminals. The page is sent only when the graph
   reaches `Capture`. A Skip terminal may carry its own reason; otherwise the
-  reason from the check that failed is used.
+  reason from the check that failed is used. They cannot be added or deleted.
 
 Some guards are not nodes: non-http(s) URLs, private/local addresses and the mem2
 server itself are always skipped automatically. Manual capture bypasses the whole
