@@ -157,6 +157,15 @@ mod tests {
 
     #[test]
     fn a_custom_title_is_escaped() {
+        assert_eq!(
+            escape_html(r#"<b>"A&B"</b>"#),
+            "&lt;b&gt;&quot;A&amp;B&quot;&lt;/b&gt;"
+        );
+        // The fallback shell (no `web/dist`, as in the Rust-only CI job) has no
+        // meta tag to fill in, so the injection itself is only checked on a build.
+        if !BUILT {
+            return;
+        }
         let html = render_index(true, r#"<b>"A&B"</b>"#);
         assert!(!html.contains(TITLE_PLACEHOLDER), "{html}");
         assert!(
