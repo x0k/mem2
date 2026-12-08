@@ -16,6 +16,7 @@ import type {
   UrlPatternInput,
   UrlTest,
 } from "./types";
+import { canonicalize } from "./urlcanon";
 
 export const SETTINGS_KEY = "mem2.settings";
 export const LAST_KEY = "mem2.last";
@@ -971,12 +972,16 @@ export function parseUrl(raw: unknown): URL | null {
   }
 }
 
-/// Canonical key for the "already captured" map: no fragment, otherwise as-is.
+/// Canonical key for page identity and the "already captured" map.
+///
+/// Uses the shared `urlcanon` crate, so the key this extension sends as
+/// `external_id` is the same canonical form the server knows. Bare hosts are
+/// rejected here: a tab URL is always absolute, and accepting `example.com` would
+/// let a malformed page claim a document it has nothing to do with.
 export function normalizedUrl(raw: unknown): string {
   const url = parseUrl(raw);
   if (!url) return "";
-  url.hash = "";
-  return url.href;
+  return canonicalize(url.href) || "";
 }
 
 export function isPrivateHost(hostname: string): boolean {

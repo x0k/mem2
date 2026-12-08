@@ -60,6 +60,9 @@ for (const entry of entries) {
           Icons({ compiler: "svelte" }),
         ]
       : [],
+    // `urlcanon.wasm?inline` must be treated as an asset so Vite hands back the
+    // bytes as a data URL; the default wasm handling is the async module form.
+    assetsInclude: ["**/*.wasm"],
     build: {
       outDir: dist,
       emptyOutDir: false,

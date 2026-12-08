@@ -32,6 +32,22 @@ publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 lints the sources, builds the bundle and runs the Vitest suite. Node 26 or newer
 is required for the tests, which use the built-in `URLPattern`.
 
+### Shared URL canonicalisation
+
+Page identity uses the `urlcanon` crate at the repository root, the same code the
+server uses for the `domain` filter. `urlcanon.wasm` is compiled from it and
+committed to `extension/src/`, so a normal build and `verify` need no Rust
+toolchain. After changing `urlcanon/`, rebuild it where `cargo`, the
+`wasm32-unknown-unknown` target and `lld` are available (the Nix dev shell
+provides them):
+
+```sh
+pnpm --filter mem2-extension run urlcanon:build
+```
+
+The module is inlined into the worker and compiled synchronously: Chrome forbids
+top-level await in a service worker, so Vite's async wasm imports cannot be used.
+
 ## Develop
 
 Run the watch build while editing:

@@ -1,13 +1,21 @@
-# Cargo workspace root. The server crate lives in `server/`; the SPA, docs and
-# browser extension are separate pnpm workspace packages.
+# Cargo workspace root. The server crate lives in `server/`; `urlcanon` is the
+# URL canonicalisation shared by the server and the browser extension (compiled
+# to WebAssembly). The SPA, docs and extension are separate pnpm workspace
+# packages.
 [workspace]
-members = ["server"]
-# Keep `cargo run`, `cargo test` and `cargo clippy` working from the repository
-# root with the single crate.
-default-members = ["server"]
+members = ["server", "urlcanon"]
 resolver = "3"
 
 [profile.release]
 lto = "thin"
 strip = true
 codegen-units = 1
+
+# The extension ships `urlcanon.wasm`, so optimise for size. This is a separate
+# profile rather than the release profile so the server keeps opt-level 3.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true

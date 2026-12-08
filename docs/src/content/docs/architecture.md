@@ -64,7 +64,7 @@ server and without a network.
 | `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
 | `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
-| `url` | URL helpers: domain extraction for filters, plus a canonicaliser clients may mirror |
+| `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
 | `search` | the three search legs, filters, RRF fusion, grouping by document |
 | `vec` | int8 quantisation, vec0 insert/KNN |
 | `embed` | OpenAI-compatible client, retry policy, the background worker |

@@ -32,6 +32,8 @@ RUN apt-get update \
 # so only the mem2 crate itself is rebuilt when the code changes.
 COPY Cargo.toml Cargo.lock ./
 COPY server/Cargo.toml ./server/Cargo.toml
+COPY urlcanon/Cargo.toml ./urlcanon/Cargo.toml
+COPY urlcanon/src ./urlcanon/src
 RUN mkdir -p server/src \
     && printf 'fn main() {}\n' > server/src/main.rs \
     && cargo build --release --locked --bin mem2 \
