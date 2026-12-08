@@ -29,26 +29,20 @@ anything in `extension/src/`. Release archives contain the same files; unzip
 publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 [Releases](/releases/#signed-crx). For development,
 `pnpm --filter mem2-extension run verify` runs the `oxfmt` check, type-checks and
-lints the sources, builds the bundle and runs the Vitest suite. The build also
-compiles the shared `urlcanon` crate to WebAssembly, so it needs `cargo`, the
-`wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides them). Node
-26 or newer is required for the tests, which use the built-in `URLPattern`.
+lints the sources, builds the bundle and runs the Vitest suite. Node 26 or newer
+is required for the tests, which use the built-in `URLPattern`.
 
 ### Shared URL canonicalisation
 
-Page identity uses the `urlcanon` crate at the repository root, the same code the
-server uses for the `domain` filter. `scripts/build.mjs` compiles it to
-`extension/src/urlcanon.wasm` before bundling; the module is generated and
-ignored by git, so a build always matches the crate. That needs `cargo`, the
-`wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides them). To
-rebuild the module without building the extension:
+Page identity uses the shared `urlcanon` crate. The build compiles it to
+`extension/src/urlcanon.wasm` (ignored by git); rebuilding it alone:
 
 ```sh
 pnpm --filter mem2-extension run urlcanon:build
 ```
 
-The module is inlined into the worker and compiled synchronously: Chrome forbids
-top-level await in a service worker, so Vite's async wasm imports cannot be used.
+This needs `cargo`, the `wasm32-unknown-unknown` target and `lld`; the Nix dev
+shell provides them.
 
 ## Develop
 
@@ -58,10 +52,8 @@ Run the watch build while editing:
 pnpm --filter mem2-extension run dev   # or `mk extd` at the repository root
 ```
 
-It rebuilds `extension/dist/` when a TypeScript or Svelte file changes, and
-recopies the HTML, CSS, icons and manifest when those change. It also recompiles
-`extension/src/urlcanon.wasm` when `urlcanon/`, `Cargo.toml` or `Cargo.lock`
-changes. A watch build is
+It rebuilds `extension/dist/` on source changes and recompiles the wasm when
+`urlcanon/`, `Cargo.toml` or `Cargo.lock` changes. A watch build is
 marked **`[dev] mem2 Capture`** in the manifest, the toolbar tooltip and the
 page titles, so it stays distinguishable from an installed release. Use
 `node scripts/build.mjs --dev` for a one-off development build with the same

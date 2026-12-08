@@ -12,6 +12,4 @@ A new `processing` field selects `prose` (default: normalise, chunk, index and e
 
 `matched_by` is now `none | external_id | content_hash | idempotency_key`; the old `canonical_url` value is gone. `GET /search` and `GET /documents` accept `external_id` and `url` filters.
 
-URL canonicalisation lives in a new `urlcanon` crate, shared by the server and the browser extension (compiled to WebAssembly for the extension). Client keys and the server's `domain` extraction therefore come from the same code instead of drifting apart.
-
 Schema v4 adds `document.external_id` with a unique partial index per user. Existing web captures are backfilled with their URL as the key, newest row per URL only. This is a breaking change for clients that relied on URL-based upserts, so upgrade the extension and any custom clients together.
