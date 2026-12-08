@@ -3,8 +3,10 @@
   import { abortPrevious, createTask } from "../task.svelte";
   import type { DiscoverResponse, DiscoverResult } from "../types";
   import Alert from "./Alert.svelte";
+  import Badge from "./Badge.svelte";
   import Button from "./Button.svelte";
   import Panel from "./Panel.svelte";
+  import SectionHeader from "./SectionHeader.svelte";
 
   interface Props {
     onCaptured?: () => void;
@@ -100,18 +102,23 @@
   </form>
 
   {#if error}
-    <div class="mt-3"><Alert variant="error">{error}</Alert></div>
+    <Alert variant="error" class="mt-3">{error}</Alert>
   {/if}
+</Panel>
 
-  {#if discover}
-    <p class="text-muted mt-4 text-sm">
-      {discover.results.length}
-      {discover.results.length === 1 ? "result" : "results"} · {discover.took_ms} ms · not saved
-    </p>
+{#if discover}
+  <section aria-labelledby="discover-results-title">
+    <SectionHeader
+      id="discover-results-title"
+      title="Results"
+      description={`${discover.results.length} ${
+        discover.results.length === 1 ? "result" : "results"
+      } · ${discover.took_ms} ms · not saved`}
+    />
 
-    <div class="mt-3 space-y-3">
+    <div class="space-y-3">
       {#each discover.results as result (result.url)}
-        <article class="border-line bg-panel-2/50 rounded-lg border p-3">
+        <article class="card-sm">
           <h3 class="text-sm font-semibold break-words">
             {#if result.url}
               <a href={result.url} rel="external noreferrer noopener" target="_blank">
@@ -123,7 +130,7 @@
           </h3>
 
           {#if result.score !== null}
-            <p class="text-muted mt-1 text-xs">score {result.score.toFixed(3)}</p>
+            <div class="mt-1"><Badge>score {result.score.toFixed(3)}</Badge></div>
           {/if}
 
           <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
@@ -149,5 +156,5 @@
         </article>
       {/each}
     </div>
-  {/if}
-</Panel>
+  </section>
+{/if}

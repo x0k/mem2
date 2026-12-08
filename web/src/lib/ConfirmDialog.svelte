@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Button from "./components/Button.svelte";
   import { answerConfirm, confirmState } from "./confirm.svelte";
 
   let dialog = $state<HTMLDialogElement | null>(null);
@@ -42,24 +43,10 @@
     <h2 class="text-base font-semibold">{confirmState.title}</h2>
     <p class="text-muted text-sm leading-6">{confirmState.message}</p>
     <div class="flex justify-end gap-2">
-      <button
-        type="button"
-        onclick={() => cancel()}
-        class="border-line bg-panel-2 hover:border-accent rounded-md border px-3 py-1.5 text-sm"
-      >
-        {confirmState.cancelLabel}
-      </button>
-      <button
-        type="submit"
-        class={[
-          "rounded-md border px-3 py-1.5 text-sm font-medium",
-          confirmState.danger
-            ? "border-err/40 bg-err/10 text-err hover:bg-err/20"
-            : "border-accent/40 bg-accent-soft text-ink hover:bg-accent/20",
-        ]}
-      >
+      <Button onclick={() => cancel()}>{confirmState.cancelLabel}</Button>
+      <Button type="submit" variant={confirmState.danger ? "danger" : "primary"}>
         {confirmState.confirmLabel}
-      </button>
+      </Button>
     </div>
   </form>
 </dialog>

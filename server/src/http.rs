@@ -630,7 +630,7 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
 }
 
 async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
-    let html = ui::render_index(state.cfg.token_required());
+    let html = ui::render_index(state.cfg.token_required(), &state.cfg.title);
     Html(html).into_response()
 }
 
@@ -644,7 +644,7 @@ async fn spa_or_not_found<E: EmbedSource>(
 ) -> Response {
     let path = uri.path();
     let read = method == Method::GET || method == Method::HEAD;
-    // Static files live at their real paths (`/_app/immutable/…`, `/favicon.png`)
+    // Static files live at their real paths (`/_app/immutable/…`, `/favicon.svg`)
     // because SvelteKit's adapter-static writes them there. Serving them here as
     // well as through the explicit route keeps any future top-level asset working
     // without a new route.
@@ -669,7 +669,7 @@ async fn spa_or_not_found<E: EmbedSource>(
         .next()
         .is_some_and(|last| last.contains('.'));
     if read && !api && !has_extension {
-        let html = ui::render_index(state.cfg.token_required());
+        let html = ui::render_index(state.cfg.token_required(), &state.cfg.title);
         Html(html).into_response()
     } else {
         not_found().await

@@ -42,6 +42,7 @@ signs every browser out. See [API](/api/) for the CSRF header contract.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `MEM2_ADDR` | `127.0.0.1:8799` | `HOST:PORT`. Keep it on loopback and reverse-proxy with TLS for remote access. |
+| `MEM2_TITLE` | `mem2` | Instance name in the web app header and browser tab. Up to 48 characters. |
 | `MEM2_DB_BACKEND` | `sqlite` | `sqlite` or `postgres`. |
 | `MEM2_DB` | `data/mem2.db` | SQLite only. One file; its parent directory must exist. |
 | `MEM2_DATABASE_URL` | — | Postgres only. Required when the backend is `postgres`; never logged in full. |

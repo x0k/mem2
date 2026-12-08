@@ -1,14 +1,16 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import type { HTMLAttributes } from "svelte/elements";
 
   type Variant = "error" | "success" | "warning" | "info";
 
-  interface Props {
+  interface Props extends HTMLAttributes<HTMLDivElement> {
     variant?: Variant;
+    class?: string;
     children: Snippet;
   }
 
-  let { variant = "info", children }: Props = $props();
+  let { variant = "info", class: extra = "", children, ...rest }: Props = $props();
 
   const styles: Record<Variant, string> = {
     error: "border-err/30 bg-err/10 text-err",
@@ -20,7 +22,8 @@
 
 <div
   role={variant === "error" ? "alert" : "status"}
-  class={["rounded-md border px-3 py-2 text-sm", styles[variant]].join(" ")}
+  class={["rounded-md border px-3 py-2 text-sm", styles[variant], extra].join(" ")}
+  {...rest}
 >
   {@render children()}
 </div>

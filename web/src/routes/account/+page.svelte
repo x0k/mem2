@@ -100,11 +100,9 @@
   }
 </script>
 
-<Panel>
-  <h2 class="text-lg font-semibold">Session</h2>
-
+<Panel title="Session">
   {#if health?.auth_mode === "oidc"}
-    <p class="text-muted mt-2 text-sm leading-6">
+    <p class="text-muted text-sm leading-6">
       Sign in through the identity provider. mem2 uses the authorization-code flow with PKCE: no
       client secret is stored in the browser or the server.
     </p>
@@ -115,20 +113,20 @@
       {#if me}<Button onclick={forget}>Sign out</Button>{/if}
     </div>
     {#if loginError}
-      <div class="mt-3"><Alert variant="error">{loginError}</Alert></div>
+      <Alert variant="error" class="mt-3">{loginError}</Alert>
     {/if}
     <p class="text-muted mt-3 text-sm">
       Leave the token field below empty in OIDC mode. Scripts and the browser extension still send a
       JWT or an API key directly as a bearer token.
     </p>
   {:else if health?.auth_mode === "forward-auth"}
-    <p class="text-muted mt-2 text-sm leading-6">
+    <p class="text-muted text-sm leading-6">
       This instance trusts the reverse proxy in front of it. There is no token to enter here; the
       proxy adds <code>Remote-User</code> to every request, and the app bootstraps a server-side session
       for state-changing requests.
     </p>
   {:else}
-    <p class="text-muted mt-2 text-sm leading-6">
+    <p class="text-muted text-sm leading-6">
       This instance uses a static bearer token. Paste <code>MEM2_TOKEN</code> here. It is exchanged for
       an opaque server-side session: the browser keeps only an HttpOnly session cookie, never the token
       itself. API keys are for clients and the browser extension, not for web sign-in.
@@ -151,33 +149,28 @@
   </form>
 
   {#if sessionError}
-    <div class="mt-3"><Alert variant="error">{sessionError}</Alert></div>
+    <Alert variant="error" class="mt-3">{sessionError}</Alert>
   {/if}
 
   {#if meError}
-    <div class="mt-3">
-      <Alert variant="error">
-        {meError}
-        {#if authError}
-          · sign in above{/if}
-      </Alert>
-    </div>
+    <Alert variant="error" class="mt-3">
+      {meError}
+      {#if authError}
+        · sign in above{/if}
+    </Alert>
   {:else if me}
-    <div class="mt-3">
-      <Alert variant="success">
-        Signed in as <strong>{me.user.display_name}</strong>
-        <span class="text-muted">({me.user.issuer} / {me.user.subject})</span>
-      </Alert>
-    </div>
+    <Alert variant="success" class="mt-3">
+      Signed in as <strong>{me.user.display_name}</strong>
+      <span class="text-muted">({me.user.issuer} / {me.user.subject})</span>
+    </Alert>
   {/if}
 </Panel>
 
 <KeysPanel />
 
-<Panel>
-  <h2 class="text-lg font-semibold">Instance</h2>
+<Panel title="Instance">
   {#if healthError}
-    <div class="mt-3"><Alert variant="error">{healthError}</Alert></div>
+    <Alert variant="error" class="mt-3">{healthError}</Alert>
   {/if}
   {#if health}
     <div class="mt-3 overflow-x-auto">
@@ -206,9 +199,8 @@
   {/if}
 </Panel>
 
-<Panel>
-  <h2 class="text-lg font-semibold">Danger zone</h2>
-  <p class="text-muted mt-2 text-sm leading-6">
+<Panel title="Danger zone">
+  <p class="text-muted text-sm leading-6">
     Remove every memory captured by this account: documents, chunks, embeddings, tags and capture
     history. Other users and your API keys are not affected. This cannot be undone.
   </p>
@@ -218,9 +210,9 @@
     </Button>
   </div>
   {#if deleteAllError}
-    <div class="mt-3"><Alert variant="error">{deleteAllError}</Alert></div>
+    <Alert variant="error" class="mt-3">{deleteAllError}</Alert>
   {/if}
   {#if deleteAllResult}
-    <div class="mt-3"><Alert variant="success">{deleteAllResult}</Alert></div>
+    <Alert variant="success" class="mt-3">{deleteAllResult}</Alert>
   {/if}
 </Panel>

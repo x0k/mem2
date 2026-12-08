@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, failureText, jsonInit } from "../api";
   import { createTask } from "../task.svelte";
+  import { SOURCE_TYPES } from "../types";
   import Alert from "./Alert.svelte";
   import Button from "./Button.svelte";
   import Panel from "./Panel.svelte";
@@ -64,11 +65,9 @@
         bind:value={url}
       />
       <select class="field-sm" aria-label="Capture source type" bind:value={captureType}>
-        <option value="note">note</option>
-        <option value="web">web</option>
-        <option value="video">video</option>
-        <option value="document">document</option>
-        <option value="other">other</option>
+        {#each SOURCE_TYPES as sourceType (sourceType)}
+          <option value={sourceType}>{sourceType}</option>
+        {/each}
       </select>
     </div>
 

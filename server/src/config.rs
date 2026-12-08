@@ -11,6 +11,10 @@ use std::time::Duration;
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8799";
 pub const DEFAULT_DB: &str = "data/mem2.db";
 pub const DEFAULT_MODEL: &str = "bge-m3";
+/// Name shown in the web app header and browser tab unless `MEM2_TITLE` says
+/// otherwise. Short enough to sit next to the mark on a narrow header.
+pub const DEFAULT_TITLE: &str = "mem2";
+pub const MAX_TITLE_CHARS: usize = 48;
 /// bge-m3's output width. Not really configurable: the pinned model fixes it, and
 /// any change invalidates every stored vector.
 pub const DEFAULT_DIM: usize = 1024;
@@ -221,6 +225,8 @@ pub struct Config {
     pub base_url: String,
     pub model: String,
     pub dim: usize,
+    /// Instance name in the web app header and tab. Override with `MEM2_TITLE`.
+    pub title: String,
 
     pub batch: usize,
     pub max_body_bytes: usize,
@@ -322,6 +328,7 @@ impl Config {
                 .to_string(),
             model: var("EMBED_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_string()),
             dim: num("EMBED_DIM", DEFAULT_DIM)?,
+            title: var("MEM2_TITLE").unwrap_or_else(|| DEFAULT_TITLE.to_string()),
             batch: num("MEM2_EMBED_BATCH", DEFAULT_BATCH)?,
             max_body_bytes: num("MEM2_MAX_BODY_BYTES", DEFAULT_MAX_BODY)?,
             max_query_chars: num("MEM2_MAX_QUERY_CHARS", DEFAULT_MAX_QUERY)?,
@@ -364,6 +371,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.title.chars().count() > MAX_TITLE_CHARS {
+            bail!("MEM2_TITLE must be at most {MAX_TITLE_CHARS} characters");
+        }
         if self.db_backend == DbBackend::Postgres {
             let url = self
                 .database_url
@@ -767,6 +777,7 @@ mod tests {
         assert!(c.trusted_proxies.is_empty());
         assert_eq!(c.model, "bge-m3");
         assert_eq!(c.dim, 1024);
+        assert_eq!(c.title, DEFAULT_TITLE);
         assert_eq!(c.batch, 32);
         assert_eq!(c.chunk_target, 3500);
         assert_eq!(c.chunk_overlap, 300);
@@ -776,6 +787,29 @@ mod tests {
         assert!(c.cors_origins.is_empty());
         assert!(!c.embeddings_available());
         assert_eq!(c.embeddings_url(), "https://api.openai.com/v1/embeddings");
+    }
+
+    #[test]
+    fn the_instance_title_defaults_to_mem2_and_can_be_set() {
+        assert_eq!(env(&TOKEN).title, "mem2");
+        assert_eq!(
+            env(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_TITLE", "  Second memory  "),
+            ])
+            .title,
+            "Second memory"
+        );
+        // Whitespace alone counts as unset, like every other string option.
+        assert_eq!(
+            env(&[("MEM2_TOKEN", "t-token-long-enough"), ("MEM2_TITLE", "   ")]).title,
+            "mem2"
+        );
+        let long = "x".repeat(MAX_TITLE_CHARS + 1);
+        assert!(
+            err(&[("MEM2_TOKEN", "t-token-long-enough"), ("MEM2_TITLE", &long)])
+                .contains("MEM2_TITLE")
+        );
     }
 
     #[test]

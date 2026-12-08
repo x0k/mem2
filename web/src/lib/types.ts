@@ -82,6 +82,9 @@ export type RetentionTier = Exclude<StorageTier, "full">;
 /** Whether a document needs one of the selected labels or all of them. */
 export type TagMode = "any" | "all";
 
+/** Source types a document may have; the order the UI lists them in. */
+export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
+
 /** The filter vocabulary shared by `/search`, `/documents` and retention rules. */
 export interface DocumentFilters {
   /** One label, a comma-separated list from a query string, or a JSON array. */

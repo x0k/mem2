@@ -16,6 +16,8 @@ import Clock from "~icons/lucide/clock";
 import DatabaseBackup from "~icons/lucide/database-backup";
 import Download from "~icons/lucide/download";
 import ExternalLink from "~icons/lucide/external-link";
+import FileText from "~icons/lucide/file-text";
+import Highlighter from "~icons/lucide/highlighter";
 import Info from "~icons/lucide/info";
 import KeyRound from "~icons/lucide/key-round";
 import Link from "~icons/lucide/link";
@@ -26,8 +28,10 @@ import RotateCcw from "~icons/lucide/rotate-ccw";
 import Save from "~icons/lucide/save";
 import ScanEye from "~icons/lucide/scan-eye";
 import Server from "~icons/lucide/server";
+import Settings from "~icons/lucide/settings";
 import ShieldCheck from "~icons/lucide/shield-check";
 import Sparkles from "~icons/lucide/sparkles";
+import TextSelect from "~icons/lucide/text-select";
 import Trash from "~icons/lucide/trash";
 import Upload from "~icons/lucide/upload";
 import Workflow from "~icons/lucide/workflow";
@@ -54,6 +58,12 @@ export const nodeIcons: Record<PipelineNodeKind, UiIcon> = {
 export const icons = {
   connection: Plug,
   capture: ScanEye,
+  clock: Clock,
+  link: Link,
+  preview: FileText,
+  highlight: Highlighter,
+  selection: TextSelect,
+  settings: Settings,
   pipeline: Workflow,
   backup: DatabaseBackup,
   about: BookOpen,

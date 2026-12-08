@@ -1,13 +1,16 @@
 :root {
   color-scheme: dark;
-  --bg: #14161a;
-  --panel: #1c2026;
-  --line: #2c333d;
-  --fg: #e8eaed;
-  --dim: #9aa4b2;
-  --accent: #7aa2f7;
+  --bg: #101014;
+  --panel: #17171d;
+  --panel-2: #1d1d26;
+  --line: #26262f;
+  --fg: #e6e6ec;
+  --dim: #9a9aa8;
+  --accent: #7fb4ff;
+  --accent-soft: #243650;
   --ok: #9ee6a8;
   --err: #ff9a9a;
+  --warn: #f4d38a;
 }
 
 * {
@@ -25,15 +28,24 @@ body {
   background: var(--bg);
   color: var(--fg);
   font:
-    14px/1.45 system-ui,
+    14px/1.45 ui-sans-serif,
+    system-ui,
     -apple-system,
     "Segoe UI",
     sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 /* Width of the popup window; the page, not a component, owns this. */
 body.popup {
   width: 380px;
+  background:
+    radial-gradient(
+      620px 220px at 50% -90px,
+      color-mix(in srgb, var(--accent) 9%, transparent),
+      transparent 72%
+    ),
+    var(--bg);
 }
 
 a {

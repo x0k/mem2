@@ -9,6 +9,26 @@
   let { children } = $props();
   let current = $derived(page.url.pathname);
 
+  // The instance title is injected into the shell by the Rust server. In `dev`
+  // the placeholder survives, so fall back to the default name.
+  const DEFAULT_TITLE = "mem2";
+  const TITLE_PLACEHOLDER = "__MEM2_TITLE__";
+
+  function instanceTitle(): string {
+    if (typeof document === "undefined") return DEFAULT_TITLE;
+    const value = document
+      .querySelector('meta[name="mem2-title"]')
+      ?.getAttribute("content")
+      ?.trim();
+    return value && value !== TITLE_PLACEHOLDER ? value : DEFAULT_TITLE;
+  }
+
+  const title = instanceTitle();
+
+  $effect(() => {
+    document.title = `${title} — a private, searchable second memory`;
+  });
+
   const links = [
     { href: "/", label: "Search" },
     { href: "/capture", label: "Capture" },
@@ -33,9 +53,15 @@
 </a>
 
 <div class="mx-auto min-h-screen w-full max-w-5xl px-4 pt-6 pb-20 sm:px-6">
-  <header class="mb-6 flex flex-wrap items-baseline justify-between gap-3">
-    <a href={resolve("/")} class="text-ink text-xl font-semibold tracking-tight hover:no-underline">
-      mem2
+  <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <a href={resolve("/")} class="text-ink flex items-center gap-2.5 hover:no-underline">
+      <span
+        aria-hidden="true"
+        class="border-line bg-panel grid size-10 place-items-center rounded-[10px] border font-mono text-[17px] font-bold"
+      >
+        m2
+      </span>
+      <span class="text-xl font-semibold tracking-tight">{title}</span>
     </a>
     <nav aria-label="Main" class="flex flex-wrap gap-1">
       {#each links as link (link.href)}

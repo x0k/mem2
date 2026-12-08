@@ -64,8 +64,9 @@ in
         `MEM2_OIDC_ISSUER`, `MEM2_OIDC_AUDIENCE` and `MEM2_OIDC_CLIENT_ID`; for
         Authelia forward-auth set `MEM2_AUTH_MODE=forward-auth` plus
         `MEM2_TRUSTED_PROXIES`. Also: `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
-        `EMBED_MODEL`, `EMBED_DIM`. Optional extras:
-        `MEM2_TAGGING`, `MEM2_TOPICS` and `MEM2_DECISIONS_MODEL` control background
+        `EMBED_MODEL`, `EMBED_DIM`. Optional extras: `MEM2_TITLE` names the
+        instance in the web header and tab; `MEM2_TAGGING`, `MEM2_TOPICS` and
+        `MEM2_DECISIONS_MODEL` control background
         tagging; `MEM2_CAPTURE_DECISIONS` and `MEM2_DECIDE_TIMEOUT_SECS` control
         the `/decide` route used by automatic capture; `MEM2_DISCOVER_TIMEOUT_SECS`
         bounds `/discover`. All three features use `OPENAI_API_KEY` and are

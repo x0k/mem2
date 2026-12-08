@@ -2,10 +2,17 @@
   import { api, jsonInit } from "../api";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
   import { debounce } from "../task.svelte";
-  import type { DocumentSummary, SearchResponse, TagCount, TagMode } from "../types";
+  import {
+    SOURCE_TYPES,
+    type DocumentSummary,
+    type SearchResponse,
+    type TagCount,
+    type TagMode,
+  } from "../types";
   import Button from "./Button.svelte";
   import PagedList from "./PagedList.svelte";
   import Panel from "./Panel.svelte";
+  import SectionHeader from "./SectionHeader.svelte";
   import TagFilter from "./TagFilter.svelte";
 
   interface Props {
@@ -173,11 +180,9 @@
         <span>Source</span>
         <select class="field-sm w-full" bind:value={sourceType}>
           <option value="">any</option>
-          <option value="note">note</option>
-          <option value="web">web</option>
-          <option value="video">video</option>
-          <option value="document">document</option>
-          <option value="other">other</option>
+          {#each SOURCE_TYPES as source (source)}
+            <option value={source}>{source}</option>
+          {/each}
         </select>
       </label>
       <label class="text-muted space-y-1 text-xs">
@@ -204,14 +209,16 @@
   </form>
 </Panel>
 
-<Panel title={listTitle} description={listDescription}>
+<section aria-labelledby="memory-list-title">
+  <SectionHeader id="memory-list-title" title={listTitle} description={listDescription} />
   <PagedList
     requestKey={requestKey()}
     {loadPage}
+    highlightQuery={searching ? q.trim() : ""}
     emptyText={searching
       ? "No memories matched."
       : filtering
         ? "No memories match these filters."
         : "No memories yet. Capture a page and it will appear here."}
   />
-</Panel>
+</section>

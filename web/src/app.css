@@ -36,6 +36,12 @@
     @apply font-mono text-[13px];
   }
 
+  /* Search matches, registered by `lib/highlight.ts`. */
+  ::highlight(mem2-search) {
+    background-color: var(--color-accent-soft);
+    color: var(--color-ink);
+  }
+
   :focus-visible {
     @apply outline-accent outline-2 outline-offset-2;
   }
@@ -54,8 +60,9 @@
     @apply border-line bg-panel rounded-lg border p-4;
   }
 
-  .prose-body {
-    @apply text-sm leading-7 break-words whitespace-pre-wrap;
+  /* A card that sits directly on the canvas, used for list rows and editors. */
+  .card-sm {
+    @apply border-line bg-panel-2/50 rounded-lg border p-3;
   }
 
   .table-base {
