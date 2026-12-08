@@ -140,9 +140,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
 
     // axum 0.8 path syntax is `{param}`.
     let api = Router::new()
-        // `/documents` is the document store's create route; `/capture` is the
-        // original name kept as an alias for existing clients.
-        .route("/capture", axum::routing::post(create_document::<E>))
+        // `/documents` is the document store's create route.
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
@@ -642,7 +640,6 @@ async fn spa_or_not_found<E: EmbedSource>(
     let api = [
         "/api/",
         "/admin/",
-        "/capture",
         "/search",
         "/discover",
         "/decide",
@@ -663,8 +660,7 @@ async fn spa_or_not_found<E: EmbedSource>(
     }
 }
 
-/// Stores one document: the create half of `/documents`, also mounted at
-/// `/capture` for clients written before the store was general.
+/// Stores one document: the create half of `/documents`.
 async fn create_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1487,7 +1483,6 @@ mod tests {
     async fn protected_routes_reject_a_missing_token() {
         let app = router(state(config(&[]), Deterministic::ok()));
         for (method, path) in [
-            ("POST", "/capture"),
             ("GET", "/search?q=anything"),
             ("POST", "/discover"),
             ("POST", "/decide"),
@@ -1785,7 +1780,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/capture",
+                "/documents",
                 &alice_cookie,
                 &alice_csrf,
                 Some(capture_body(text)),
@@ -1802,7 +1797,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/capture",
+                "/documents",
                 &bob_cookie,
                 &bob_csrf,
                 Some(capture_body(text)),
@@ -1892,7 +1887,7 @@ mod tests {
 
         let first = call(
             &app,
-            keyed_json("/capture", &keyed_body(text, "page-1"), "key-1"),
+            keyed_json("/documents", &keyed_body(text, "page-1"), "key-1"),
         )
         .await;
         assert_eq!(first.status(), StatusCode::CREATED);
@@ -1909,7 +1904,7 @@ mod tests {
         for _ in 0..2 {
             let replay = call(
                 &app,
-                keyed_json("/capture", &keyed_body(text, "page-1"), "key-1"),
+                keyed_json("/documents", &keyed_body(text, "page-1"), "key-1"),
             )
             .await;
             assert_eq!(replay.status(), StatusCode::CREATED);
@@ -1923,7 +1918,7 @@ mod tests {
         // Same identity without an idempotency key: a duplicate matched by the
         // client key, which is 200 because storage created nothing.
         let dup =
-            json_of(call(&app, post_json("/capture", &keyed_body(text, "page-1"))).await).await;
+            json_of(call(&app, post_json("/documents", &keyed_body(text, "page-1"))).await).await;
         assert_eq!(dup["status"], "duplicate");
         assert_eq!(dup["matched_by"], "external_id");
         assert_eq!(dup["duplicate"], true);
@@ -1934,14 +1929,14 @@ mod tests {
         // client knocked.
         let other = call(
             &app,
-            keyed_json("/capture", &keyed_body(text, "page-1"), "key-2"),
+            keyed_json("/documents", &keyed_body(text, "page-1"), "key-2"),
         )
         .await;
         assert_eq!(other.status(), StatusCode::OK);
         assert_eq!(json_of(other).await["matched_by"], "external_id");
         let again = call(
             &app,
-            keyed_json("/capture", &keyed_body(text, "page-1"), "key-2"),
+            keyed_json("/documents", &keyed_body(text, "page-1"), "key-2"),
         )
         .await;
         assert_eq!(again.status(), StatusCode::OK);
@@ -1954,7 +1949,7 @@ mod tests {
         let refresh = call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 &keyed_body(
                     "A brushless motor with hall sensors needs esc timing calibration before it spins up.",
                     "page-1",
@@ -1988,14 +1983,14 @@ mod tests {
     async fn capture_validation_answers_bad_request_or_too_large() {
         let app = router(state(config(&[]), Deterministic::ok()));
 
-        let empty = call(&app, post_json("/capture", r#"{"body":"   \n  "}"#)).await;
+        let empty = call(&app, post_json("/documents", r#"{"body":"   \n  "}"#)).await;
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_of(empty).await["error"], "bad_request");
 
         let bad_type = call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 r#"{"body":"long enough to be a real memory","source_type":"email"}"#,
             ),
         )
@@ -2012,7 +2007,7 @@ mod tests {
         let bad_processing = call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 r#"{"body":"long enough to be a real memory","processing":"html"}"#,
             ),
         )
@@ -2023,7 +2018,7 @@ mod tests {
         let verbatim_without_key = call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 r#"{"body":"{\"a\":1}","processing":"verbatim"}"#,
             ),
         )
@@ -2034,7 +2029,7 @@ mod tests {
         let extension_url = call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 r#"{"body":"{\"a\":1}","external_id":"cfg","processing":"verbatim","url":"chrome-extension://abc/options.html"}"#,
             ),
         )
@@ -2052,7 +2047,10 @@ mod tests {
         let app = router(state(cfg, Deterministic::ok()));
         let resp = call(
             &app,
-            post_json("/capture", &format!(r#"{{"body":"{}"}}"#, "y".repeat(4096))),
+            post_json(
+                "/documents",
+                &format!(r#"{{"body":"{}"}}"#, "y".repeat(4096)),
+            ),
         )
         .await;
         // The limit layer answers before the handler runs; axum uses 413 for a body
@@ -2071,7 +2069,7 @@ mod tests {
 
         let app = router(state(config(&[]), Deterministic::ok()));
         let captured =
-            json_of(call(&app, post_json("/capture", &capture_body(stored))).await).await;
+            json_of(call(&app, post_json("/documents", &capture_body(stored))).await).await;
         let id = captured["id"].as_str().unwrap().to_string();
 
         let hits = json_of(call(&app, get_uri("/search?q=hall%20sensor&mode=text")).await).await;
@@ -2103,7 +2101,7 @@ mod tests {
         // With the endpoint down, hybrid degrades to text and says so; semantic
         // cannot run at all.
         let app = router(state(config(&[]), Deterministic::broken()));
-        call(&app, post_json("/capture", &capture_body(stored))).await;
+        call(&app, post_json("/documents", &capture_body(stored))).await;
 
         let degraded =
             json_of(call(&app, get_uri("/search?q=commutation&mode=hybrid")).await).await;
@@ -2119,7 +2117,7 @@ mod tests {
         // A query made only of short words cannot be matched by a trigram index, and
         // the response has to explain why it is empty.
         let app = router(state(config(&[]), Deterministic::ok()));
-        call(&app, post_json("/capture", &capture_body(stored))).await;
+        call(&app, post_json("/documents", &capture_body(stored))).await;
         let none = json_of(call(&app, get_uri("/search?q=ab+cd&mode=text")).await).await;
         assert_eq!(none["total"], 0);
         assert_eq!(none["results"].as_array().unwrap().len(), 0);
@@ -2132,7 +2130,7 @@ mod tests {
         call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 &capture_body("Sourdough starter hydration sits best near a hundred percent."),
             ),
         )
@@ -2160,7 +2158,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/capture",
+                    "/documents",
                     &capture_body(
                         "Esc timing affects kv rating and back emf on a brushless motor.",
                     ),
@@ -2238,7 +2236,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/capture",
+                    "/documents",
                     &serde_json::json!({
                         "body": body,
                         "title": "mem2 extension settings",
@@ -2290,7 +2288,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/capture",
+                    "/documents",
                     &serde_json::json!({
                         "body": changed,
                         "url": "chrome-extension://abc/options.html",
@@ -2313,52 +2311,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn documents_and_capture_share_the_create_path() {
+    async fn capture_is_no_longer_a_store_route() {
+        // `/capture` is only the SPA page now; it no longer accepts writes.
         let app = router(state(config(&[]), Deterministic::ok()));
-        let text = "Thermal paste matters less than mounting pressure on a small die.";
-        let created = json_of(
-            call(
-                &app,
-                post_json(
-                    "/documents",
-                    &serde_json::json!({
-                        "body": text,
-                        "external_id": "page:thermal",
-                        "source_type": "note",
-                    })
-                    .to_string(),
-                ),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(created["status"], "created");
-        let id = created["id"].as_str().unwrap().to_string();
-
-        // The old name is the same handler, so a duplicate is recognised across
-        // both routes rather than creating a second document.
-        let replay = json_of(
-            call(
-                &app,
-                post_json(
-                    "/capture",
-                    &serde_json::json!({
-                        "body": text,
-                        "external_id": "page:thermal",
-                        "source_type": "note",
-                    })
-                    .to_string(),
-                ),
-            )
-            .await,
-        )
-        .await;
-        assert_eq!(replay["id"], id);
-        assert_eq!(replay["status"], "duplicate");
-        assert_eq!(replay["matched_by"], "external_id");
-
-        let listed = json_of(call(&app, get_uri("/documents?limit=10")).await).await;
-        assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
+        let resp = call(&app, post_json("/capture", "{}")).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2377,7 +2334,7 @@ mod tests {
             let resp = call(
                 &app,
                 post_json(
-                    "/capture",
+                    "/documents",
                     &serde_json::json!({
                         "body": body,
                         "title": "Two memories",
@@ -2427,7 +2384,7 @@ mod tests {
         call(
             &app,
             post_json(
-                "/capture",
+                "/documents",
                 &capture_body("Levain and autolyse decide the crumb of a sourdough loaf."),
             ),
         )
@@ -2701,7 +2658,7 @@ mod tests {
         assert_eq!(empty.status(), StatusCode::OK);
         assert_eq!(json_of(empty).await["tags"].as_array().unwrap().len(), 0);
 
-        let captured = call(&app, post_json("/capture", &capture_body("tagged body"))).await;
+        let captured = call(&app, post_json("/documents", &capture_body("tagged body"))).await;
         assert_eq!(captured.status(), StatusCode::CREATED);
         let id = json_of(captured).await["id"].as_str().unwrap().to_string();
 
@@ -2881,7 +2838,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/capture",
+                    "/documents",
                     &capture_body("A page about systems programming."),
                 ),
             )
@@ -2995,7 +2952,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("OPTIONS")
-                .uri("/capture")
+                .uri("/documents")
                 .header("origin", "https://app.example.test")
                 .header("access-control-request-method", "POST")
                 .header(

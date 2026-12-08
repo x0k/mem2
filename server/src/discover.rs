@@ -2,7 +2,7 @@
 //!
 //! This is the one feature where mem2 talks to a search endpoint on the user's
 //! behalf, and it is deliberately a proxy rather than a crawler: the response is
-//! displayed, and capturing a result is still an explicit `POST /capture` with the
+//! displayed, and capturing a result is still an explicit `POST /documents` with the
 //! text the user chose. Nothing here writes to SQLite and nothing logs the query or
 //! the result text.
 //!

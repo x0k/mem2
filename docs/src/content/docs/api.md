@@ -39,7 +39,6 @@ paths still answer `404`.
 | Route | Purpose |
 | --- | --- |
 | `POST /documents` | Store a document. `201` created, `200` updated or duplicate. Supports `Idempotency-Key`. |
-| `POST /capture` | Alias of `POST /documents`, kept for existing clients. |
 | `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `tag`, `external_id`, `url`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
@@ -63,8 +62,7 @@ paths still answer `404`.
 
 ## Store a document
 
-`POST /documents` (also mounted at `/capture` for clients written before the
-store was general) accepts `body`, `title`, `url`, `source_type`
+`POST /documents` accepts `body`, `title`, `url`, `source_type`
 (`note|web|video|document|other`), `external_id`, `processing` (`prose|verbatim`)
 and `idempotency_key`. An `Idempotency-Key` header wins over the body field.
 

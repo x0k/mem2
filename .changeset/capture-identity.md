@@ -4,7 +4,7 @@ default: major
 
 # Client-chosen identity and verbatim captures
 
-`POST /documents` is now a client-agnostic document store; `POST /capture` remains as an alias so existing clients keep working. A capture may carry an `external_id`: a stable, case-sensitive client key. The same key with a new body updates that document in place (new `seq`, derived rows replaced); the same key with the same body is a duplicate. Captures without a key keep the old content-hash identity, and the two namespaces never merge.
+`POST /documents` is now a client-agnostic document store. The old `POST /capture` write route is removed (`/capture` is still the web UI's manual-capture page, but it accepts no API writes). A capture may carry an `external_id`: a stable, case-sensitive client key. The same key with a new body updates that document in place (new `seq`, derived rows replaced); the same key with the same body is a duplicate. Captures without a key keep the old content-hash identity, and the two namespaces never merge.
 
 `url` is provenance only and is stored exactly as sent. The server no longer canonicalises it, dedupes by it, or derives an upsert target from it, so clients that want page identity send the captured URL, canonicalised, as `external_id`. Any scheme is accepted; `domain` is derived only for http(s).
 

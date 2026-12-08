@@ -359,7 +359,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /health` | open | version, schema version, model/dim, counts, public OIDC settings |
 | `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
 | `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
-| `POST /documents` | auth | store a document; `POST /capture` is the same handler under its old name |
+| `POST /documents` | auth | store a document |
 | `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
