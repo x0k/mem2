@@ -87,6 +87,12 @@
     return node.id === GLOBAL_BLOCKLIST_ID || node.id === GLOBAL_ALLOWLIST_ID;
   }
 
+  function isPinnedNode(node: PipelineNodeModel): boolean {
+    return (
+      node.kind === "entry" || node.kind === "capture" || node.kind === "skip" || isGlobalList(node)
+    );
+  }
+
   function addNode(kind: PipelineNodeModel["kind"]): void {
     const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
     const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
@@ -105,7 +111,7 @@
 
   function removeSelected(): void {
     const node = selected;
-    if (!node || node.data.node.kind === "entry" || isGlobalList(node.data.node)) return;
+    if (!node || isPinnedNode(node.data.node)) return;
     nodes = nodes.filter((entry) => entry.id !== node.id);
     edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
   }
@@ -246,7 +252,7 @@
         onnodeclick={({ node }) => selectNode(node.id)}
         onpaneclick={() => selectNode(null)}
         onbeforedelete={async ({ nodes: toDelete }) =>
-          !toDelete.some((node) => node.data.node.kind === "entry" || isGlobalList(node.data.node))}
+          !toDelete.some((node) => isPinnedNode(node.data.node))}
         onbeforeconnect={beforeConnect}
         {isValidConnection}
       >
@@ -362,6 +368,7 @@
                 placeholder="why this page was skipped"
                 oninput={(event) => updateNode({ reason: event.currentTarget.value })}
               />
+              <span class="hint">Pinned terminal; only the reason is editable.</span>
             </label>
           {:else if selectedNode.kind === "decision"}
             <label class="field">
@@ -390,12 +397,12 @@
               The graph starts here when a page finishes loading. There is exactly one entry node.
             </p>
           {:else if selectedNode.kind === "capture"}
-            <p class="hint">Reaching this node saves the page to mem2.</p>
+            <p class="hint">Pinned terminal. Reaching it saves the page to mem2.</p>
           {/if}
         </div>
 
         <div class="config-foot">
-          {#if selectedNode.kind !== "entry" && !isGlobalList(selectedNode)}
+          {#if !isPinnedNode(selectedNode)}
             <button type="button" class="danger" onclick={removeSelected}>
               <DeleteIcon class="icon-sm" aria-hidden="true" /> Delete node
             </button>
@@ -406,7 +413,7 @@
           <h3>Node settings</h3>
           <p class="hint">
             Select a node to edit it. Drag from an output dot to connect two nodes. <kbd>Delete</kbd
-            > removes a selected node.
+            > removes the selected node unless it is pinned.
           </p>
           <div class="legend">
             <span><i class="legend-dot pass"></i> Matched / Pass / Keep</span>

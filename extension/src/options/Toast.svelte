@@ -13,6 +13,7 @@
 
   const CheckIcon = icons.check;
   const FailedIcon = icons.failed;
+  const InfoIcon = icons.info;
   const CloseIcon = icons.close;
 </script>
 
@@ -21,6 +22,8 @@
     <CheckIcon class="icon-sm toast-icon" aria-hidden="true" />
   {:else if kind === "err"}
     <FailedIcon class="icon-sm toast-icon" aria-hidden="true" />
+  {:else}
+    <InfoIcon class="icon-sm toast-icon" aria-hidden="true" />
   {/if}
   <span class="toast-text">{text}</span>
   <button type="button" class="toast-close" aria-label="Dismiss" onclick={ondismiss}>
@@ -45,7 +48,7 @@
     box-shadow: 0 16px 44px rgb(0 0 0 / 45%);
     color: var(--fg);
     font-size: 12px;
-    line-height: 1.45;
+    line-height: 18px;
   }
 
   .toast.ok {
@@ -58,7 +61,10 @@
 
   .toast-icon {
     flex: none;
-    margin-top: 2px;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    color: var(--dim);
   }
 
   .toast.ok :global(.toast-icon) {
@@ -81,6 +87,7 @@
     place-items: center;
     width: 24px;
     height: 24px;
+    margin-top: -3px;
     padding: 0;
     border: 0;
     border-radius: 6px;

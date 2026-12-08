@@ -371,6 +371,26 @@
     { "hostname": "uchi.ru" },
     { "hostname": "*.uchi.ru" }
   ],
+  "AI assistants": [
+    { "hostname": "giga.chat" },
+    { "hostname": "*.giga.chat" },
+    { "hostname": "alice.yandex.ru" },
+    { "hostname": "*.alice.yandex.ru" }
+  ],
+  "Tools and translators": [
+    { "hostname": "translate.yandex.ru" },
+    { "hostname": "*.translate.yandex.ru" },
+    { "hostname": "translate.yandex.com" },
+    { "hostname": "*.translate.yandex.com" },
+    { "hostname": "translate.google.com" },
+    { "hostname": "*.translate.google.com" },
+    { "hostname": "deepl.com" },
+    { "hostname": "*.deepl.com" },
+    { "hostname": "convertio.co" },
+    { "hostname": "*.convertio.co" },
+    { "hostname": "online-convert.com" },
+    { "hostname": "*.online-convert.com" }
+  ],
   "News": [
     { "hostname": "lenta.ru", "pathname": "/" },
     { "hostname": "*.lenta.ru", "pathname": "/" },
