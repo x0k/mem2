@@ -1,5 +1,5 @@
 ---
-default: minor
+default: major
 ---
 
 # Client-chosen identity and verbatim captures
