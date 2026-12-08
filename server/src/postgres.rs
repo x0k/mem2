@@ -90,7 +90,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -317,6 +317,24 @@ async fn apply_migration(
                 .execute(&mut **tx)
                 .await
                 .context("carry taxonomy seed marker")?;
+        }
+        4 => {
+            // Client-chosen identity; NULL means the row is content-addressed by
+            // body_hash. Backfill only the newest row per URL so the unique index
+            // cannot trip over duplicated URLs from before dedupe existed.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN external_id text;
+                 UPDATE document d SET external_id = d.url
+                  WHERE d.url IS NOT NULL
+                    AND octet_length(d.url) <= 2048
+                    AND d.seq = (SELECT max(d2.seq) FROM document d2
+                                  WHERE d2.user_id = d.user_id AND d2.url = d.url);
+                 CREATE UNIQUE INDEX document_external_id
+                   ON document (user_id, external_id) WHERE external_id IS NOT NULL;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add document.external_id")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -573,6 +591,7 @@ impl TextIndex for PostgresStore {
         let mut sql = String::from(
             "SELECT seq, body, title FROM document
              WHERE user_id = $1
+               AND chunk_count > 0
                AND (body || ' ' || coalesce(title, '')) ILIKE ALL ($2::text[])",
         );
         let mut index = 3;
@@ -590,6 +609,14 @@ impl TextIndex for PostgresStore {
         }
         if req.filters.until.is_some() {
             sql.push_str(&format!(" AND captured_at <= ${index}"));
+            index += 1;
+        }
+        if req.filters.external_id.is_some() {
+            sql.push_str(&format!(" AND external_id = ${index}"));
+            index += 1;
+        }
+        if req.filters.url.is_some() {
+            sql.push_str(&format!(" AND url = ${index}"));
             index += 1;
         }
         sql.push_str(&format!(
@@ -613,6 +640,12 @@ impl TextIndex for PostgresStore {
             statement = statement.bind(value);
         }
         if let Some(value) = &req.filters.until {
+            statement = statement.bind(value);
+        }
+        if let Some(value) = &req.filters.external_id {
+            statement = statement.bind(value);
+        }
+        if let Some(value) = &req.filters.url {
             statement = statement.bind(value);
         }
         statement = statement
@@ -932,7 +965,15 @@ impl Store for PostgresStore {
                 let mut result =
                     match serde_json::from_str::<crate::store::CaptureResult>(&response) {
                         Ok(result) => result,
-                        Err(_) => reconstruct(&mut tx, user_id, &document_id).await?,
+                        Err(_) => {
+                            stored_result(
+                                &mut tx,
+                                user_id,
+                                &document_id,
+                                crate::store::MatchedBy::IdempotencyKey,
+                            )
+                            .await?
+                        }
                     };
                 result.matched_by = crate::store::MatchedBy::IdempotencyKey;
                 tx.commit().await.context("commit idempotent replay")?;
@@ -943,39 +984,29 @@ impl Store for PostgresStore {
             }
         }
 
-        if let Some((id, seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
-            let (chunk_count, embedded): (i64, i64) =
-                sqlx::query_as("SELECT chunk_count, embedded_count FROM document WHERE id = $1")
-                    .bind(&id)
-                    .fetch_one(&mut *tx)
+        if let Some(external_id) = prepared.external_id.as_deref() {
+            if let Some((id, _seq, stored_hash)) =
+                find_by_external_id(&mut tx, user_id, external_id).await?
+            {
+                if stored_hash == prepared.body_hash {
+                    let result =
+                        stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ExternalId)
+                            .await?;
+                    record_idempotency(
+                        &mut tx,
+                        user_id,
+                        prepared.idempotency_key.as_deref(),
+                        &result,
+                    )
                     .await?;
-            let result = crate::store::CaptureResult {
-                id: id.clone(),
-                seq,
-                status: "duplicate".into(),
-                chunk_count: chunk_count as usize,
-                word_count: crate::chunk::word_count(&prepared.body),
-                duplicate: true,
-                matched_by: crate::store::MatchedBy::ContentHash,
-                embedded: chunk_count > 0 && embedded == chunk_count,
-            };
-            record_idempotency(
-                &mut tx,
-                user_id,
-                prepared.idempotency_key.as_deref(),
-                &result,
-            )
-            .await?;
-            tx.commit().await.context("commit duplicate capture")?;
-            return Ok(CaptureOutcome {
-                result,
-                chunks: Vec::new(),
-            });
-        }
+                    tx.commit().await.context("commit keyed duplicate")?;
+                    return Ok(CaptureOutcome {
+                        result,
+                        chunks: Vec::new(),
+                    });
+                }
 
-        if let Some(url) = prepared.url.as_deref() {
-            if let Some((id, _seq)) = find_by_url(&mut tx, user_id, url).await? {
-                let chunks = crate::capture::plan_chunks(&prepared.body, &cfg)?;
+                let chunks = prepared.chunks(&cfg)?;
                 delete_document_rows(&mut tx, &id).await?;
                 let new_seq = next_seq(&mut tx).await?;
                 insert_rows(&mut tx, &id, new_seq, user_id, &prepared, &chunks).await?;
@@ -984,10 +1015,10 @@ impl Store for PostgresStore {
                     seq: new_seq,
                     status: "updated".into(),
                     chunk_count: chunks.len(),
-                    word_count: crate::chunk::word_count(&prepared.body),
+                    word_count: prepared.word_count(),
                     duplicate: false,
-                    matched_by: crate::store::MatchedBy::CanonicalUrl,
-                    embedded: false,
+                    matched_by: crate::store::MatchedBy::ExternalId,
+                    embedded: chunks.is_empty(),
                 };
                 record_idempotency(
                     &mut tx,
@@ -996,12 +1027,32 @@ impl Store for PostgresStore {
                     &result,
                 )
                 .await?;
-                tx.commit().await.context("commit url update")?;
+                tx.commit().await.context("commit keyed update")?;
                 return Ok(CaptureOutcome { result, chunks });
             }
         }
 
-        let chunks = crate::capture::plan_chunks(&prepared.body, &cfg)?;
+        if prepared.external_id.is_none() {
+            if let Some((id, _seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
+                let result =
+                    stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ContentHash)
+                        .await?;
+                record_idempotency(
+                    &mut tx,
+                    user_id,
+                    prepared.idempotency_key.as_deref(),
+                    &result,
+                )
+                .await?;
+                tx.commit().await.context("commit duplicate capture")?;
+                return Ok(CaptureOutcome {
+                    result,
+                    chunks: Vec::new(),
+                });
+            }
+        }
+
+        let chunks = prepared.chunks(&cfg)?;
         let id = uuid::Uuid::now_v7().to_string();
         let seq = next_seq(&mut tx).await?;
         insert_rows(&mut tx, &id, seq, user_id, &prepared, &chunks).await?;
@@ -1010,10 +1061,10 @@ impl Store for PostgresStore {
             seq,
             status: "created".into(),
             chunk_count: chunks.len(),
-            word_count: crate::chunk::word_count(&prepared.body),
+            word_count: prepared.word_count(),
             duplicate: false,
             matched_by: crate::store::MatchedBy::None,
-            embedded: false,
+            embedded: chunks.is_empty(),
         };
         record_idempotency(
             &mut tx,
@@ -1034,8 +1085,8 @@ impl Store for PostgresStore {
         filters: Filters,
     ) -> Result<Vec<Doc>> {
         let rows = sqlx::query(
-            "SELECT d.id, d.seq, d.title, d.url, d.domain, d.source_type, d.captured_at,
-                    d.updated_at, d.word_count, d.chunk_count, d.embedded_count
+            "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
+                    d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count
              FROM document d
              WHERE d.user_id = $1
                AND ($2::text IS NULL OR d.domain = $2)
@@ -1045,7 +1096,9 @@ impl Store for PostgresStore {
                AND ($6::text IS NULL OR EXISTS (
                      SELECT 1 FROM document_tag t
                      WHERE t.document_id = d.id AND lower(t.label) = $6))
-             ORDER BY d.seq DESC LIMIT $7 OFFSET $8",
+               AND ($7::text IS NULL OR d.external_id = $7)
+               AND ($8::text IS NULL OR d.url = $8)
+             ORDER BY d.seq DESC LIMIT $9 OFFSET $10",
         )
         .bind(user_id)
         .bind(filters.domain)
@@ -1053,6 +1106,8 @@ impl Store for PostgresStore {
         .bind(filters.since)
         .bind(filters.until)
         .bind(filters.tag)
+        .bind(filters.external_id)
+        .bind(filters.url)
         .bind(limit)
         .bind(offset)
         .fetch_all(&self.pool)
@@ -1072,8 +1127,8 @@ impl Store for PostgresStore {
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
         let row = sqlx::query(
-            "SELECT id, seq, body, title, url, domain, source_type, captured_at, updated_at,
-                    word_count, chunk_count, embedded_count
+            "SELECT id, seq, body, title, url, external_id, domain, source_type, captured_at,
+                    updated_at, word_count, chunk_count, embedded_count
              FROM document WHERE id = $1 AND user_id = $2",
         )
         .bind(&id)
@@ -1556,7 +1611,7 @@ impl Store for PostgresStore {
             return Ok(HashMap::new());
         }
         let rows = sqlx::query(
-            "SELECT id, seq, title, url, domain, source_type, captured_at
+            "SELECT id, seq, title, url, external_id, domain, source_type, captured_at
              FROM document WHERE user_id = $1 AND seq = ANY($2)",
         )
         .bind(user_id)
@@ -1573,6 +1628,7 @@ impl Store for PostgresStore {
                     seq,
                     title: row.try_get("title")?,
                     url: row.try_get("url")?,
+                    external_id: row.try_get("external_id")?,
                     domain: row.try_get("domain")?,
                     source_type: row.try_get("source_type")?,
                     captured_at: row.try_get("captured_at")?,
@@ -1637,7 +1693,8 @@ async fn find_by_hash(
     hash: &str,
 ) -> Result<Option<(String, i64)>> {
     Ok(sqlx::query_as(
-        "SELECT id, seq FROM document WHERE body_hash = $1 AND user_id = $2
+        "SELECT id, seq FROM document
+         WHERE body_hash = $1 AND user_id = $2 AND external_id IS NULL
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(hash)
@@ -1646,16 +1703,17 @@ async fn find_by_hash(
     .await?)
 }
 
-async fn find_by_url(
+async fn find_by_external_id(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: i64,
-    url: &str,
-) -> Result<Option<(String, i64)>> {
+    external_id: &str,
+) -> Result<Option<(String, i64, String)>> {
     Ok(sqlx::query_as(
-        "SELECT id, seq FROM document WHERE url = $1 AND user_id = $2
+        "SELECT id, seq, body_hash FROM document
+         WHERE external_id = $1 AND user_id = $2
          ORDER BY seq DESC LIMIT 1",
     )
-    .bind(url)
+    .bind(external_id)
     .bind(user_id)
     .fetch_optional(&mut **tx)
     .await?)
@@ -1670,16 +1728,22 @@ async fn insert_rows(
     chunks: &[crate::chunk::Chunk],
 ) -> Result<()> {
     let now = crate::time::now_iso();
-    let words = crate::chunk::word_count(&prepared.body) as i64;
+    let (words, tag_state) = match prepared.processing {
+        store::Processing::Prose => (
+            crate::chunk::word_count(&prepared.body) as i64,
+            store::TAG_PENDING,
+        ),
+        store::Processing::Verbatim => (0, store::TAG_SKIPPED),
+    };
     sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
         .bind(id)
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain,
+        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id, domain,
                                source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, 0)
+                               chunk_count, embedded_count, tag_state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, $14)
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
@@ -1687,13 +1751,14 @@ async fn insert_rows(
            body_hash      = EXCLUDED.body_hash,
            title          = EXCLUDED.title,
            url            = EXCLUDED.url,
+           external_id    = EXCLUDED.external_id,
            domain         = EXCLUDED.domain,
            source_type    = EXCLUDED.source_type,
            updated_at     = EXCLUDED.updated_at,
            word_count     = EXCLUDED.word_count,
            chunk_count    = EXCLUDED.chunk_count,
            embedded_count = 0,
-           tag_state      = 'pending',
+           tag_state      = EXCLUDED.tag_state,
            tag_attempts   = 0,
            tag_after      = NULL,
            tag_error      = NULL",
@@ -1705,11 +1770,13 @@ async fn insert_rows(
     .bind(&prepared.body_hash)
     .bind(&prepared.title)
     .bind(&prepared.url)
+    .bind(&prepared.external_id)
     .bind(&prepared.domain)
     .bind(&prepared.source_type)
     .bind(&now)
     .bind(words)
     .bind(chunks.len() as i64)
+    .bind(tag_state)
     .execute(&mut **tx)
     .await
     .context("insert document row")?;
@@ -1770,10 +1837,11 @@ async fn record_idempotency(
     Ok(())
 }
 
-async fn reconstruct(
+async fn stored_result(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: i64,
     id: &str,
+    matched_by: crate::store::MatchedBy,
 ) -> Result<crate::store::CaptureResult> {
     let row = sqlx::query(
         "SELECT id, seq, word_count, chunk_count, embedded_count
@@ -1783,7 +1851,7 @@ async fn reconstruct(
     .bind(user_id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| anyhow::anyhow!("idempotency key refers to missing document {id}"))?;
+    .ok_or_else(|| anyhow::anyhow!("capture refers to missing document {id}"))?;
     let chunk_count: i64 = row.try_get("chunk_count")?;
     let embedded_count: i64 = row.try_get("embedded_count")?;
     Ok(crate::store::CaptureResult {
@@ -1793,8 +1861,8 @@ async fn reconstruct(
         chunk_count: chunk_count as usize,
         word_count: row.try_get::<i64, _>("word_count")? as usize,
         duplicate: true,
-        matched_by: crate::store::MatchedBy::IdempotencyKey,
-        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        matched_by,
+        embedded: embedded_count == chunk_count,
     })
 }
 
@@ -1954,6 +2022,7 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         seq: row.try_get("seq")?,
         title: row.try_get("title")?,
         url: row.try_get("url")?,
+        external_id: row.try_get("external_id")?,
         domain: row.try_get("domain")?,
         source_type: row.try_get("source_type")?,
         captured_at: row.try_get("captured_at")?,
@@ -1961,7 +2030,7 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         word_count: row.try_get("word_count")?,
         chunk_count,
         embedded_count,
-        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        embedded: embedded_count == chunk_count,
         tags: Vec::new(),
     })
 }
@@ -1975,6 +2044,7 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         body: row.try_get("body")?,
         title: row.try_get("title")?,
         url: row.try_get("url")?,
+        external_id: row.try_get("external_id")?,
         domain: row.try_get("domain")?,
         source_type: row.try_get("source_type")?,
         captured_at: row.try_get("captured_at")?,
@@ -1982,7 +2052,7 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         word_count: row.try_get("word_count")?,
         chunk_count,
         embedded_count,
-        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        embedded: embedded_count == chunk_count,
         tags: Vec::new(),
     })
 }

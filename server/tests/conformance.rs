@@ -14,7 +14,7 @@ use mem2::config::Config;
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
 use mem2::schema::Expect;
-use mem2::search::{SearchQuery, SearchRequest};
+use mem2::search::{Filters, SearchQuery, SearchRequest};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
 use mem2::store::{MatchedBy, Tag};
 use mem2::taxonomy::{self, TagVariant};
@@ -39,7 +39,12 @@ fn config() -> Arc<Config> {
     )
 }
 
-fn prepared(body: &str, url: &str, key: Option<&str>) -> capture::Prepared {
+fn prepared(
+    body: &str,
+    url: &str,
+    external_id: Option<&str>,
+    key: Option<&str>,
+) -> capture::Prepared {
     capture::prepare(
         &config(),
         &Request {
@@ -47,6 +52,8 @@ fn prepared(body: &str, url: &str, key: Option<&str>) -> capture::Prepared {
             title: Some("Conformance".into()),
             url: Some(url.to_string()),
             source_type: Some("web".into()),
+            external_id: external_id.map(str::to_string),
+            processing: None,
             idempotency_key: key.map(str::to_string),
         },
     )
@@ -60,6 +67,22 @@ fn request(q: &str) -> SearchRequest {
             ..SearchQuery::default()
         },
         config().max_query_chars,
+    )
+    .unwrap()
+}
+
+fn prepared_verbatim(body: &str, external_id: &str, url: &str) -> capture::Prepared {
+    capture::prepare(
+        &config(),
+        &Request {
+            body: body.to_string(),
+            title: Some("Conformance settings".into()),
+            url: Some(url.to_string()),
+            source_type: Some("other".into()),
+            external_id: Some(external_id.to_string()),
+            processing: Some("verbatim".into()),
+            idempotency_key: None,
+        },
     )
     .unwrap()
 }
@@ -82,6 +105,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             prepared(
                 "A brushless motor uses electronic commutation instead of brushes.",
                 "https://example.test/motor",
+                Some("page:motor"),
                 Some("conformance-key-1"),
             ),
         )
@@ -98,6 +122,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             prepared(
                 "A brushless motor uses electronic commutation instead of brushes.",
                 "https://example.test/motor",
+                Some("page:motor"),
                 Some("conformance-key-1"),
             ),
         )
@@ -106,7 +131,8 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(replay.result.matched_by, MatchedBy::IdempotencyKey);
     assert!(replay.chunks.is_empty());
 
-    // Same body without a key is still a duplicate, by content hash.
+    // Re-capturing under the same key without an idempotency key is a duplicate,
+    // matched by the client identity rather than a replay.
     let duplicate = store
         .capture(
             cfg.clone(),
@@ -114,12 +140,14 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             prepared(
                 "A brushless motor uses electronic commutation instead of brushes.",
                 "https://example.test/motor",
+                Some("page:motor"),
                 None,
             ),
         )
         .await?;
     assert_eq!(duplicate.result.id, first.result.id);
-    assert_eq!(duplicate.result.matched_by, MatchedBy::ContentHash);
+    assert_eq!(duplicate.result.matched_by, MatchedBy::ExternalId);
+    assert_eq!(duplicate.result.status, "duplicate");
 
     // Tenant isolation.
     assert!(
@@ -265,7 +293,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .any(|variant| variant.label == "rust")
     );
 
-    // A canonical-URL refresh replaces the body and allocates a new `seq`.
+    // A keyed refresh replaces the body and allocates a new `seq`.
     let refreshed = store
         .capture(
             cfg.clone(),
@@ -273,13 +301,14 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             prepared(
                 "The revision explains sensorless commutation with a different sentence.",
                 "https://example.test/motor",
+                Some("page:motor"),
                 None,
             ),
         )
         .await?;
     assert_eq!(refreshed.result.id, first.result.id);
     assert_eq!(refreshed.result.status, "updated");
-    assert_eq!(refreshed.result.matched_by, MatchedBy::CanonicalUrl);
+    assert_eq!(refreshed.result.matched_by, MatchedBy::ExternalId);
     assert!(refreshed.result.seq > first.result.seq);
     assert!(
         !store
@@ -375,6 +404,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
                 "A second memory that belongs to Alice alone.",
                 "https://example.test/alice",
                 None,
+                None,
             ),
         )
         .await?;
@@ -385,6 +415,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             prepared(
                 "Bob keeps his own memory when Alice clears hers.",
                 "https://example.test/bob",
+                None,
                 None,
             ),
         )
@@ -451,6 +482,79 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .await?
             .is_none()
     );
+
+    // Verbatim captures store exact bytes and derive no search surface. Both
+    // backends must agree, because a settings client relies on this.
+    let settings_body = "{\n  \"theme\":   \"dark\",\n  \"sync\": true\n}\n";
+    let verbatim = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared_verbatim(
+                settings_body,
+                "conformance/settings",
+                "chrome-extension://abc/options.html",
+            ),
+        )
+        .await?;
+    assert_eq!(verbatim.result.status, "created");
+    assert_eq!(verbatim.result.chunk_count, 0);
+    assert_eq!(verbatim.result.word_count, 0);
+    assert!(verbatim.result.embedded, "0 of 0 chunks is embedded");
+    assert!(verbatim.chunks.is_empty());
+
+    let stored = store
+        .get_document(alice.id, verbatim.result.id.clone())
+        .await?
+        .expect("the verbatim document is stored");
+    assert_eq!(stored.body, settings_body);
+    assert_eq!(stored.external_id.as_deref(), Some("conformance/settings"));
+    assert_eq!(stored.domain, None);
+
+    let by_key = store
+        .list_documents(
+            alice.id,
+            10,
+            0,
+            Filters {
+                external_id: Some("conformance/settings".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(by_key.len(), 1);
+    assert_eq!(by_key[0].id, verbatim.result.id);
+    assert!(
+        store
+            .text_search(alice.id, request("theme"))
+            .await?
+            .unwrap_or_default()
+            .is_empty(),
+        "verbatim text must not enter full-text search"
+    );
+
+    let changed = "{\"theme\":\"light\"}";
+    let updated = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared_verbatim(
+                changed,
+                "conformance/settings",
+                "chrome-extension://abc/options.html",
+            ),
+        )
+        .await?;
+    assert_eq!(updated.result.id, verbatim.result.id);
+    assert_eq!(updated.result.status, "updated");
+    assert_eq!(updated.result.matched_by, MatchedBy::ExternalId);
+    assert_eq!(updated.result.chunk_count, 0);
+    let stored = store
+        .get_document(alice.id, verbatim.result.id)
+        .await?
+        .expect("the refreshed verbatim document is stored");
+    assert_eq!(stored.body, changed);
+
     Ok(())
 }
 

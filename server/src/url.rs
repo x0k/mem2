@@ -1,8 +1,9 @@
-//! URL capture and canonicalisation.
+//! URL helpers for provenance and the `domain` filter.
 //!
 //! The server never fetches a URL: clients send the text they already captured.
-//! The URL is only used to derive the `domain` filter key and to recognise an
-//! already-stored page, so it has to be stored in one predictable shape.
+//! A capture stores `url` as sent for provenance and derives `domain` when it
+//! parses, so nothing here decides document identity. `canonicalize` is the
+//! shape clients may mirror before sending a canonical URL as `external_id`.
 
 use url::Url;
 
@@ -58,6 +59,11 @@ pub fn canonicalize(raw: &str) -> Option<String> {
 /// host" is the question you can answer without a public-suffix table.
 pub fn domain_of(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
+    // The domain filter is a web concept: a `chrome-extension://` or `file://`
+    // provenance URL must not invent a host-shaped "domain" to filter on.
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
     let host = parsed.host_str()?;
     if host.is_empty() {
         return None;

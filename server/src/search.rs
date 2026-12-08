@@ -98,6 +98,13 @@ pub struct FilterQuery {
     /// Restrict to documents carrying this tag label.
     #[serde(default)]
     pub tag: Option<String>,
+    /// Exact client-chosen identity. Lets a client look up what it stored.
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// Exact provenance URL. Not canonicalised: the stored string is what the
+    /// client sent, so match it verbatim.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// The wire form: the same fields arrive as a query string (`GET /search`) or as a
@@ -128,6 +135,10 @@ pub struct Filters {
     /// closed label set, but lowercasing here costs nothing and keeps `?tag=Tech`
     /// from silently returning nothing.
     pub tag: Option<String>,
+    /// Exact, case-sensitive client identity.
+    pub external_id: Option<String>,
+    /// Exact, case-sensitive provenance URL.
+    pub url: Option<String>,
 }
 
 impl Filters {
@@ -162,6 +173,16 @@ impl Filters {
                 .iter()
                 .any(|tag| tag.label.eq_ignore_ascii_case(want))
             {
+                return false;
+            }
+        }
+        if let Some(want) = &self.external_id {
+            if doc.external_id.as_deref() != Some(want.as_str()) {
+                return false;
+            }
+        }
+        if let Some(want) = &self.url {
+            if doc.url.as_deref() != Some(want.as_str()) {
                 return false;
             }
         }
@@ -220,6 +241,18 @@ impl Filters {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_ascii_lowercase()),
+            external_id: query
+                .external_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            url: query
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         })
     }
 }
@@ -511,6 +544,7 @@ pub struct DocMeta {
     pub(crate) seq: i64,
     pub(crate) title: Option<String>,
     pub(crate) url: Option<String>,
+    pub(crate) external_id: Option<String>,
     pub(crate) domain: Option<String>,
     pub(crate) source_type: String,
     pub(crate) captured_at: String,
@@ -750,7 +784,7 @@ pub(crate) fn documents(
         .join(", ");
     let owner = seqs.len() + 1;
     let sql = format!(
-        "SELECT id, seq, title, url, domain, source_type, captured_at FROM document \
+        "SELECT id, seq, title, url, external_id, domain, source_type, captured_at FROM document \
          WHERE seq IN ({placeholders}) AND user_id = ?{owner}"
     );
     let mut stmt = conn.prepare(&sql).context("prepare document lookup")?;
@@ -766,9 +800,10 @@ pub(crate) fn documents(
                 seq: r.get(1)?,
                 title: r.get(2)?,
                 url: r.get(3)?,
-                domain: r.get(4)?,
-                source_type: r.get(5)?,
-                captured_at: r.get(6)?,
+                external_id: r.get(4)?,
+                domain: r.get(5)?,
+                source_type: r.get(6)?,
+                captured_at: r.get(7)?,
                 tags: Vec::new(),
             })
         })
@@ -1639,6 +1674,8 @@ mod tests {
             title: None,
             url: None,
             source_type: None,
+            external_id: None,
+            processing: None,
             idempotency_key: None,
         };
         assert_eq!(chunk.text, input.body);

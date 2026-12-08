@@ -341,10 +341,10 @@ function payloadFor(
   mode: "page" | "selection",
   text: string,
 ): { payload: CapturePayload; truncated: boolean } {
-  // Selection captures omit the URL field so the server cannot refresh (and
-  // replace) the full-page document. The source URL goes in the body instead,
-  // where it is searchable and cannot overwrite anything. A pathological URL
-  // must not eat the whole body budget.
+  // Selection captures omit the URL and identity fields: they are
+  // content-addressed by body, so they cannot replace the full-page document.
+  // The source URL goes in the body instead, where it is searchable. A
+  // pathological URL must not eat the whole body budget.
   const suffix = mode === "selection" && page.url ? `\n\nSource: ${page.url.slice(0, 2_000)}` : "";
   const reserve = new TextEncoder().encode(suffix).length;
   const fitted = fitUtf8(text, Math.max(1_000, MAX_CAPTURE_BYTES - reserve));
@@ -357,7 +357,14 @@ function payloadFor(
   }
   if (mode === "page") {
     const url = page.canonicalUrl || page.url;
-    if (url) payload.url = url;
+    if (url) {
+      payload.url = url;
+      // Identity is explicit now: the server no longer canonicalises or
+      // dedupes by URL. A hash-stripped, browser-normalised URL is the key, so
+      // re-capturing the same page updates it instead of creating a second
+      // document. A page with an invalid URL falls back to content addressing.
+      payload.external_id = normalizedUrl(url) || url;
+    }
   }
   return { payload, truncated: fitted.truncated };
 }

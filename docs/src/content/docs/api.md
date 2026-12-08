@@ -39,7 +39,7 @@ paths still answer `404`.
 | Route | Purpose |
 | --- | --- |
 | `POST /capture` | Store text. `201` created, `200` updated or duplicate. Supports `Idempotency-Key`. |
-| `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `tag`. |
+| `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `tag`, `external_id`, `url`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
 | `GET /tags` | Tag labels and document counts. |
@@ -47,7 +47,7 @@ paths still answer `404`.
 | `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
 | `GET /taxonomy` | The caller's tag kinds and variants, seeded from `MEM2_TOPICS` on first use. |
 | `PUT /taxonomy` | `{"kinds": [{"kind", "title", "instructions", "required", "variants": [{"label", "description"}]}]}`: replace the caller's taxonomy. |
-| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until` and `tag` filters as `/search`, plus `limit` and `offset`. |
+| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `tag`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body and tags. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
 | `DELETE /documents` | Delete every document owned by the caller, with their derived rows; returns `{"deleted": n}`. |
@@ -62,26 +62,51 @@ paths still answer `404`.
 
 ## Capture
 
-`POST /capture` accepts `body`, `title`, `url`, `domain`, `source_type`
-(`note|web|video|document|other`) and `idempotency_key`. An `Idempotency-Key`
-header wins over the body field.
+`POST /capture` accepts `body`, `title`, `url`, `source_type`
+(`note|web|video|document|other`), `external_id`, `processing` (`prose|verbatim`)
+and `idempotency_key`. An `Idempotency-Key` header wins over the body field.
 
-Dedupe runs in this order:
+Identity runs in this order:
 
 1. idempotency key — replay the recorded response;
-2. content hash — duplicate, nothing written;
-3. canonical URL — refresh the existing document in place;
+2. `external_id` — a non-empty client key (≤ 2048 bytes). The same key with new
+   content refreshes that document in place; the same key with the same body is a
+   duplicate. Keyed and keyless documents are separate namespaces;
+3. body hash — only for captures without an `external_id`: the same text is a
+   duplicate, changed text is a new document;
 4. otherwise insert a new document.
 
+`url` is provenance only. It is stored as sent and never decides where a write
+lands; clients that want page identity send their canonical URL as `external_id`.
+The server never fetches it.
+
+`processing: "prose"` (the default) normalises whitespace and derives the full-text
+index, chunks and embeddings. `processing: "verbatim"` stores the body byte for
+byte and derives no indexes at all: no FTS row, no chunks, `word_count = 0`, and
+the tag worker leaves it at `skipped`. Verbatim requires a non-empty `external_id`,
+because it has no content-hash fallback.
+
 Response: `201` when storage created a document, `200` when it did not (a
-duplicate, an in-place refresh, or an idempotent replay). Errors are
+duplicate, an in-place refresh, or an idempotent replay). `matched_by` is one of
+`none | external_id | content_hash | idempotency_key`. Errors are
 `{"error": "...", "message": "..."}`.
 
 ```sh
 curl -X POST http://127.0.0.1:8799/capture \
   -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
   -d '{"title":"Brushless commutation","url":"https://example.org/bldc",
-       "source_type":"web","body":"three hall sensors, six steps, back-EMF…"}'
+       "source_type":"web","external_id":"https://example.org/bldc",
+       "body":"three hall sensors, six steps, back-EMF…"}'
+
+# Device settings: exact bytes, no index, stable key.
+curl -X POST http://127.0.0.1:8799/capture \
+  -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
+  -d '{"external_id":"mem2-extension/settings","processing":"verbatim",
+       "url":"chrome-extension://abc/options.html","body":"{\"theme\":\"dark\"}"}'
+
+# Read it back by client key; the id then addresses the stored bytes.
+curl -H "authorization: Bearer $MEM2_TOKEN" \
+  'http://127.0.0.1:8799/documents?external_id=mem2-extension/settings&limit=1'
 
 curl -H "authorization: Bearer $MEM2_TOKEN" \
   'http://127.0.0.1:8799/search?q=how+does+the+controller+switch+windings'

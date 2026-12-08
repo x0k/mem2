@@ -44,8 +44,12 @@ and select `extension/dist/`. Enter the server URL and an API key created under
   curl -X POST http://127.0.0.1:8799/capture \
     -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
     -d '{"title":"Brushless commutation","url":"https://example.org/bldc",
+         "external_id":"https://example.org/bldc",
          "source_type":"web","body":"three hall sensors, six steps, back-EMF…"}'
   ```
+
+  `external_id` is the document's identity: send the same key to update a
+  capture in place. Without it, an identical body is a duplicate by content hash.
 
   See [`docs/src/content/docs/api.md`](docs/src/content/docs/api.md) for the
   routes and capture semantics.

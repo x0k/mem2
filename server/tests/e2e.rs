@@ -501,6 +501,7 @@ fn capture_payload(body: &str, key: &str) -> Value {
         "url": SOURCE_URL,
         "source_type": "web",
         "body": body,
+        "external_id": SOURCE_URL,
         "idempotency_key": key,
     })
 }
@@ -700,11 +701,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     );
     eprintln!("capture: replay under the same Idempotency-Key returned {id}");
 
-    // ---- content dedupe ---------------------------------------------------
+    // ---- identity dedupe -------------------------------------------------
     let reply = service
         .post(
             "/capture",
-            json!({"body": BODY, "source_type": "note"}),
+            json!({"body": BODY, "source_type": "note", "external_id": SOURCE_URL}),
             Some("mem2-e2e-second-key"),
         )
         .await?;
@@ -720,16 +721,16 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
     ensure!(
-        reply.body["matched_by"] == "content_hash",
-        "expected matched_by=content_hash, got {}",
+        reply.body["matched_by"] == "external_id",
+        "expected matched_by=external_id, got {}",
         reply.body["matched_by"]
     );
     ensure!(
         reply.body["id"] == id,
-        "content dedupe returned a different id: {}",
+        "identity dedupe returned a different id: {}",
         reply.body["id"]
     );
-    eprintln!("capture: identical body deduped by content hash");
+    eprintln!("capture: identical identity deduped by external_id");
 
     // ---- URL refresh in place --------------------------------------------
     let revised = "The same page, revised: trapezoidal commutation now uses block \
@@ -738,13 +739,14 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     let reply = service
         .post(
             "/capture",
-            json!({"url": SOURCE_URL, "source_type": "web", "body": revised}),
+            json!({"url": SOURCE_URL, "source_type": "web", "body": revised,
+                   "external_id": SOURCE_URL}),
             Some("mem2-e2e-refresh"),
         )
         .await?;
     ensure!(
         reply.status == StatusCode::OK,
-        "URL refresh returned {}, expected 200: {}",
+        "refresh returned {}, expected 200: {}",
         reply.status,
         reply.body
     );
@@ -759,8 +761,8 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body["status"]
     );
     ensure!(
-        reply.body["matched_by"] == "canonical_url",
-        "refresh: matched_by={}, expected canonical_url",
+        reply.body["matched_by"] == "external_id",
+        "refresh: matched_by={}, expected external_id",
         reply.body["matched_by"]
     );
     let seq_second = reply.body["seq"]

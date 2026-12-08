@@ -90,9 +90,11 @@ this browser profile; it is not synced and is only sent to the configured
 server.
 
 **Backup** exports the capture pipeline, connection settings and uploaded site
-registries as JSON and imports them into another profile. The API key is never
-included in an export and an import keeps the key already configured. An imported
-graph is validated before it replaces the current one.
+registries as JSON and imports them into another profile. It can also store the
+same payload on the mem2 server as one `verbatim` document under the client key
+`mem2-extension/settings`, and restore it from there. The API key is never
+included in an export or a server backup, and an import keeps the key already
+configured. An imported graph is validated before it replaces the current one.
 
 ## Capture pipeline
 
@@ -278,21 +280,21 @@ text is sent only when Save is pressed.
 
 ### Page vs. selection
 
-**Save page** sends the readable text plus the page URL. Capturing the same URL
-again refreshes that document in place, which is the intended behaviour for a
-page that changed.
+**Save page** sends the readable text plus the page URL, and uses the canonical
+URL as the capture's `external_id`. Capturing the same page again refreshes that
+document in place, which is the intended behaviour for a page that changed.
 
-**Save selection** sends the selected text as a note without a URL field, with
-`Source: <page URL>` in the body. Sending the page URL as the document URL would
-trigger mem2's canonical-URL refresh and replace the full page with the selection.
+**Save selection** sends the selected text as a note without a URL or
+`external_id`, with `Source: <page URL>` in the body. Sending the page URL as the
+key would replace the full-page document with just the selection.
 
 ## YouTube
 
 On a watch, shorts, live, embed or `youtu.be` page, mem2 Capture reads the player
 metadata and fetches the captions from the page's own session. The document is
 stored as `source_type: "video"` with the canonical
-`https://www.youtube.com/watch?v=<id>` URL, so different link forms refresh one
-document rather than creating duplicates.
+`https://www.youtube.com/watch?v=<id>` URL as its `external_id`, so different
+link forms refresh one document rather than creating duplicates.
 
 The body contains the channel, duration, publication date, description and a
 timestamped transcript. Caption tracks are chosen by browser language, preferring

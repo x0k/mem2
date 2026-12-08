@@ -185,7 +185,12 @@ type Migration = fn(&Connection, &Expect) -> Result<()>;
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new entry instead of editing this one, so existing databases keep
 /// a real upgrade path.
-const MIGRATIONS: &[(i64, Migration)] = &[(1, migration_1), (2, migration_2), (3, migration_3)];
+const MIGRATIONS: &[(i64, Migration)] = &[
+    (1, migration_1),
+    (2, migration_2),
+    (3, migration_3),
+    (4, migration_4),
+];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
     conn.execute_batch(SCHEMA).context("create sqlite schema")?;
@@ -368,6 +373,30 @@ fn migration_3(conn: &Connection, _expect: &Expect) -> Result<()> {
 
     conn.execute("UPDATE user SET taxonomy_seeded = topics_seeded", [])
         .context("carry taxonomy seed marker")?;
+    Ok(())
+}
+
+/// Client-chosen document identity. `external_id` is nullable: a capture that
+/// does not supply one is content-addressed by `body_hash` instead. The partial
+/// index keeps the old rows (all NULL) out of the uniqueness rule.
+///
+/// Existing web captures keep updating in place when a client sends the
+/// canonical URL as its external id, so the latest row for each URL adopts that
+/// URL as its key. Only the latest copy is backfilled, or duplicated URLs from
+/// before dedupe existed would violate the unique index. URLs over the API's
+/// 2048-byte key cap stay content-addressed.
+fn migration_4(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN external_id TEXT;
+         UPDATE document SET external_id = url
+          WHERE url IS NOT NULL
+            AND length(CAST(url AS BLOB)) <= 2048
+            AND seq = (SELECT max(d2.seq) FROM document d2
+                        WHERE d2.user_id = document.user_id AND d2.url = document.url);
+         CREATE UNIQUE INDEX document_external_id
+           ON document (user_id, external_id) WHERE external_id IS NOT NULL;",
+    )
+    .context("add document.external_id")?;
     Ok(())
 }
 
@@ -1061,6 +1090,59 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kinds, 3);
+    }
+
+    #[test]
+    fn migration_4_backfills_only_the_newest_row_per_url() {
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migration_1(&conn, &expect(8)).unwrap();
+        migration_2(&conn, &expect(8)).unwrap();
+        migration_3(&conn, &expect(8)).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "3").unwrap();
+        for (id, seq, url) in [
+            ("old-a", 1, Some("https://example.org/a")),
+            ("new-a", 2, Some("https://example.org/a")),
+            ("only-b", 3, Some("https://example.org/b")),
+            ("unkeyed", 4, None),
+        ] {
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, url, captured_at, updated_at)
+                 VALUES (?1, ?2, 1, 'x', ?3, ?4, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                rusqlite::params![id, seq, format!("hash-{id}"), url],
+            )
+            .unwrap();
+        }
+
+        migrate(&conn, &expect(8)).unwrap();
+
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+        let key = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT external_id FROM document WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // The newest copy of a duplicated URL takes the key; the older copy and
+        // the capture without a URL stay content-addressed.
+        assert_eq!(key("old-a"), None);
+        assert_eq!(key("new-a").as_deref(), Some("https://example.org/a"));
+        assert_eq!(key("only-b").as_deref(), Some("https://example.org/b"));
+        assert_eq!(key("unkeyed"), None);
+
+        let duplicate = conn.execute(
+            "INSERT INTO document (id, seq, user_id, body, body_hash, url, external_id,
+                                   captured_at, updated_at)
+             VALUES ('copy-a', 5, 1, 'x', 'hash-copy-a', 'https://example.org/a',
+                     'https://example.org/a', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(duplicate.is_err(), "the partial unique index must hold");
     }
 
     #[test]

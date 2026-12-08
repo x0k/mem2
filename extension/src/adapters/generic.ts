@@ -17,6 +17,7 @@ export interface GenericQuality {
 export interface GenericPageInfo {
   title: string;
   url: string;
+  canonicalUrl?: string;
   text: string;
   quality: GenericQuality;
 }
@@ -96,6 +97,21 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
 
   const title = meta("og:title") || String(document.title || "").trim();
   const url = location.href;
+  // A page's own canonical link is the best client-side identity: tracking
+  // parameters and alternate paths collapse here instead of creating a second
+  // document. Only absolute http(s) values are trusted.
+  let canonicalUrl = "";
+  const canonicalHref = document.querySelector('link[rel~="canonical"]')?.getAttribute("href");
+  if (canonicalHref) {
+    try {
+      const candidate = new URL(canonicalHref, location.href);
+      if (candidate.protocol === "http:" || candidate.protocol === "https:") {
+        canonicalUrl = candidate.href;
+      }
+    } catch (_) {
+      // A malformed canonical link is ignored; the page URL remains the identity.
+    }
+  }
 
   const source = document.body ? document.body.cloneNode(true) : null;
   if (!source) {
@@ -157,6 +173,7 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   return {
     title,
     url,
+    canonicalUrl,
     text,
     quality: {
       root: rootKind,
@@ -168,9 +185,9 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   };
 }
 
-/// Runs inside the page. Selections are captured as notes without a URL: sending
-/// the page URL would hit the server's canonical-URL refresh and replace the full
-/// page document with just the selected paragraph.
+/// Runs inside the page. Selections are captured as notes without a URL: they
+/// are content-addressed by their body, and sending the page URL as identity
+/// would replace the full-page document with just the selected paragraph.
 export function extractSelection(): SelectionInfo {
   const selection = String(window.getSelection() || "").trim();
   return {
@@ -195,7 +212,7 @@ export const genericAdapter: Adapter<GenericPageInfo> = {
       trusted: false,
       title: info.title || "",
       url,
-      canonicalUrl: url,
+      canonicalUrl: info.canonicalUrl || url,
       sourceType: "web",
       text: info.text || "",
       quality: {

@@ -171,6 +171,11 @@ export interface CapturePayload {
   body: string;
   title?: string;
   url?: string;
+  /// Stable client-chosen identity. Page captures use the canonical URL; a
+  /// selection omits it so the server content-addresses the body.
+  external_id?: string;
+  /// `prose` (default) or `verbatim`.
+  processing?: "prose" | "verbatim";
   source_type: string;
 }
 

@@ -14,13 +14,7 @@
     pipelineFromFlow,
     type FlowNode,
   } from "./pipeline-ui";
-  import {
-    MAX_REGISTRY_BYTES,
-    parseStoredRegistry,
-    readRegistries,
-    registryFromFile,
-    saveRegistries,
-  } from "./policy";
+  import { MAX_REGISTRY_BYTES, readRegistries, registryFromFile, saveRegistries } from "./policy";
   import {
     DEFAULT_SETTINGS,
     defaultPipeline,
@@ -29,6 +23,13 @@
     saveSettings,
     validatePipeline,
   } from "./settings";
+  import {
+    pushSettingsBackup,
+    pullSettingsBackup,
+    registriesFromBackup,
+    settingsBackup,
+    settingsBackupFrom,
+  } from "./sync";
   import type { Registry, Settings } from "./types";
 
   type TabId = "connection" | "capture" | "backup" | "about";
@@ -90,6 +91,8 @@
   let recaptureMinutes = $state(String(DEFAULT_SETTINGS.recaptureMinutes));
 
   let registries = $state<Registry[]>([]);
+
+  let syncing = $state(false);
 
   let testing = $state(false);
   let testResult = $state<{
@@ -387,13 +390,7 @@
 
   async function exportSettings(): Promise<void> {
     const [settings, savedRegistries] = await Promise.all([getSettings(), readRegistries()]);
-    const data = {
-      version: 3,
-      exportedAt: new Date().toISOString(),
-      settings: { ...settings, apiKey: "" },
-      registries: savedRegistries,
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
+    const blob = new Blob([JSON.stringify(settingsBackup(settings, savedRegistries), null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -405,52 +402,31 @@
     setStatus("Exported settings without the API key.", "ok");
   }
 
-  async function importSettings(file: File): Promise<void> {
-    let data: any;
+  /// Validate a backup and merge it over the current settings. The API key is
+  /// profile-specific, so it always survives; everything else follows the
+  /// backup. Returns the number of site lists replaced, or null when the
+  /// backup carried none.
+  async function applyBackup(data: unknown): Promise<number | null> {
+    const backup = settingsBackupFrom(data);
+    let pipeline;
     try {
-      data = JSON.parse(await file.text());
+      pipeline = normalisePipeline(parsePipeline(backup.settings.pipeline));
     } catch (error) {
-      throw new Error("That file is not valid JSON.", { cause: error });
-    }
-    const incoming = data && data.settings ? data.settings : data;
-    if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
-      throw new Error("That file does not contain settings.");
-    }
-    if (incoming.pipeline === undefined) {
-      throw new Error("The imported settings have no pipeline.");
-    }
-    try {
-      incoming.pipeline = normalisePipeline(parsePipeline(incoming.pipeline));
-    } catch (error) {
-      throw new Error(`The imported pipeline is not valid: ${(error as Error).message || error}`, {
+      throw new Error(`The backup pipeline is not valid: ${(error as Error).message || error}`, {
         cause: error,
       });
     }
-    let importedRegistries: Registry[] | null = null;
-    if (data && data.registries !== undefined) {
-      if (!Array.isArray(data.registries)) {
-        throw new Error("The registries field must be an array.");
-      }
-      importedRegistries = data.registries.map((entry: any) => {
-        const parsed = parseStoredRegistry(entry);
-        return {
-          ...parsed,
-          id: String(entry.id || crypto.randomUUID()),
-          addedAt: Number(entry.addedAt) || Date.now(),
-        };
-      });
-    }
+    const importedRegistries = backup.registries ? registriesFromBackup(backup.registries) : null;
 
     const current = await getSettings();
-    // An API key is profile-specific; never replace the working one with the
-    // blank placeholder an export contains.
+    const incoming = backup.settings;
     const merged: Settings = {
       serverUrl: incoming.serverUrl ?? current.serverUrl,
       apiKey: current.apiKey,
       autoCapture: incoming.autoCapture ?? current.autoCapture,
       delaySeconds: incoming.delaySeconds ?? current.delaySeconds,
       recaptureMinutes: incoming.recaptureMinutes ?? current.recaptureMinutes,
-      pipeline: incoming.pipeline,
+      pipeline,
     };
     await saveSettings(merged);
     if (importedRegistries) {
@@ -458,14 +434,52 @@
       await renderRegistries();
     }
     fill(await getSettings());
+    return importedRegistries ? importedRegistries.length : null;
+  }
+
+  async function importSettings(file: File): Promise<void> {
+    let data: any;
+    try {
+      data = JSON.parse(await file.text());
+    } catch (error) {
+      throw new Error("That file is not valid JSON.", { cause: error });
+    }
+    const count = await applyBackup(data);
     setStatus(
-      importedRegistries
-        ? `Imported settings and ${importedRegistries.length} site list${
-            importedRegistries.length === 1 ? "" : "s"
-          }. Your API key was kept.`
-        : "Imported settings. Your API key was kept.",
+      count === null
+        ? "Imported settings. Your API key was kept."
+        : `Imported settings and ${count} site list${count === 1 ? "" : "s"}. Your API key was kept.`,
       "ok",
     );
+  }
+
+  async function pushBackup(): Promise<void> {
+    if (syncing) return;
+    syncing = true;
+    try {
+      await pushSettingsBackup();
+      setStatus("Backed up settings to the server without the API key.", "ok");
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function pullBackup(): Promise<void> {
+    if (syncing) return;
+    syncing = true;
+    try {
+      const count = await applyBackup(await pullSettingsBackup());
+      setStatus(
+        count === null
+          ? "Restored settings from the server. Your API key was kept."
+          : `Restored settings and ${count} site list${
+              count === 1 ? "" : "s"
+            } from the server. Your API key was kept.`,
+        "ok",
+      );
+    } finally {
+      syncing = false;
+    }
   }
 
   async function init(): Promise<void> {
@@ -598,6 +612,9 @@
       <BackupPanel
         onexport={() => guard(exportSettings)}
         onimport={(file) => guard(() => importSettings(file))}
+        onsyncpush={() => guard(pushBackup)}
+        onsyncpull={() => guard(pullBackup)}
+        {syncing}
       />
     </div>
     <div
