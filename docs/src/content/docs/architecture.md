@@ -13,7 +13,7 @@ One executable, one SQLite file, one process:
 
 ```text
 client (browser extension / CLI / curl)
-   │  POST /capture      body text already extracted at the edge
+   │  POST /documents    body text already extracted at the edge
    │  POST /decide       should the extension capture this URL? (metadata only)
    │  GET  /search       text | semantic | hybrid
    │  POST /discover     proxy one web search, store nothing
@@ -39,10 +39,10 @@ nothing from more runtime threads while paying for their stacks, so `main` uses
 
 `/discover` is the exception to "the server never fetches": it proxies one call to
 the configured search endpoint, returns the results, and writes nothing. Capturing
-one is still a `POST /capture`. Neither the query nor the result text is logged.
+one is still a `POST /documents`. Neither the query nor the result text is logged.
 
 The extension decides whether a page is worth sending; the server only sees the
-eventual `POST /capture` (and, for ambiguous pages, a URL/title/readability summary
+eventual `POST /documents` (and, for ambiguous pages, a URL/title/readability summary
 in `POST /decide`). A page the local gates or decision model rejects is never sent,
 so automatic capture does not make the archive a browsing-history log.
 
@@ -62,9 +62,9 @@ server and without a network.
 | `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping |
 | `persistence` | the `Store`, `TextIndex` and `VectorIndex` ports every backend implements |
 | `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
-| `capture` | validate → normalise → dedupe → write, in one transaction |
+| `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
-| `url` | canonicalisation (the reason re-capturing a page updates instead of duplicating) |
+| `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
 | `search` | the three search legs, filters, RRF fusion, grouping by document |
 | `vec` | int8 quantisation, vec0 insert/KNN |
 | `embed` | OpenAI-compatible client, retry policy, the background worker |
@@ -77,12 +77,14 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 3`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 4`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
 `document_url` partial index exists because measurement showed capture cost
-growing with corpus size (see [benchmark](/benchmark/)).
+growing with corpus size (see [benchmark](/benchmark/)). Migration 4 adds
+`document.external_id` and a unique partial index on `(user_id, external_id)`,
+backfilling only the newest row per URL so pre-dedupe duplicates cannot collide.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -101,7 +103,8 @@ recapture are identical on both backends.
 - `document` — one row per captured item. `id` is a UUIDv7 text primary key;
   `seq` is a monotonic integer from the `sequence` table and is **the join key**
   used as both the FTS5 rowid and vec0's `document_seq`. `body_hash`, `captured_at`
-  and `domain` are indexed for the dedupe and filter paths. The tag columns
+  and `domain` are indexed for identity and filter paths, and a unique partial
+  index on `(user_id, external_id)` makes a client key one document. The tag columns
   (`tag_state`, `tag_attempts`, `tag_after`, `tag_error`) live here too: tagging is
   one queue row per document, and `(tag_state, tag_after)` is its index.
 - `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
@@ -161,39 +164,48 @@ re-embedding command yet; the answer is a fresh `MEM2_DB`.
 
 ## Capture path
 
-`POST /capture` with `{"body": …, "title": …, "url": …, "source_type": …}`.
+`POST /documents` with
+`{"body": …, "title": …, "url": …, "external_id": …, "processing": …, "source_type": …}`.
 The server **never fetches `url`** — it is provenance only, which is the whole
 reason this service fits a 1 GB box (no crawler, no headless browser).
 
 1. Parse. `Idempotency-Key` from the header wins over the body field (≤ 200 chars).
-2. `capture::prepare` on the blocking thread: collapse whitespace, enforce
-   `MEM2_MAX_BODY_BYTES`, canonicalise the URL, derive the domain, validate
-   `source_type` against `note|web|video|document|other`, trim the title to 500 chars.
-3. Dedupe, in this order:
+   `external_id`, when present, is trimmed, case-sensitive and ≤ 2048 bytes.
+2. `capture::prepare` on the blocking thread: for prose, collapse whitespace; for
+   verbatim, keep the bytes exact. Enforce `MEM2_MAX_BODY_BYTES`, store the URL as
+   sent, derive the domain from an http(s) host, validate `source_type` against
+   `note|web|video|document|other`, trim the title to 500 chars.
+3. Identity, in this order:
    1. `Idempotency-Key` → replay the recorded response (`matched_by: idempotency_key`);
-   2. `body_hash` → duplicate, nothing written (`content_hash`);
-   3. canonical URL → refresh in place: same `id`, **new `seq`**, chunks and vectors
-      replaced (`canonical_url`);
+   2. `external_id` → look it up for this user. Same key and same `body_hash` is a
+      duplicate (`external_id`); a different body refreshes in place with the same
+      `id` and a **new `seq`** (`external_id`). Keyed captures never consult the
+      content hash;
+   3. `body_hash` → only when no `external_id` was sent; duplicate, nothing written
+      (`content_hash`);
    4. otherwise insert (`none`) with a new `id` and `seq`.
-4. Chunk (~3500 chars target, ~300 overlap, ≤ 512 chunks, UTF-8-safe cuts), insert
-   `document` + `chunk` rows + one FTS row keyed by `seq`, all inside one
-   transaction together with the idempotency record. A retry after a crash can
+4. Chunk (`prose` only: ~3500 chars target, ~300 overlap, ≤ 512 chunks, UTF-8-safe
+   cuts), insert `document` + `chunk` rows + one FTS row keyed by `seq`, all inside
+   one transaction together with the idempotency record. A retry after a crash can
    therefore never see half a capture. A refresh also clears the document's tags and
    resets `tag_state = 'pending'`, because labels for the old body are no longer true.
-5. `state.wake.notify_one()` when the capture queued new chunks (a replay or a content
-   duplicate queued none), so the worker starts a batch immediately instead of after its
-   idle poll.
+   `verbatim` writes the document row only, sets `tag_state = 'skipped'`,
+   `word_count = 0` and creates no chunk or FTS row, so it has no search surface.
+5. `state.wake.notify_one()` when the capture queued new chunks (a replay, a duplicate
+   or a verbatim write queued none), so the worker starts a batch immediately instead
+   of after its idle poll.
 
 Response: `201` when storage created a document, `200` when it did not — a duplicate,
 an in-place refresh, or an idempotent replay (which answers with the code the original
 capture got, so a retry is indistinguishable from the request it retries). Body:
 `{id, seq, status, chunk_count, word_count, duplicate, matched_by, embedded}`, where
 `status` is `created | duplicate | updated` and `matched_by` is
-`none | content_hash | canonical_url | idempotency_key`. `embedded: false` simply means
-semantic coverage is not complete yet.
+`none | external_id | content_hash | idempotency_key`. `embedded: true` with
+`chunk_count: 0` is the verbatim case (0 of 0 chunks embedded).
 
 `GET /documents` (newest first, `limit` ≤ 200, narrowed by the same
-`source_type`, `domain`, `since`, `until` and `tag` filters as `/search`),
+`source_type`, `domain`, `since`, `until`, `tag`, `external_id` and `url` filters
+as `/search`),
 `GET /documents/{id}` (with the body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
 `store::delete_chunk_rows`, the FTS row, the idempotency records, the document row)
 and `POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
@@ -203,7 +215,7 @@ dimension change is refused at startup (`verify_vec`) and needs a fresh `MEM2_DB
 
 ## Search path
 
-`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=`
+`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=&tag=&external_id=&url=`
 — and the same fields as JSON via `POST /search`.
 
 Three legs, one answer:
@@ -282,7 +294,7 @@ score}], took_ms}`. It writes nothing, has no cache, and deliberately logs neith
 the query nor the result text. Failures are explicit: `503` without a key, `502` for
 an upstream error or unreadable response, `504` when the proxy times out. The
 Discover page (`/discover`) shows the results and offers a per-result **Capture**
-button, which is an ordinary `POST /capture` with the result's `content`, `title`
+button, which is an ordinary `POST /documents` with the result's `content`, `title`
 and `url`.
 
 Tagging is a second background worker on the same runtime. A document starts
@@ -347,7 +359,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /health` | open | version, schema version, model/dim, counts, public OIDC settings |
 | `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
 | `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
-| `POST /capture` | auth | store captured text |
+| `POST /documents` | auth | store a document |
 | `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
@@ -475,16 +487,17 @@ chunk; `vec::quantize` stores 1024. Because vectors are L2-normalised before
 quantisation and the metric is cosine, the rounding error does not reorder results —
 which `vec`'s tests check directly rather than assume.
 
-**Capture is edge-only; the server never fetches `source_url`.** Extraction is what
+**Capture is edge-only; the server never fetches `url`.** Extraction is what
 makes self-hosted memory engines expensive — crawler, headless Chrome, search
 daemon, fetch timeouts, anti-bot. Deleting that requirement deletes the whole class.
-The client supplies text, the URL is provenance, and canonicalisation makes a
-re-captured page an update to the same document instead of a duplicate. The stored
-snapshot stays searchable after the original page changes or disappears.
+The client supplies text and the URL is provenance; clients that want a re-captured
+page to update the same document send that page's canonical URL as `external_id`
+(the extension canonicalises the visited URL, not the page's `<link rel="canonical">`).
+The stored snapshot stays searchable after the original page changes or disappears.
 
 **Discovery is a proxy, not a crawler.** `/discover` makes one explicit call to the
 configured search endpoint and returns what came back; it stores nothing and logs no
-query text. The only write is still a client's `POST /capture`. That keeps the
+query text. The only write is still a client's `POST /documents`. That keeps the
 network surface to two known endpoints (embeddings and decisions/search) and keeps
 the property that matters: nothing is fetched or stored on the server's initiative.
 The client may capture automatically, but the decision to send a page is made at the
@@ -497,7 +510,7 @@ depends on tagging: a dead decisions endpoint degrades the tag menu, not retriev
 
 `plan.md` says not to build a custom memory engine, and that still holds: what
 looked like a large re-implementation turned out to be chunking (~120 lines), an
-embeddings client (~150 lines), three indexed dedupe lookups, and indexing delegated
+embeddings client (~150 lines), three indexed identity lookups, and indexing delegated
 to two SQLite extensions. The warning was against rebuilding a product, not against
 using an index SQLite already ships.
 

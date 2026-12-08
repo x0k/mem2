@@ -95,6 +95,11 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   };
 
   const title = meta("og:title") || String(document.title || "").trim();
+  // Identity is the URL the user is actually on. Do not trust
+  // `<link rel="canonical">`: a page controls it, it can point at an unrelated
+  // page, and it can change between visits, which would silently move or
+  // overwrite a document. The worker canonicalises this URL with the shared
+  // `urlcanon` crate before using it as `external_id`.
   const url = location.href;
 
   const source = document.body ? document.body.cloneNode(true) : null;
@@ -168,9 +173,9 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   };
 }
 
-/// Runs inside the page. Selections are captured as notes without a URL: sending
-/// the page URL would hit the server's canonical-URL refresh and replace the full
-/// page document with just the selected paragraph.
+/// Runs inside the page. Selections are captured as notes without a URL: they
+/// are content-addressed by their body, and sending the page URL as identity
+/// would replace the full-page document with just the selected paragraph.
 export function extractSelection(): SelectionInfo {
   const selection = String(window.getSelection() || "").trim();
   return {
@@ -195,7 +200,6 @@ export const genericAdapter: Adapter<GenericPageInfo> = {
       trusted: false,
       title: info.title || "",
       url,
-      canonicalUrl: url,
       sourceType: "web",
       text: info.text || "",
       quality: {

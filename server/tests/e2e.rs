@@ -377,7 +377,7 @@ impl Service {
     async fn capture_with_key(&self, key: &str, payload: &Value) -> Result<Reply> {
         self.call_with(
             Method::POST,
-            "/capture",
+            "/documents",
             Some(payload),
             Some(key),
             None,
@@ -501,6 +501,7 @@ fn capture_payload(body: &str, key: &str) -> Value {
         "url": SOURCE_URL,
         "source_type": "web",
         "body": body,
+        "external_id": SOURCE_URL,
         "idempotency_key": key,
     })
 }
@@ -566,11 +567,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- auth -------------------------------------------------------------
     let reply = service
-        .post_without_auth("/capture", json!({"body": "no token here"}))
+        .post_without_auth("/documents", json!({"body": "no token here"}))
         .await?;
     ensure!(
         reply.status == StatusCode::UNAUTHORIZED,
-        "unauthenticated POST /capture returned {}, expected 401",
+        "unauthenticated POST /documents returned {}, expected 401",
         reply.status
     );
     eprintln!("auth: 401 without a token");
@@ -643,11 +644,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- capture ----------------------------------------------------------
     let reply = service
-        .post("/capture", capture_payload(BODY, IDEMPOTENCY_KEY), None)
+        .post("/documents", capture_payload(BODY, IDEMPOTENCY_KEY), None)
         .await?;
     ensure!(
         reply.status == StatusCode::CREATED,
-        "POST /capture returned {}: {}",
+        "POST /documents returned {}: {}",
         reply.status,
         reply.body
     );
@@ -675,7 +676,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- idempotent replay ------------------------------------------------
     let reply = service
-        .post("/capture", capture_payload(BODY, IDEMPOTENCY_KEY), None)
+        .post("/documents", capture_payload(BODY, IDEMPOTENCY_KEY), None)
         .await?;
     ensure!(
         reply.status == StatusCode::CREATED,
@@ -700,11 +701,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     );
     eprintln!("capture: replay under the same Idempotency-Key returned {id}");
 
-    // ---- content dedupe ---------------------------------------------------
+    // ---- identity dedupe -------------------------------------------------
     let reply = service
         .post(
-            "/capture",
-            json!({"body": BODY, "source_type": "note"}),
+            "/documents",
+            json!({"body": BODY, "source_type": "note", "external_id": SOURCE_URL}),
             Some("mem2-e2e-second-key"),
         )
         .await?;
@@ -720,16 +721,16 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
     ensure!(
-        reply.body["matched_by"] == "content_hash",
-        "expected matched_by=content_hash, got {}",
+        reply.body["matched_by"] == "external_id",
+        "expected matched_by=external_id, got {}",
         reply.body["matched_by"]
     );
     ensure!(
         reply.body["id"] == id,
-        "content dedupe returned a different id: {}",
+        "identity dedupe returned a different id: {}",
         reply.body["id"]
     );
-    eprintln!("capture: identical body deduped by content hash");
+    eprintln!("capture: identical identity deduped by external_id");
 
     // ---- URL refresh in place --------------------------------------------
     let revised = "The same page, revised: trapezoidal commutation now uses block \
@@ -737,14 +738,15 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
                    sensorless case.";
     let reply = service
         .post(
-            "/capture",
-            json!({"url": SOURCE_URL, "source_type": "web", "body": revised}),
+            "/documents",
+            json!({"url": SOURCE_URL, "source_type": "web", "body": revised,
+                   "external_id": SOURCE_URL}),
             Some("mem2-e2e-refresh"),
         )
         .await?;
     ensure!(
         reply.status == StatusCode::OK,
-        "URL refresh returned {}, expected 200: {}",
+        "refresh returned {}, expected 200: {}",
         reply.status,
         reply.body
     );
@@ -759,8 +761,8 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body["status"]
     );
     ensure!(
-        reply.body["matched_by"] == "canonical_url",
-        "refresh: matched_by={}, expected canonical_url",
+        reply.body["matched_by"] == "external_id",
+        "refresh: matched_by={}, expected external_id",
         reply.body["matched_by"]
     );
     let seq_second = reply.body["seq"]
@@ -775,7 +777,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     // ---- validation -------------------------------------------------------
     let reply = service
         .post(
-            "/capture",
+            "/documents",
             json!({"body": "some body", "source_type": "telepathy"}),
             None,
         )
@@ -791,7 +793,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
     let reply = service
-        .post("/capture", json!({"body": "   \n  "}), None)
+        .post("/documents", json!({"body": "   \n  "}), None)
         .await?;
     ensure!(
         reply.status == StatusCode::BAD_REQUEST,
@@ -996,7 +998,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         let url = first["url"].as_str().unwrap_or("");
         let reply = service
             .post(
-                "/capture",
+                "/documents",
                 json!({"body": body, "title": title, "url": url, "source_type": "web"}),
                 None,
             )

@@ -474,7 +474,6 @@ export const youtubeAdapter: Adapter<YouTubeExtraction | null> = {
       trusted: true,
       title: doc.title,
       url: doc.url,
-      canonicalUrl: doc.url,
       sourceType: "video",
       text: doc.body,
       quality: {

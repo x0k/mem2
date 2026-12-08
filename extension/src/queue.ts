@@ -80,11 +80,12 @@ async function writeQueue(items: QueueItem[]): Promise<void> {
   await chrome.storage.local.set({ [QUEUE_KEY]: fit(items) });
 }
 
-/// A page capture is identified by its canonical URL, a selection by its body.
-/// Capturing the same page again while offline replaces the older queued copy
-/// instead of stacking duplicates.
+/// A page capture is identified by its canonical URL (sent as `external_id`), a
+/// selection by its body. Capturing the same page again while offline replaces
+/// the older queued copy instead of stacking duplicates.
 function identity(item: QueueItem): string {
   const payload = item.payload || {};
+  if (payload.external_id) return `key:${payload.external_id}`;
   if (payload.url) return `url:${payload.url}`;
   return `body:${payload.body || ""}`;
 }

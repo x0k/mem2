@@ -75,6 +75,7 @@
           ./Cargo.toml
           ./Cargo.lock
           ./server
+          ./urlcanon
         ];
       };
 
@@ -132,6 +133,7 @@
           pkgs.rustfmt
           pkgs.clippy
           pkgs.rust-analyzer
+          pkgs.lld # wasm-ld for the extension's generated `urlcanon.wasm`
           pkgs.gcc
           pkgs.pkg-config
           pkgs.sqlite # sqlite3 CLI: .backup, ad-hoc queries against data/mem2.db

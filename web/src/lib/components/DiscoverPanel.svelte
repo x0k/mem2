@@ -65,7 +65,10 @@
     if (result.url) payload.url = result.url;
 
     try {
-      const out = await api<{ status: string; id: string }>("/capture", jsonInit("POST", payload));
+      const out = await api<{ status: string; id: string }>(
+        "/documents",
+        jsonInit("POST", payload),
+      );
       captureStates = {
         ...captureStates,
         [result.url]: { text: `${out.status}: ${out.id}`, error: false },

@@ -445,6 +445,37 @@ pub fn delete_tag(conn: &Connection, user_id: i64, kind: &str, label: &str) -> R
     Ok(changed as u64)
 }
 
+/// How the server treats a captured body.
+///
+/// `Verbatim` stores the bytes exactly and derives no indexes: no FTS row, no
+/// chunks or embeddings, and the tag worker leaves it alone. It requires an
+/// `external_id`, because a verbatim body with no stable key would collide with
+/// content-addressed prose captures in the hash lookup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Processing {
+    #[default]
+    Prose,
+    Verbatim,
+}
+
+impl Processing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prose => "prose",
+            Self::Verbatim => "verbatim",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "prose" => Some(Self::Prose),
+            "verbatim" => Some(Self::Verbatim),
+            _ => None,
+        }
+    }
+}
+
 /// What a capture request carries, after validation.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CaptureInput {
@@ -456,6 +487,12 @@ pub struct CaptureInput {
     pub url: Option<String>,
     #[serde(default)]
     pub source_type: Option<String>,
+    /// Stable client-owned identity. Empty/absent means content-addressed by hash.
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// `prose` (default) or `verbatim`.
+    #[serde(default)]
+    pub processing: Option<String>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -475,7 +512,7 @@ pub struct CaptureResult {
     pub word_count: usize,
     /// True when the content was already stored unchanged.
     pub duplicate: bool,
-    /// Which dedupe path produced this outcome.
+    /// Which identity path produced this outcome.
     pub matched_by: MatchedBy,
     /// Semantic coverage: false while some chunks still need embedding.
     pub embedded: bool,
@@ -485,8 +522,8 @@ pub struct CaptureResult {
 #[serde(rename_all = "snake_case")]
 pub enum MatchedBy {
     IdempotencyKey,
+    ExternalId,
     ContentHash,
-    CanonicalUrl,
     None,
 }
 
@@ -514,6 +551,8 @@ pub struct Doc {
     pub seq: i64,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// Client-chosen identity; `None` for content-addressed captures.
+    pub external_id: Option<String>,
     pub domain: Option<String>,
     pub source_type: String,
     pub captured_at: String,
@@ -535,6 +574,8 @@ pub struct DocBody {
     pub body: String,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// Client-chosen identity; `None` for content-addressed captures.
+    pub external_id: Option<String>,
     pub domain: Option<String>,
     pub source_type: String,
     pub captured_at: String,
@@ -572,6 +613,9 @@ pub struct NewDoc<'a> {
     pub url: Option<&'a str>,
     pub domain: Option<&'a str>,
     pub source_type: &'a str,
+    /// Client-chosen identity; `None` means content-addressed.
+    pub external_id: Option<&'a str>,
+    pub processing: Processing,
 }
 
 /// Inserts a document and its chunks.
@@ -579,7 +623,7 @@ pub struct NewDoc<'a> {
 /// The caller owns the transaction, so the idempotency record and the document
 /// rows commit together: a retry after a crash cannot see half a capture.
 ///
-/// The `ON CONFLICT` arm is the URL-refresh case: `id` already exists and the
+/// The `ON CONFLICT` arm is the keyed-update case: `id` already exists and the
 /// caller has allocated a new `seq`. `seq` is part of the update set because it is
 /// the join key everything else is filed under — the FTS rowid and the chunk
 /// `document_seq` rows written below carry the new value, so `document.seq` has to
@@ -587,6 +631,10 @@ pub struct NewDoc<'a> {
 /// a document (`search::documents` looks rows up `WHERE seq IN (...)`), which is a
 /// silent loss of the refreshed document rather than an error. `captured_at` is
 /// deliberately not updated: it stays the time the memory was first captured.
+///
+/// `processing: verbatim` writes no FTS row and no chunks, zeroes the word count
+/// and parks the tag worker at `skipped`. That is what "no indexing" means in one
+/// place; the result carries `embedded = true` vacuously (0 of 0).
 pub fn insert_rows(
     tx: &Connection,
     id: &str,
@@ -595,7 +643,10 @@ pub fn insert_rows(
     chunks: &[Chunk],
 ) -> Result<()> {
     let now = time::now_iso();
-    let words = crate::chunk::word_count(doc.body) as i64;
+    let (words, tag_state) = match doc.processing {
+        Processing::Prose => (crate::chunk::word_count(doc.body) as i64, TAG_PENDING),
+        Processing::Verbatim => (0, TAG_SKIPPED),
+    };
 
     // A refresh replaces the body, so every label derived from the old text is no
     // longer true. Clearing them here (in the capture transaction) means the
@@ -604,9 +655,10 @@ pub fn insert_rows(
         .context("clear stale tags")?;
 
     tx.execute(
-        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, domain, source_type,
-                               captured_at, updated_at, word_count, chunk_count, embedded_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, 0)
+        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id, domain,
+                               source_type, captured_at, updated_at, word_count, chunk_count,
+                               embedded_count, tag_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, ?14)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
            user_id        = excluded.user_id,
@@ -614,13 +666,14 @@ pub fn insert_rows(
            body_hash      = excluded.body_hash,
            title          = excluded.title,
            url            = excluded.url,
+           external_id    = excluded.external_id,
            domain         = excluded.domain,
            source_type    = excluded.source_type,
            updated_at     = excluded.updated_at,
            word_count     = excluded.word_count,
            chunk_count    = excluded.chunk_count,
            embedded_count = 0,
-           tag_state      = 'pending',
+           tag_state      = excluded.tag_state,
            tag_attempts   = 0,
            tag_after      = NULL,
            tag_error      = NULL",
@@ -632,27 +685,32 @@ pub fn insert_rows(
             doc.body_hash,
             doc.title,
             doc.url,
+            doc.external_id,
             doc.domain,
             doc.source_type,
             now,
             words,
             chunks.len() as i64,
+            tag_state,
         ],
     )
     .context("insert document row")?;
 
-    // FTS5 (like every virtual table) rejects `ON CONFLICT`: SQLite answers
-    // "UPSERT not implemented for virtual table". A replace is a `DELETE` plus an
-    // `INSERT`. Normally `seq` is brand new and the delete matches nothing; it is
-    // there so a re-run against an existing rowid cannot leave duplicate postings.
-    tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
-        .context("clear fts row")?;
-    tx.execute(
-        "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![seq, doc.body, doc.title, id, doc.domain, doc.source_type, now],
-    )
-    .context("insert fts row")?;
+    if doc.processing == Processing::Prose {
+        // FTS5 (like every virtual table) rejects `ON CONFLICT`: SQLite answers
+        // "UPSERT not implemented for virtual table". A replace is a `DELETE` plus
+        // an `INSERT`. Normally `seq` is brand new and the delete matches nothing;
+        // it is there so a re-run against an existing rowid cannot leave duplicate
+        // postings.
+        tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+            .context("clear fts row")?;
+        tx.execute(
+            "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![seq, doc.body, doc.title, id, doc.domain, doc.source_type, now],
+        )
+        .context("insert fts row")?;
+    }
 
     for c in chunks {
         tx.execute(
@@ -722,7 +780,11 @@ pub fn find_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option
         .optional()?)
 }
 
-/// Finds a document whose body hashes to `body_hash` for one user.
+/// Finds an unkeyed document whose body hashes to `body_hash` for one user.
+///
+/// `external_id IS NULL` keeps the content-addressed namespace separate: a keyed
+/// document with the same text is a different memory by construction, and a
+/// keyless capture must not silently take it over.
 ///
 /// `ORDER BY seq DESC LIMIT 1` picks the most recent when a body was captured
 /// twice before dedupe existed, so the answer is the copy a user would expect.
@@ -733,7 +795,8 @@ pub fn find_by_hash(
 ) -> Result<Option<(String, i64)>> {
     Ok(conn
         .query_row(
-            "SELECT id, seq FROM document WHERE body_hash = ?1 AND user_id = ?2
+            "SELECT id, seq FROM document
+             WHERE body_hash = ?1 AND user_id = ?2 AND external_id IS NULL
              ORDER BY seq DESC LIMIT 1",
             params![body_hash, user_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -741,14 +804,20 @@ pub fn find_by_hash(
         .optional()?)
 }
 
-/// Finds a document by its canonical URL for one user.
-pub fn find_by_url(conn: &Connection, user_id: i64, url: &str) -> Result<Option<(String, i64)>> {
+/// Finds a keyed document for one user, returning its current body hash so the
+/// caller can tell a duplicate from a genuine update.
+pub fn find_by_external_id(
+    conn: &Connection,
+    user_id: i64,
+    external_id: &str,
+) -> Result<Option<(String, i64, String)>> {
     Ok(conn
         .query_row(
-            "SELECT id, seq FROM document WHERE url = ?1 AND user_id = ?2
+            "SELECT id, seq, body_hash FROM document
+             WHERE external_id = ?1 AND user_id = ?2
              ORDER BY seq DESC LIMIT 1",
-            params![url, user_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            params![external_id, user_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?)
 }
@@ -1027,8 +1096,8 @@ pub fn list_documents(
 ) -> Result<Vec<Doc>> {
     let mut stmt = conn
         .prepare(
-            "SELECT d.id, d.seq, d.title, d.url, d.domain, d.source_type, d.captured_at,
-                    d.updated_at, d.word_count, d.chunk_count, d.embedded_count
+            "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
+                    d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count
              FROM document d
              WHERE d.user_id = ?1
                AND (?2 IS NULL OR d.domain = ?2)
@@ -1038,7 +1107,9 @@ pub fn list_documents(
                AND (?6 IS NULL OR EXISTS (
                      SELECT 1 FROM document_tag t
                      WHERE t.document_id = d.id AND lower(t.label) = ?6))
-             ORDER BY d.seq DESC LIMIT ?7 OFFSET ?8",
+               AND (?7 IS NULL OR d.external_id = ?7)
+               AND (?8 IS NULL OR d.url = ?8)
+             ORDER BY d.seq DESC LIMIT ?9 OFFSET ?10",
         )
         .context("prepare document list")?;
     let rows = stmt.query_map(
@@ -1049,6 +1120,8 @@ pub fn list_documents(
             filters.since.as_deref(),
             filters.until.as_deref(),
             filters.tag.as_deref(),
+            filters.external_id.as_deref(),
+            filters.url.as_deref(),
             limit,
             offset
         ],
@@ -1068,21 +1141,22 @@ pub fn list_documents(
 }
 
 fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
-    let chunk_count: i64 = r.get(9)?;
-    let embedded_count: i64 = r.get(10)?;
+    let chunk_count: i64 = r.get(10)?;
+    let embedded_count: i64 = r.get(11)?;
     Ok(Doc {
         id: r.get(0)?,
         seq: r.get(1)?,
         title: r.get(2)?,
         url: r.get(3)?,
-        domain: r.get(4)?,
-        source_type: r.get(5)?,
-        captured_at: r.get(6)?,
-        updated_at: r.get(7)?,
-        word_count: r.get(8)?,
+        external_id: r.get(4)?,
+        domain: r.get(5)?,
+        source_type: r.get(6)?,
+        captured_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        word_count: r.get(9)?,
         chunk_count,
         embedded_count,
-        embedded: chunk_count > 0 && embedded_count == chunk_count,
+        embedded: embedded_count == chunk_count,
         tags: Vec::new(),
     })
 }
@@ -1090,27 +1164,28 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
 pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<DocBody>> {
     let row = conn
         .query_row(
-            "SELECT id, seq, body, title, url, domain, source_type, captured_at, updated_at,
-                    word_count, chunk_count, embedded_count
+            "SELECT id, seq, body, title, url, external_id, domain, source_type, captured_at,
+                    updated_at, word_count, chunk_count, embedded_count
              FROM document WHERE id = ?1 AND user_id = ?2",
             params![id, user_id],
             |r| {
-                let chunk_count: i64 = r.get(10)?;
-                let embedded_count: i64 = r.get(11)?;
+                let chunk_count: i64 = r.get(11)?;
+                let embedded_count: i64 = r.get(12)?;
                 Ok(DocBody {
                     id: r.get(0)?,
                     seq: r.get(1)?,
                     body: r.get(2)?,
                     title: r.get(3)?,
                     url: r.get(4)?,
-                    domain: r.get(5)?,
-                    source_type: r.get(6)?,
-                    captured_at: r.get(7)?,
-                    updated_at: r.get(8)?,
-                    word_count: r.get(9)?,
+                    external_id: r.get(5)?,
+                    domain: r.get(6)?,
+                    source_type: r.get(7)?,
+                    captured_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                    word_count: r.get(10)?,
                     chunk_count,
                     embedded_count,
-                    embedded: chunk_count > 0 && embedded_count == chunk_count,
+                    embedded: embedded_count == chunk_count,
                     tags: Vec::new(),
                 })
             },

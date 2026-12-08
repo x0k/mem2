@@ -1,5 +1,5 @@
-//! Capture: validate a client-supplied text, dedupe it, store it, queue it for
-//! embedding.
+//! Capture: validate a client-supplied text, resolve its identity, store it,
+//! queue it for embedding.
 //!
 //! The server never fetches anything. A capture is the text the client already
 //! extracted, plus optional metadata; `url` is stored for provenance and for the
@@ -7,19 +7,22 @@
 //! network-quiet apart from the embeddings endpoint, and means a capture cannot be
 //! used to make this box fetch arbitrary URLs.
 //!
-//! Dedupe runs in this order:
+//! Identity runs in this order:
 //!
 //! 1. `Idempotency-Key` — a retried POST must replay the original answer, not
 //!    create a second memory.
-//! 2. `body_hash` — the same text twice is one memory, whatever its URL says.
-//! 3. canonical `url` — the same page re-captured with updated content replaces
-//!    the old copy.
+//! 2. `external_id` — a non-empty client key is the document's identity, and a
+//!    capture under the same key updates that document in place.
+//! 3. `body_hash` — with no key, the same text twice is one memory
+//!    (content-addressed). A changed body becomes a new document.
 //!
-//! Otherwise: insert, or update in place.
+//! `url` is provenance only. It never decides where a write lands; participating
+//! clients send their own canonical URL as `external_id` when they want page
+//! identity.
 
 use crate::chunk::{self, Chunk};
 use crate::config::Config;
-use crate::store::{self, CaptureInput, CaptureResult, MatchedBy};
+use crate::store::{self, CaptureInput, CaptureResult, MatchedBy, Processing};
 use crate::url;
 use anyhow::{Context as _, Result, bail};
 use rusqlite::Connection;
@@ -28,6 +31,10 @@ use sha2::{Digest as _, Sha256};
 /// Longest idempotency key accepted. Long enough for a UUID or a client-derived
 /// slug, short enough that a hostile client cannot grow the table for free.
 pub const MAX_IDEMPOTENCY_KEY_CHARS: usize = 200;
+
+/// Longest `external_id` accepted, in bytes. URLs are the common client key and
+/// can be long; the cap keeps btree index entries safe on both backends.
+pub const MAX_EXTERNAL_ID_BYTES: usize = 2048;
 
 /// Document kinds are a closed set, so the `source_type` filter is a filter and
 /// not a free-text field a client can spray.
@@ -40,6 +47,8 @@ pub struct Request {
     pub title: Option<String>,
     pub url: Option<String>,
     pub source_type: Option<String>,
+    pub external_id: Option<String>,
+    pub processing: Option<String>,
     pub idempotency_key: Option<String>,
 }
 
@@ -51,6 +60,8 @@ impl Request {
             title: input.title.clone(),
             url: input.url.clone(),
             source_type: input.source_type.clone(),
+            external_id: input.external_id.clone(),
+            processing: input.processing.clone(),
             idempotency_key: input.idempotency_key.clone(),
         }
     }
@@ -58,29 +69,45 @@ impl Request {
 
 /// Validation and normalization, with the configured byte ceiling.
 ///
-/// Returns the normalized body (whitespace collapsed, guaranteed non-empty), the
-/// canonical URL and the domain key. Anything unusable is a `CaptureError`, which
-/// the HTTP layer turns into a 400 with a message that says what to send.
+/// Returns the stored body (prose normalized, verbatim byte for byte), the
+/// provenance URL, the domain key and the resolved identity. Anything unusable is
+/// a `CaptureError`, which the HTTP layer turns into a 400 with a message that
+/// says what to send.
 pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
-    let body = chunk::normalize_body(&req.body);
-    if body.is_empty() {
+    let processing = match req.processing.as_deref() {
+        None | Some("") => Processing::Prose,
+        Some(raw) => Processing::parse(raw).ok_or_else(|| CaptureError::BadProcessing {
+            given: raw.to_string(),
+        })?,
+    };
+
+    // Prose is normalized so whitespace-only differences collapse into one
+    // memory. Verbatim keeps the bytes exactly: it exists for configs and other
+    // payloads where a changed space changes the meaning.
+    let body = match processing {
+        Processing::Prose => chunk::normalize_body(&req.body),
+        Processing::Verbatim => req.body.clone(),
+    };
+    if body.trim().is_empty() {
         return Err(CaptureError::EmptyBody.into());
     }
-    if req.body.len() > cfg.max_body_bytes {
+    if body.len() > cfg.max_body_bytes {
         return Err(CaptureError::TooBig {
-            bytes: req.body.len(),
+            bytes: body.len(),
             limit: cfg.max_body_bytes,
         }
         .into());
     }
 
-    let canonical_url = match req.url.as_deref() {
-        None => None,
-        Some(raw) => {
-            Some(url::canonicalize(raw).ok_or_else(|| CaptureError::BadUrl(raw.to_string()))?)
-        }
-    };
-    let domain = canonical_url.as_deref().and_then(url::domain_of);
+    // Provenance only: keep what the client sent (trimmed) and derive the domain
+    // filter when it parses. No canonicalisation, no identity.
+    let url = req
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let domain = url.as_deref().and_then(url::domain_of);
 
     let source_type = match req.source_type.as_deref() {
         None | Some("") => "note".to_string(),
@@ -120,13 +147,36 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
         })
         .transpose()?;
 
+    // Empty means "no key": the capture is content-addressed by its hash.
+    let external_id = req
+        .external_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            if k.len() > MAX_EXTERNAL_ID_BYTES {
+                Err(CaptureError::ExternalIdTooLong)
+            } else {
+                Ok(k.to_string())
+            }
+        })
+        .transpose()?;
+
+    // A verbatim body must be keyed: otherwise it would share the content-hash
+    // namespace with prose, where the same text stored both ways is ambiguous.
+    if processing == Processing::Verbatim && external_id.is_none() {
+        return Err(CaptureError::VerbatimNeedsExternalId.into());
+    }
+
     Ok(Prepared {
         body_hash: body_hash(&body),
         body,
         title,
-        url: canonical_url,
+        url,
         domain,
         source_type,
+        external_id,
+        processing,
         idempotency_key,
     })
 }
@@ -140,6 +190,8 @@ pub struct Prepared {
     pub url: Option<String>,
     pub domain: Option<String>,
     pub source_type: String,
+    pub external_id: Option<String>,
+    pub processing: Processing,
     pub idempotency_key: Option<String>,
 }
 
@@ -153,15 +205,36 @@ impl Prepared {
             url: self.url.as_deref(),
             domain: self.domain.as_deref(),
             source_type: &self.source_type,
+            external_id: self.external_id.as_deref(),
+            processing: self.processing,
+        }
+    }
+
+    /// The chunks this capture produces. Verbatim derives nothing, so it has no
+    /// chunks and therefore no embeddings and no semantic-search surface.
+    pub fn chunks(&self, cfg: &Config) -> Result<Vec<Chunk>> {
+        match self.processing {
+            Processing::Prose => plan_chunks(&self.body, cfg),
+            Processing::Verbatim => Ok(Vec::new()),
+        }
+    }
+
+    /// Stored word count. Verbatim is not prose, so counting words would imply an
+    /// index that does not exist.
+    pub fn word_count(&self) -> usize {
+        match self.processing {
+            Processing::Prose => chunk::word_count(&self.body),
+            Processing::Verbatim => 0,
         }
     }
 }
 
-/// sha256 of the normalized body, lowercase hex.
+/// sha256 of the stored body, lowercase hex.
 ///
-/// Normalizing before hashing is what makes "the same page captured twice from
-/// different scrape settings" one memory: raw HTML-to-text differences are almost
-/// always whitespace differences.
+/// For prose the caller normalizes first, which is what makes "the same page
+/// captured twice from different scrape settings" one memory: raw HTML-to-text
+/// differences are almost always whitespace differences. Verbatim hashes the exact
+/// bytes it stores.
 pub fn body_hash(body: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(body.as_bytes());
@@ -189,7 +262,7 @@ pub fn capture(
         if let Some(hit) = store::find_idempotent(&tx, user_id, key)? {
             let mut result = match hit.result {
                 Some(result) => result,
-                None => reconstruct(&tx, user_id, &hit.document_id)?,
+                None => stored_result(&tx, user_id, &hit.document_id, MatchedBy::IdempotencyKey)?,
             };
             // The document was originally created some other way, but this request
             // was answered from the key alone — which is what `matched_by` describes.
@@ -202,30 +275,23 @@ pub fn capture(
         }
     }
 
-    // 2. Identical content already stored by this user.
-    if let Some((id, seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
-        let result = CaptureResult {
-            id: id.clone(),
-            seq,
-            status: "duplicate".into(),
-            chunk_count: chunk_count(&tx, &id)?,
-            word_count: chunk::word_count(&prepared.body),
-            duplicate: true,
-            matched_by: MatchedBy::ContentHash,
-            embedded: coverage(&tx, &id)?,
-        };
-        finish_idempotency(&tx, user_id, prepared, &result)?;
-        tx.commit().context("commit duplicate capture")?;
-        return Ok(CaptureOutcome {
-            result,
-            chunks: Vec::new(),
-        });
-    }
+    // 2. A keyed capture owns exactly one document. Same key, same body means a
+    //    duplicate; same key, new body refreshes that row in place. Keyed captures
+    //    never consult the content hash, so two keys may hold identical text.
+    if let Some(external_id) = prepared.external_id.as_deref() {
+        if let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
+        {
+            if stored_hash == prepared.body_hash {
+                let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
+                finish_idempotency(&tx, user_id, prepared, &result)?;
+                tx.commit().context("commit keyed duplicate")?;
+                return Ok(CaptureOutcome {
+                    result,
+                    chunks: Vec::new(),
+                });
+            }
 
-    // 3. Same canonical URL, different content: refresh in place.
-    if let Some(ref canonical) = prepared.url {
-        if let Some((id, seq)) = store::find_by_url(&tx, user_id, canonical)? {
-            let chunks = plan_chunks(&prepared.body, cfg)?;
+            let chunks = prepared.chunks(cfg)?;
             // The replacement owns a new `seq`, so everything the previous capture
             // wrote under the old one — the FTS row, the chunk rows, their vectors —
             // is dropped here rather than re-keyed: a stale vector would answer
@@ -240,20 +306,34 @@ pub fn capture(
                 seq: new_seq,
                 status: "updated".into(),
                 chunk_count: chunks.len(),
-                word_count: chunk::word_count(&prepared.body),
+                word_count: prepared.word_count(),
                 duplicate: false,
-                matched_by: MatchedBy::CanonicalUrl,
-                embedded: false,
+                matched_by: MatchedBy::ExternalId,
+                embedded: chunks.is_empty(),
             };
             finish_idempotency(&tx, user_id, prepared, &result)?;
-            tx.commit().context("commit url update")?;
-            tracing::info!(id = %id, seq, chunks = chunks.len(), "document updated");
+            tx.commit().context("commit keyed update")?;
+            tracing::info!(id = %id, seq = new_seq, chunks = chunks.len(), "document updated");
             return Ok(CaptureOutcome { result, chunks });
         }
     }
 
+    // 3. No key: the body hash is the identity. This namespace only ever contains
+    //    unkeyed captures, so it cannot collide with a keyed document.
+    if prepared.external_id.is_none() {
+        if let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
+            let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
+            finish_idempotency(&tx, user_id, prepared, &result)?;
+            tx.commit().context("commit duplicate capture")?;
+            return Ok(CaptureOutcome {
+                result,
+                chunks: Vec::new(),
+            });
+        }
+    }
+
     // 4. New memory.
-    let chunks = plan_chunks(&prepared.body, cfg)?;
+    let chunks = prepared.chunks(cfg)?;
     let id = uuid::Uuid::now_v7().to_string();
     let seq = store::next_seq(&tx)?;
     store::insert_rows(&tx, &id, seq, &prepared.doc(user_id), &chunks)?;
@@ -263,10 +343,10 @@ pub fn capture(
         seq,
         status: "created".into(),
         chunk_count: chunks.len(),
-        word_count: chunk::word_count(&prepared.body),
+        word_count: prepared.word_count(),
         duplicate: false,
         matched_by: MatchedBy::None,
-        embedded: false,
+        embedded: chunks.is_empty(),
     };
     finish_idempotency(&tx, user_id, prepared, &result)?;
     tx.commit().context("commit new document")?;
@@ -307,29 +387,18 @@ fn finish_idempotency(
     Ok(())
 }
 
-fn chunk_count(conn: &Connection, id: &str) -> Result<usize> {
-    Ok(conn.query_row(
-        "SELECT chunk_count FROM document WHERE id = ?1",
-        [id],
-        |r| r.get::<_, i64>(0),
-    )? as usize)
-}
-
-fn coverage(conn: &Connection, id: &str) -> Result<bool> {
-    let (chunks, embedded): (i64, i64) = conn.query_row(
-        "SELECT chunk_count, embedded_count FROM document WHERE id = ?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok(chunks > 0 && embedded == chunks)
-}
-
-/// Rebuilds a capture result for a document referenced by an idempotency key whose
-/// stored response could not be parsed (an upgrade, or a key written by an older
-/// build).
-fn reconstruct(conn: &Connection, user_id: i64, id: &str) -> Result<CaptureResult> {
+/// Builds the response for a document that already exists, from the stored row
+/// rather than the request. A keyed duplicate can arrive with a different
+/// `processing` for the same bytes; reporting the stored counts keeps the answer
+/// consistent with what `/documents` will show.
+fn stored_result(
+    conn: &Connection,
+    user_id: i64,
+    id: &str,
+    matched_by: MatchedBy,
+) -> Result<CaptureResult> {
     let doc = store::get_document(conn, user_id, id)?
-        .ok_or_else(|| anyhow::anyhow!("idempotency key refers to missing document {id}"))?;
+        .ok_or_else(|| anyhow::anyhow!("capture refers to missing document {id}"))?;
     Ok(CaptureResult {
         id: doc.id,
         seq: doc.seq,
@@ -337,7 +406,7 @@ fn reconstruct(conn: &Connection, user_id: i64, id: &str) -> Result<CaptureResul
         chunk_count: doc.chunk_count as usize,
         word_count: doc.word_count as usize,
         duplicate: true,
-        matched_by: MatchedBy::IdempotencyKey,
+        matched_by,
         embedded: doc.embedded,
     })
 }
@@ -346,14 +415,12 @@ fn reconstruct(conn: &Connection, user_id: i64, id: &str) -> Result<CaptureResul
 /// instead of a generic parse failure.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
-    #[error(
-        "body is empty after whitespace normalization: send the captured text, not an empty string"
-    )]
+    #[error("body is empty: send the captured text, not an empty string")]
     EmptyBody,
     #[error("body is {bytes} bytes, over the limit of {limit} bytes (MEM2_MAX_BODY_BYTES)")]
     TooBig { bytes: usize, limit: usize },
-    #[error("url {0:?} is not an http(s) URL with a host")]
-    BadUrl(String),
+    #[error("processing {given:?} is not one of: prose, verbatim")]
+    BadProcessing { given: String },
     #[error("source_type {given:?} is not one of: {}", allowed.join(", "))]
     BadSourceType {
         given: String,
@@ -361,6 +428,10 @@ pub enum CaptureError {
     },
     #[error("idempotency key is longer than {MAX_IDEMPOTENCY_KEY_CHARS} characters")]
     IdempotencyKeyTooLong,
+    #[error("external_id is longer than {MAX_EXTERNAL_ID_BYTES} bytes")]
+    ExternalIdTooLong,
+    #[error("processing verbatim requires a non-empty external_id")]
+    VerbatimNeedsExternalId,
 }
 
 #[cfg(test)]
@@ -387,6 +458,8 @@ mod tests {
             title: None,
             url: None,
             source_type: None,
+            external_id: None,
+            processing: None,
             idempotency_key: None,
         }
     }
@@ -410,6 +483,8 @@ mod tests {
                 title: Some("Brushless motors".into()),
                 url: Some("https://example.org/brushless".into()),
                 source_type: Some("web".into()),
+                external_id: None,
+                processing: None,
                 idempotency_key: None,
             },
         );
@@ -516,11 +591,173 @@ mod tests {
     }
 
     #[test]
-    fn re_capturing_a_url_with_new_content_updates_in_place() {
+    fn a_keyed_capture_does_not_dedupe_into_an_unkeyed_document() {
+        let mut conn = db();
+        let unkeyed = capture_one(&mut conn, &req("the same text"));
+        let keyed = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("client:1".into()),
+                ..req("the same text")
+            },
+        );
+        assert_ne!(
+            unkeyed.id, keyed.id,
+            "keys and hashes are separate namespaces"
+        );
+        assert_eq!(keyed.status, "created");
+        assert_eq!(keyed.matched_by, MatchedBy::None);
+
+        // The keyless namespace still resolves to the unkeyed row, never the keyed one.
+        let again = capture_one(&mut conn, &req("the same text"));
+        assert_eq!(again.id, unkeyed.id);
+        assert_eq!(again.status, "duplicate");
+    }
+
+    #[test]
+    fn the_same_key_and_body_is_a_duplicate() {
         let mut conn = db();
         let first = capture_one(
             &mut conn,
             &Request {
+                external_id: Some("client:2".into()),
+                ..req("stable configuration")
+            },
+        );
+        let second = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("client:2".into()),
+                ..req("stable configuration")
+            },
+        );
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.status, "duplicate");
+        assert_eq!(second.matched_by, MatchedBy::ExternalId);
+        assert_eq!(second.seq, first.seq);
+    }
+
+    #[test]
+    fn verbatim_stores_exact_bytes_and_derives_no_index() {
+        let mut conn = db();
+        let body = "{\n  \"theme\":   \"dark\",\n  \"sync\": true\n}\n";
+        let result = capture_one(
+            &mut conn,
+            &Request {
+                body: body.into(),
+                url: Some("chrome-extension://abc/options.html".into()),
+                external_id: Some("mem2-extension/settings".into()),
+                processing: Some("verbatim".into()),
+                ..req_default()
+            },
+        );
+        assert_eq!(result.status, "created");
+        assert_eq!(result.chunk_count, 0);
+        assert_eq!(result.word_count, 0);
+        assert!(result.embedded, "0 of 0 chunks is vacuously embedded");
+
+        let doc = store::get_document(&conn, DEFAULT_USER_ID, &result.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.body, body, "verbatim must not be normalized");
+        assert_eq!(
+            doc.url.as_deref(),
+            Some("chrome-extension://abc/options.html")
+        );
+        assert_eq!(doc.domain, None);
+
+        let fts: i64 = conn
+            .query_row("SELECT count(*) FROM document_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fts, 0, "verbatim must not enter full-text search");
+        let chunks: i64 = conn
+            .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunks, 0, "verbatim must not be embedded");
+        let tag_state: String = conn
+            .query_row(
+                "SELECT tag_state FROM document WHERE id = ?1",
+                [&result.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_state, "skipped");
+        assert!(
+            store::claim_tags(&conn, 10).unwrap().is_empty(),
+            "the tag worker must leave verbatim documents alone"
+        );
+    }
+
+    #[test]
+    fn switching_a_keyed_document_to_verbatim_drops_the_old_index() {
+        let mut conn = db();
+        let prose = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("client:3".into()),
+                ..req("text that was once indexed")
+            },
+        );
+        assert_eq!(prose.chunk_count, 1);
+
+        let verbatim = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("client:3".into()),
+                processing: Some("verbatim".into()),
+                ..req("{\"now\":\"verbatim\"}")
+            },
+        );
+        assert_eq!(verbatim.id, prose.id);
+        assert_eq!(verbatim.status, "updated");
+        assert_eq!(verbatim.chunk_count, 0);
+
+        let fts: i64 = conn
+            .query_row("SELECT count(*) FROM document_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fts, 0);
+        let chunks: i64 = conn
+            .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunks, 0);
+        let tag_state: String = conn
+            .query_row(
+                "SELECT tag_state FROM document WHERE id = ?1",
+                [&verbatim.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_state, "skipped");
+    }
+
+    #[test]
+    fn a_url_is_provenance_only_and_does_not_merge_documents() {
+        let mut conn = db();
+        let first = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/same".into()),
+                ..req("first body")
+            },
+        );
+        let second = capture_one(
+            &mut conn,
+            &Request {
+                url: Some("https://example.org/same".into()),
+                ..req("second body")
+            },
+        );
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.status, "created");
+    }
+
+    #[test]
+    fn re_capturing_the_same_external_id_with_new_content_updates_in_place() {
+        let mut conn = db();
+        let first = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("page-1".into()),
                 url: Some("https://example.org/post".into()),
                 body: "the original text of the page".into(),
                 ..req_default()
@@ -529,17 +766,15 @@ mod tests {
         let second = capture_one(
             &mut conn,
             &Request {
-                url: Some("HTTPS://example.org/post#section-2".into()),
+                external_id: Some("page-1".into()),
+                url: Some("https://example.org/post#section-2".into()),
                 body: "the updated text of the page, which is longer".into(),
                 ..req_default()
             },
         );
-        assert_eq!(
-            first.id, second.id,
-            "same canonical URL updates the same row"
-        );
+        assert_eq!(first.id, second.id, "same key updates the same row");
         assert_eq!(second.status, "updated");
-        assert_eq!(second.matched_by, MatchedBy::CanonicalUrl);
+        assert_eq!(second.matched_by, MatchedBy::ExternalId);
         assert!(!second.duplicate);
 
         let doc = store::get_document(&conn, DEFAULT_USER_ID, &first.id)
@@ -547,7 +782,13 @@ mod tests {
             .unwrap();
         assert!(doc.body.contains("updated text"));
         assert!(!doc.body.contains("original text"));
-        assert_eq!(doc.url.as_deref(), Some("https://example.org/post"));
+        assert_eq!(doc.external_id.as_deref(), Some("page-1"));
+        // Provenance is stored as sent; it is not canonicalised any more.
+        assert_eq!(
+            doc.url.as_deref(),
+            Some("https://example.org/post#section-2")
+        );
+        assert_eq!(doc.domain.as_deref(), Some("example.org"));
 
         // One chunk set, not two: the old rows and their vectors are gone.
         let n: i64 = conn
@@ -570,12 +811,51 @@ mod tests {
         assert_eq!(hits, 0, "stale FTS row survived the update");
     }
 
+    #[test]
+    fn a_keyed_duplicate_reports_the_stored_counts() {
+        let mut conn = db();
+        let stored = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("cfg".into()),
+                body: "alpha beta gamma".into(),
+                processing: Some("verbatim".into()),
+                ..req_default()
+            },
+        );
+        assert_eq!(stored.status, "created");
+        assert_eq!(stored.chunk_count, 0);
+        assert_eq!(stored.word_count, 0);
+
+        // Same key and bytes, but sent as prose. The mode change is not applied —
+        // the document is still verbatim — so the answer must describe the stored
+        // row, not the request. Without this, word_count would say 3 while the
+        // document has none.
+        let duplicate = capture_one(
+            &mut conn,
+            &Request {
+                external_id: Some("cfg".into()),
+                body: "alpha beta gamma".into(),
+                processing: Some("prose".into()),
+                ..req_default()
+            },
+        );
+        assert_eq!(duplicate.id, stored.id);
+        assert_eq!(duplicate.status, "duplicate");
+        assert_eq!(duplicate.matched_by, MatchedBy::ExternalId);
+        assert_eq!(duplicate.chunk_count, 0);
+        assert_eq!(duplicate.word_count, 0);
+        assert!(duplicate.embedded);
+    }
+
     fn req_default() -> Request {
         Request {
             body: String::new(),
             title: None,
             url: None,
             source_type: None,
+            external_id: None,
+            processing: None,
             idempotency_key: None,
         }
     }
@@ -587,6 +867,7 @@ mod tests {
         let second = capture_one(
             &mut conn,
             &Request {
+                external_id: Some("page-x".into()),
                 url: Some("https://example.org/x".into()),
                 body: "second version".into(),
                 ..req_default()
@@ -595,6 +876,7 @@ mod tests {
         let refreshed = capture_one(
             &mut conn,
             &Request {
+                external_id: Some("page-x".into()),
                 url: Some("https://example.org/x".into()),
                 body: "third version".into(),
                 ..req_default()
@@ -673,7 +955,7 @@ mod tests {
     #[test]
     fn rejects_an_empty_body() {
         let err = prepare(&cfg(), &req("   \n\n  \t ")).unwrap_err();
-        assert!(err.to_string().contains("empty after whitespace"), "{err}");
+        assert!(err.to_string().contains("body is empty"), "{err}");
     }
 
     #[test]
@@ -684,16 +966,60 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_non_web_url() {
+    fn a_non_web_url_is_kept_as_provenance_without_a_domain() {
+        let prepared = prepare(
+            &cfg(),
+            &Request {
+                url: Some("chrome-extension://abc/options.html".into()),
+                ..req("text")
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.url.as_deref(),
+            Some("chrome-extension://abc/options.html")
+        );
+        assert_eq!(prepared.domain, None);
+    }
+
+    #[test]
+    fn rejects_an_unknown_processing_mode() {
         let err = prepare(
             &cfg(),
             &Request {
-                url: Some("file:///etc/passwd".into()),
+                processing: Some("html".into()),
                 ..req("text")
             },
         )
         .unwrap_err();
-        assert!(err.to_string().contains("http(s)"), "{err}");
+        assert!(err.to_string().contains("prose, verbatim"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_oversized_external_id() {
+        let id = "x".repeat(MAX_EXTERNAL_ID_BYTES + 1);
+        let err = prepare(
+            &cfg(),
+            &Request {
+                external_id: Some(id),
+                ..req("text")
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("2048"), "{err}");
+    }
+
+    #[test]
+    fn verbatim_requires_an_external_id() {
+        let err = prepare(
+            &cfg(),
+            &Request {
+                processing: Some("verbatim".into()),
+                ..req("text")
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("external_id"), "{err}");
     }
 
     #[test]
@@ -727,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn a_url_without_a_scheme_still_produces_a_domain() {
+    fn a_url_without_a_scheme_is_stored_verbatim_and_has_no_domain() {
         let prepared = prepare(
             &cfg(),
             &Request {
@@ -736,11 +1062,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            prepared.url.as_deref(),
-            Some("https://docs.example.com/post")
-        );
-        assert_eq!(prepared.domain.as_deref(), Some("docs.example.com"));
+        assert_eq!(prepared.url.as_deref(), Some("Docs.Example.com/post"));
+        assert_eq!(prepared.domain, None);
     }
 
     #[test]
@@ -841,6 +1164,8 @@ mod tests {
             title: Some("Shared".into()),
             url: Some("https://example.org/shared".into()),
             source_type: Some("web".into()),
+            external_id: None,
+            processing: None,
             idempotency_key: None,
         };
         let prepared = prepare(&cfg, &shared).unwrap();

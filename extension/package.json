@@ -11,6 +11,7 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test": "pnpm run build && vitest run",
+    "urlcanon:build": "node scripts/build-urlcanon.mjs",
     "verify": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

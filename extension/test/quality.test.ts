@@ -9,7 +9,6 @@ function page(overrides: Partial<PageDocument> = {}): PageDocument {
     trusted: false,
     title: "Example",
     url: "https://example.com/article",
-    canonicalUrl: "https://example.com/article",
     sourceType: "web",
     text: "",
     quality: { root: "body", linkDensity: 0, paragraphs: 5 },

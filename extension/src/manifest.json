@@ -5,6 +5,9 @@
   "description": "Capture the pages you read into your mem2 instance.",
   "permissions": ["scripting", "storage", "unlimitedStorage", "contextMenus", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"

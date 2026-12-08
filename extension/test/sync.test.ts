@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const store: Record<string, unknown> = {};
+
+vi.stubGlobal("chrome", {
+  storage: {
+    local: {
+      get: async (key: string) => ({ [key]: store[key] }),
+      set: async (values: Record<string, unknown>) => {
+        Object.assign(store, values);
+      },
+      remove: async (key: string) => {
+        delete store[key];
+      },
+    },
+    // The settings reader clears a stale auth block after a credential change.
+    onChanged: { addListener: () => {} },
+  },
+  runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
+});
+
+const { DEFAULT_SETTINGS, defaultPipeline } = await import("../src/settings");
+const {
+  SETTINGS_EXTERNAL_ID,
+  pushSettingsBackup,
+  pullSettingsBackup,
+  registriesFromBackup,
+  settingsBackup,
+  settingsBackupFrom,
+} = await import("../src/sync");
+
+function settings() {
+  return {
+    ...DEFAULT_SETTINGS,
+    serverUrl: "https://mem2.test",
+    apiKey: "mem2_secret",
+    pipeline: defaultPipeline(),
+  };
+}
+
+beforeEach(() => {
+  for (const key of Object.keys(store)) delete store[key];
+  vi.unstubAllGlobals();
+  vi.stubGlobal("chrome", {
+    storage: {
+      local: {
+        get: async (key: string) => ({ [key]: store[key] }),
+        set: async (values: Record<string, unknown>) => {
+          Object.assign(store, values);
+        },
+        remove: async (key: string) => {
+          delete store[key];
+        },
+      },
+      onChanged: { addListener: () => {} },
+    },
+    runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
+  });
+});
+
+describe("settingsBackup", () => {
+  it("never includes the API key", () => {
+    const backup = settingsBackup(settings(), []);
+    expect(backup.settings).not.toHaveProperty("apiKey");
+    expect(JSON.stringify(backup)).not.toContain("mem2_secret");
+  });
+
+  it("accepts an older export with settings at the root", () => {
+    const parsed = settingsBackupFrom({
+      serverUrl: "https://mem2.test",
+      autoCapture: false,
+      delaySeconds: 1,
+      recaptureMinutes: 5,
+      pipeline: defaultPipeline(),
+    });
+    expect(parsed.settings.autoCapture).toBe(false);
+    expect(parsed.registries).toBeNull();
+  });
+
+  it("rejects a backup without a pipeline", () => {
+    expect(() => settingsBackupFrom({ settings: { autoCapture: true } })).toThrow(/pipeline/);
+  });
+
+  it("repairs registry ids and timestamps", () => {
+    const registries = registriesFromBackup([
+      { name: "docs", patterns: ["https://docs.example/*"] },
+    ]);
+    expect(registries[0].id).toBeTruthy();
+    expect(registries[0].addedAt).toBeGreaterThan(0);
+  });
+});
+
+describe("server sync", () => {
+  it("stores settings as one verbatim document under a stable key", async () => {
+    store["mem2.settings"] = settings();
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ status: "created" }), { status: 201 });
+    });
+
+    await pushSettingsBackup();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://mem2.test/documents");
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body.external_id).toBe(SETTINGS_EXTERNAL_ID);
+    expect(body.processing).toBe("verbatim");
+    expect(body.source_type).toBe("other");
+    expect(body.url).toBe("chrome-extension://test/options.html");
+    const stored = JSON.parse(body.body);
+    expect(stored.settings).not.toHaveProperty("apiKey");
+    expect(JSON.stringify(stored)).not.toContain("mem2_secret");
+  });
+
+  it("reads the document back by external_id instead of by URL", async () => {
+    store["mem2.settings"] = settings();
+    const backup = settingsBackup(settings(), []);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      if (url.includes("/documents?")) {
+        return new Response(JSON.stringify({ documents: [{ id: "doc-1" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ body: JSON.stringify(backup) }), { status: 200 });
+    });
+
+    const data = await pullSettingsBackup();
+
+    expect(calls[0]).toContain(`external_id=${encodeURIComponent(SETTINGS_EXTERNAL_ID)}`);
+    expect(calls[1]).toBe("https://mem2.test/documents/doc-1");
+    expect(settingsBackupFrom(data).settings.serverUrl).toBe("https://mem2.test");
+  });
+});

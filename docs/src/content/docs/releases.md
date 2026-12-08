@@ -129,15 +129,10 @@ The release zip contains the unpacked MV3 extension files; it is not a Web
 Store package. Unzip it, open `chrome://extensions`, enable **Developer mode**,
 choose **Load unpacked**, and select the extracted directory.
 
-For local development, build the extension and load `extension/dist/` directly:
-
-```sh
-pnpm install
-pnpm --filter mem2-extension run build
-```
-
-The build writes the version from `extension/package.json` into the generated
-manifest, so the loaded extension always matches the release version.
+For local development, `pnpm --filter mem2-extension run build` writes
+`extension/dist/`; load that directory directly. The build needs the Rust
+toolchain with the `wasm32-unknown-unknown` target and `lld` (the Nix dev shell
+provides them).
 
 ### Signed CRX
 

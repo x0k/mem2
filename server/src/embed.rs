@@ -757,6 +757,8 @@ mod tests {
                 url: None,
                 domain: None,
                 source_type: "note",
+                external_id: None,
+                processing: store::Processing::Prose,
             };
             let replacement = [crate::chunk::Chunk {
                 ordinal: 0,
@@ -825,6 +827,8 @@ mod tests {
                     url: None,
                     domain: None,
                     source_type: "note",
+                    external_id: None,
+                    processing: store::Processing::Prose,
                 },
                 &replacement,
             )

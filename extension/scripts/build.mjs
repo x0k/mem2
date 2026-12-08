@@ -20,8 +20,13 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import Icons from "unplugin-icons/vite";
 import { build } from "vite";
 
+import { buildUrlcanon } from "./build-urlcanon.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repo = resolve(root, "..");
 const dist = resolve(root, "dist");
+const urlcanonDir = resolve(repo, "urlcanon");
+const urlcanonManifests = [resolve(repo, "Cargo.toml"), resolve(repo, "Cargo.lock")];
 const entries = ["background", "popup", "options"];
 const svelteEntries = new Set(["popup", "options"]);
 const staticFiles = ["popup.html", "options.html", "style.css"];
@@ -33,6 +38,21 @@ const watching = process.argv.includes("--watch");
 // confused with an installed release when both are loaded. `--watch` (the
 // `dev` script) implies it; `--dev` marks a one-off build.
 const dev = watching || process.argv.includes("--dev");
+
+// Vite inlines `urlcanon.wasm` as a data URL but does not watch it, so a crate
+// rebuild would leave the worker with the old bytes. Add it as a watch
+// dependency of the entry that imports it.
+const watchUrlcanonWasm = {
+  name: "mem2-watch-urlcanon",
+  buildStart() {
+    this.addWatchFile(resolve(root, "src/urlcanon.wasm"));
+  },
+};
+
+// `src/urlcanon.wasm` is generated from the `urlcanon` crate and ignored by git,
+// so every bundle that inlines it must compile it first. Cargo is incremental,
+// so a rebuild with no crate changes is cheap.
+buildUrlcanon();
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
@@ -52,14 +72,20 @@ for (const entry of entries) {
       // manifest. Tests do not define it, so they see the release name.
       __MEM2_DEV__: JSON.stringify(dev),
     },
-    plugins: svelteEntries.has(entry)
-      ? [
-          svelte({ configFile: resolve(root, "svelte.config.js") }),
-          // Icons are compiled on demand from the installed iconify JSON set,
-          // so the page bundles stay self-contained (no runtime icon font).
-          Icons({ compiler: "svelte" }),
-        ]
-      : [],
+    plugins: [
+      ...(svelteEntries.has(entry)
+        ? [
+            svelte({ configFile: resolve(root, "svelte.config.js") }),
+            // Icons are compiled on demand from the installed iconify JSON set,
+            // so the page bundles stay self-contained (no runtime icon font).
+            Icons({ compiler: "svelte" }),
+          ]
+        : []),
+      ...(watching && entry === "background" ? [watchUrlcanonWasm] : []),
+    ],
+    // `urlcanon.wasm?inline` must be treated as an asset so Vite hands back the
+    // bytes as a data URL; the default wasm handling is the async module form.
+    assetsInclude: ["**/*.wasm"],
     build: {
       outDir: dist,
       emptyOutDir: false,
@@ -129,6 +155,27 @@ async function copyStatic() {
   await writeFile(resolve(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
+function watchUrlcanon() {
+  let timer;
+  const rebuild = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        buildUrlcanon();
+        console.log("rebuilt extension/src/urlcanon.wasm");
+      } catch (error) {
+        console.error(
+          `could not rebuild urlcanon.wasm: ${error instanceof Error ? error.message : error}`,
+        );
+      }
+    }, 200);
+  };
+
+  watch(urlcanonDir, { recursive: true }, rebuild);
+  for (const manifest of urlcanonManifests) watch(manifest, rebuild);
+  console.log(`watching ${urlcanonDir} for wasm rebuilds`);
+}
+
 await copyStatic();
 
 if (!watching) {
@@ -154,6 +201,7 @@ if (!watching) {
     refresh();
   });
   watch(resolve(root, "package.json"), refresh);
+  watchUrlcanon();
 
   console.log(`watching ${src}`);
   console.log("see extension/README.md for what to reload after a change");

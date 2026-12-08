@@ -15,7 +15,9 @@ versioned_files = [
   { path = "extension/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "server/Cargo.toml",
+  "urlcanon/Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },
+  { path = "Cargo.lock", dependency = "urlcanon" },
   { path = "flake.nix", regex = 'version = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
 ]
 changelog = "CHANGELOG.md"

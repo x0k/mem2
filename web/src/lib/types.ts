@@ -76,6 +76,7 @@ export interface DocumentBody {
   body: string;
   title: string | null;
   url: string | null;
+  external_id: string | null;
   domain: string | null;
   source_type: string;
   captured_at: string;
@@ -92,6 +93,7 @@ export interface DocumentSummary {
   seq: number;
   title: string | null;
   url: string | null;
+  external_id: string | null;
   domain: string | null;
   source_type: string;
   captured_at: string;

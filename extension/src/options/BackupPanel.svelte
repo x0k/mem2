@@ -5,14 +5,21 @@
   let {
     onexport,
     onimport,
+    onsyncpush,
+    onsyncpull,
+    syncing = false,
   }: {
     onexport: () => void;
     onimport: (file: File) => void;
+    onsyncpush: () => void;
+    onsyncpull: () => void;
+    syncing?: boolean;
   } = $props();
 
   const BackupIcon = icons.backup;
   const ExportIcon = icons.download;
   const ImportIcon = icons.upload;
+  const SyncIcon = icons.loading;
 
   let importFileInput = $state<HTMLInputElement>();
 
@@ -30,10 +37,45 @@
 
 <PanelHead icon={BackupIcon} title="Backup">
   Move your pipeline, connection settings and uploaded site lists to another browser profile. The
-  API key is never included in an export.
+  API key is never included in an export or a server backup.
 </PanelHead>
 
 <div class="panel-body">
+  <div class="action-card">
+    <div class="action-copy">
+      <strong>Back up to the server</strong>
+      <span class="meta">
+        Stores one verbatim settings document on the mem2 server, keyed by <code
+          >mem2-extension/settings</code
+        >. Backing up again replaces it in place. The API key is excluded.
+      </span>
+    </div>
+    <button class="secondary with-icon" type="button" disabled={syncing} onclick={onsyncpush}>
+      {#if syncing}
+        <SyncIcon class="icon-sm spin" aria-hidden="true" /> Working…
+      {:else}
+        <ImportIcon class="icon-sm" aria-hidden="true" /> Back up
+      {/if}
+    </button>
+  </div>
+
+  <div class="action-card">
+    <div class="action-copy">
+      <strong>Restore from the server</strong>
+      <span class="meta">
+        Reads the settings document back and applies it here. The API key already configured in this
+        profile is kept.
+      </span>
+    </div>
+    <button class="secondary with-icon" type="button" disabled={syncing} onclick={onsyncpull}>
+      {#if syncing}
+        <SyncIcon class="icon-sm spin" aria-hidden="true" /> Working…
+      {:else}
+        <ExportIcon class="icon-sm" aria-hidden="true" /> Restore
+      {/if}
+    </button>
+  </div>
+
   <div class="action-card">
     <div class="action-copy">
       <strong>Export settings</strong>

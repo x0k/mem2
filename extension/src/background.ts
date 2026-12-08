@@ -1,4 +1,4 @@
-// mem2 Capture: read pages at the edge and POST them to /capture.
+// mem2 Capture: read pages at the edge and POST them to /documents.
 //
 // The server never fetches a URL. This worker extracts the readable text of a
 // page with chrome.scripting and sends the same JSON a person pasting into the
@@ -229,7 +229,7 @@ interface Delivery {
   queued: boolean;
 }
 
-/// One POST /capture. The idempotency key is supplied by the caller so a queued
+/// One POST /documents. The idempotency key is supplied by the caller so a queued
 /// retry is the same request, not a second document.
 async function postCapture(
   settings: Settings,
@@ -238,7 +238,7 @@ async function postCapture(
 ): Promise<CaptureResult | null> {
   let response: Response;
   try {
-    response = await fetch(`${settings.serverUrl}/capture`, {
+    response = await fetch(`${settings.serverUrl}/documents`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -341,10 +341,10 @@ function payloadFor(
   mode: "page" | "selection",
   text: string,
 ): { payload: CapturePayload; truncated: boolean } {
-  // Selection captures omit the URL field so the server cannot refresh (and
-  // replace) the full-page document. The source URL goes in the body instead,
-  // where it is searchable and cannot overwrite anything. A pathological URL
-  // must not eat the whole body budget.
+  // Selection captures omit the URL and identity fields: they are
+  // content-addressed by body, so they cannot replace the full-page document.
+  // The source URL goes in the body instead, where it is searchable. A
+  // pathological URL must not eat the whole body budget.
   const suffix = mode === "selection" && page.url ? `\n\nSource: ${page.url.slice(0, 2_000)}` : "";
   const reserve = new TextEncoder().encode(suffix).length;
   const fitted = fitUtf8(text, Math.max(1_000, MAX_CAPTURE_BYTES - reserve));
@@ -356,8 +356,16 @@ function payloadFor(
     payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
   }
   if (mode === "page") {
-    const url = page.canonicalUrl || page.url;
-    if (url) payload.url = url;
+    const url = page.url;
+    if (url) {
+      payload.url = url;
+      // Identity is explicit now: the server no longer canonicalises or
+      // dedupes by URL. The visited page URL, canonicalised by the shared
+      // `urlcanon` crate, is the key, so re-capturing the same page updates it
+      // instead of creating a second document. A page with an invalid URL falls
+      // back to content addressing.
+      payload.external_id = normalizedUrl(url) || url;
+    }
   }
   return { payload, truncated: fitted.truncated };
 }
@@ -368,7 +376,6 @@ function selectionDocument(selection: SelectionInfo): PageDocument {
     trusted: true,
     title: selection.title || "",
     url: selection.url || "",
-    canonicalUrl: selection.url || "",
     sourceType: "note",
     text: selection.text || "",
     quality: { root: "selection", linkDensity: 0, paragraphs: 0 },
@@ -525,7 +532,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
         // (youtu.be, /shorts/) are compared through the video id, not the URL.
         if (expectedVideo) {
           if (page.youtube?.videoId !== expectedVideo) return null;
-        } else if (normalizedUrl(page.url) !== key && normalizedUrl(page.canonicalUrl) !== key) {
+        } else if (normalizedUrl(page.url) !== key) {
           return null;
         }
 

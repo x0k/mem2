@@ -1,0 +1,17 @@
+[package]
+name = "urlcanon"
+version = "0.0.4"
+edition = "2024"
+rust-version = "1.85"
+description = "URL canonicalisation shared by the mem2 server and its browser clients"
+license = "MIT"
+
+[lib]
+# `rlib` for the server, `cdylib` for the extension's WebAssembly build.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+url = "2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

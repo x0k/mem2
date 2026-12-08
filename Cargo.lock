@@ -1004,6 +1004,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "urlcanon",
  "uuid",
 ]
 
@@ -2032,6 +2033,13 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "urlcanon"
+version = "0.0.4"
+dependencies = [
+ "url",
 ]
 
 [[package]]

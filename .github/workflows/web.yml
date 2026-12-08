@@ -29,4 +29,12 @@ jobs:
       - run: pnpm --filter mem2-web run lint
       - run: pnpm --filter mem2-web run build
       - run: pnpm --filter mem2-docs run verify
+      # The extension build compiles `urlcanon` to WebAssembly and inlines it.
+      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: extension-wasm
+      - run: sudo apt-get update && sudo apt-get install -y lld
       - run: pnpm --filter mem2-extension run verify

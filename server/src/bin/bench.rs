@@ -1061,6 +1061,8 @@ fn run_bench(
             title: Some(sample.title.clone()),
             url: Some(sample.url.clone()),
             source_type: Some(sample.source_type.to_string()),
+            external_id: None,
+            processing: None,
             idempotency_key: None,
         };
         let started = Instant::now();

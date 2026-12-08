@@ -43,11 +43,9 @@ function resultOf(body: unknown): Decision {
 
 /// The URL sent with a decision. Query strings often carry search terms, tokens
 /// or article ids; the path is enough for a capture judgement.
-export function decisionUrl(
-  page: { canonicalUrl?: string; url?: string } | null | undefined,
-): string {
+export function decisionUrl(page: { url?: string } | null | undefined): string {
   try {
-    const url = new URL(String((page && (page.canonicalUrl || page.url)) || ""));
+    const url = new URL(String((page && page.url) || ""));
     if (url.protocol !== "http:" && url.protocol !== "https:") return "";
     url.hash = "";
     url.search = "";

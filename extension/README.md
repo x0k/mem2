@@ -2,7 +2,7 @@
 
 A small Manifest V3 extension for Chrome, Edge, Brave, Vivaldi and other
 Chromium browsers. It reads pages in your browser and POSTs the extracted text to
-`/capture`; the mem2 server never fetches the URL.
+`/documents`; the mem2 server never fetches the URL.
 
 Pages are captured **automatically** when they finish loading. A capture
 pipeline decides which pages qualify, and manual capture is always available.
@@ -32,6 +32,18 @@ publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 lints the sources, builds the bundle and runs the Vitest suite. Node 26 or newer
 is required for the tests, which use the built-in `URLPattern`.
 
+### Shared URL canonicalisation
+
+Page identity uses the shared `urlcanon` crate. The build compiles it to
+`extension/src/urlcanon.wasm` (ignored by git); rebuilding it alone:
+
+```sh
+pnpm --filter mem2-extension run urlcanon:build
+```
+
+This needs `cargo`, the `wasm32-unknown-unknown` target and `lld`; the Nix dev
+shell provides them.
+
 ## Develop
 
 Run the watch build while editing:
@@ -40,8 +52,8 @@ Run the watch build while editing:
 pnpm --filter mem2-extension run dev   # or `mk extd` at the repository root
 ```
 
-It rebuilds `extension/dist/` when a TypeScript or Svelte file changes, and
-recopies the HTML, CSS, icons and manifest when those change. A watch build is
+It rebuilds `extension/dist/` on source changes and recompiles the wasm when
+`urlcanon/`, `Cargo.toml` or `Cargo.lock` changes. A watch build is
 marked **`[dev] mem2 Capture`** in the manifest, the toolbar tooltip and the
 page titles, so it stays distinguishable from an installed release. Use
 `node scripts/build.mjs --dev` for a one-off development build with the same
@@ -53,8 +65,8 @@ changed:
   need a reload. Opening `chrome-extension://<id>/popup.html` or
   `chrome-extension://<id>/options.html` in a tab keeps DevTools open between
   reloads.
-- **Worker, manifest or icons** — click the reload icon for **mem2 Capture** on
-  `chrome://extensions`.
+- **Worker, manifest, icons or the wasm module** — click the reload icon for
+  **mem2 Capture** on `chrome://extensions`.
 - **Page-side code** — the extractors and highlighter are serialised from the
   worker by `chrome.scripting.executeScript`, so there is no content script to
   reinstall: the next capture or highlight uses the new worker. Reload the page
@@ -90,9 +102,11 @@ this browser profile; it is not synced and is only sent to the configured
 server.
 
 **Backup** exports the capture pipeline, connection settings and uploaded site
-registries as JSON and imports them into another profile. The API key is never
-included in an export and an import keeps the key already configured. An imported
-graph is validated before it replaces the current one.
+registries as JSON and imports them into another profile. It can also store the
+same payload on the mem2 server as one `verbatim` document under the client key
+`mem2-extension/settings`, and restore it from there. The API key is never
+included in an export or a server backup, and an import keeps the key already
+configured. An imported graph is validated before it replaces the current one.
 
 ## Capture pipeline
 
@@ -278,21 +292,24 @@ text is sent only when Save is pressed.
 
 ### Page vs. selection
 
-**Save page** sends the readable text plus the page URL. Capturing the same URL
-again refreshes that document in place, which is the intended behaviour for a
-page that changed.
+**Save page** sends the readable text plus the page URL, and uses that visited URL
+— canonicalised by the shared `urlcanon` module — as the capture's `external_id`.
+It deliberately ignores `<link rel="canonical">`: the page controls that link, and
+using it as identity lets a page move or overwrite a document you did not visit.
+Capturing the same page again refreshes that document in place, which is the
+intended behaviour for a page that changed.
 
-**Save selection** sends the selected text as a note without a URL field, with
-`Source: <page URL>` in the body. Sending the page URL as the document URL would
-trigger mem2's canonical-URL refresh and replace the full page with the selection.
+**Save selection** sends the selected text as a note without a URL or
+`external_id`, with `Source: <page URL>` in the body. Sending the page URL as the
+key would replace the full-page document with just the selection.
 
 ## YouTube
 
 On a watch, shorts, live, embed or `youtu.be` page, mem2 Capture reads the player
 metadata and fetches the captions from the page's own session. The document is
 stored as `source_type: "video"` with the canonical
-`https://www.youtube.com/watch?v=<id>` URL, so different link forms refresh one
-document rather than creating duplicates.
+`https://www.youtube.com/watch?v=<id>` URL as its `external_id`, so different
+link forms refresh one document rather than creating duplicates.
 
 The body contains the channel, duration, publication date, description and a
 timestamped transcript. Caption tracks are chosen by browser language, preferring
