@@ -17,7 +17,7 @@ use mem2::retention;
 use mem2::schema::Expect;
 use mem2::search::{FilterQuery, Filters, SearchQuery, SearchRequest, TagList, TagMode};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{MatchedBy, RetentionRuleDraft, Tag};
+use mem2::store::{JOB_TAG, MatchedBy, RetentionRuleDraft, Tag};
 use mem2::taxonomy::{self, TagVariant};
 use mem2::tier::StorageTier;
 use mem2::vec;
@@ -217,7 +217,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
 
     // Tags: the body-hash guard rejects a write for a document that changed
     // underneath the worker, and a requeue lets the next attempt succeed.
-    let tag_claim = store.claim_tags(1).await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim.first().expect("one untagged document");
     assert!(
         !store
@@ -231,8 +231,8 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             )
             .await?
     );
-    store.reset_running_tags().await?;
-    let tag_claim = store.claim_tags(1).await?;
+    store.reset_running_jobs().await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim.first().expect("the failed claim is retried");
     assert!(
         store
@@ -321,7 +321,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
 
     // The next tagging pass writes the new labels.
-    let tag_claim = store.claim_tags(1).await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim
         .first()
         .expect("the refreshed document needs tags");
@@ -788,7 +788,7 @@ async fn tag_filter_conformance(
 
     // Tag the two fixtures through the normal queue, and release any other
     // pending documents this test happened to claim.
-    for claim in store.claim_tags(100).await? {
+    for claim in store.claim_jobs(JOB_TAG.to_string(), 100).await? {
         let Some(index) = ours.iter().position(|id| id == &claim.document_id) else {
             continue;
         };
@@ -815,7 +815,7 @@ async fn tag_filter_conformance(
                 .await?
         );
     }
-    store.reset_running_tags().await?;
+    store.reset_running_jobs().await?;
 
     let ids = |filters: Filters| {
         let store = store.clone();

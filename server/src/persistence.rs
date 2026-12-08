@@ -24,7 +24,7 @@ use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::Config;
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, RetentionRule,
+    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, RetentionRule,
     RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::TagKind;
@@ -140,21 +140,26 @@ pub trait Store: TextIndex + VectorIndex {
     -> Result<u64>;
     async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64>;
 
-    async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>>;
+    // ---- document job queue ----------------------------------------------------
+
+    /// Claims up to `limit` due jobs of one kind and snapshots their body hash.
+    async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>>;
+    /// Finishes a `tag` job and replaces the document's labels in one transaction.
     async fn finish_tags(
         &self,
         document_id: String,
         body_hash: String,
         tags: Vec<Tag>,
     ) -> Result<bool>;
-    async fn fail_tags(
+    async fn fail_job(
         &self,
         document_id: String,
+        kind: String,
         body_hash: String,
         attempts: i64,
         error: String,
     ) -> Result<()>;
-    async fn reset_running_tags(&self) -> Result<usize>;
+    async fn reset_running_jobs(&self) -> Result<usize>;
 
     // ---- embedding queue -------------------------------------------------------
 

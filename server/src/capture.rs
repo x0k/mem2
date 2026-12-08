@@ -678,16 +678,19 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0, "verbatim must not be embedded");
-        let tag_state: String = conn
+        let job_status: String = conn
             .query_row(
-                "SELECT tag_state FROM document WHERE id = ?1",
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'tag'",
                 [&result.id],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(tag_state, "skipped");
+        assert_eq!(job_status, "skipped");
         assert!(
-            store::claim_tags(&conn, 10).unwrap().is_empty(),
+            store::claim_jobs(&conn, store::JOB_TAG, 10)
+                .unwrap()
+                .is_empty(),
             "the tag worker must leave verbatim documents alone"
         );
     }
@@ -724,14 +727,15 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0);
-        let tag_state: String = conn
+        let job_status: String = conn
             .query_row(
-                "SELECT tag_state FROM document WHERE id = ?1",
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'tag'",
                 [&verbatim.id],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(tag_state, "skipped");
+        assert_eq!(job_status, "skipped");
     }
 
     #[test]

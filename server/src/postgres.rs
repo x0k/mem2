@@ -23,7 +23,7 @@ use crate::schema::{
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob,
     RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::{self, TagKind, TagVariant};
@@ -150,7 +150,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -436,6 +436,40 @@ async fn apply_migration(
             .execute(&mut **tx)
             .await
             .context("add retention seed marker")?;
+        }
+        8 => {
+            // One queue row per (document, stage). A future stage is a new kind,
+            // not another four columns on `document`.
+            sqlx::raw_sql(
+                "CREATE TABLE document_job (
+                   document_id  text    NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+                   kind         text    NOT NULL,
+                   status       text    NOT NULL DEFAULT 'pending',
+                   attempts     integer NOT NULL DEFAULT 0,
+                   next_attempt text,
+                   error        text,
+                   body_hash    text,
+                   PRIMARY KEY (document_id, kind)
+                 );
+                 CREATE INDEX document_job_queue
+                   ON document_job (kind, status, next_attempt);
+                 INSERT INTO document_job
+                   (document_id, kind, status, attempts, next_attempt, error)
+                   SELECT id, 'tag',
+                          CASE WHEN tag_state = 'running' THEN 'failed' ELSE tag_state END,
+                          tag_attempts,
+                          CASE WHEN tag_state = 'running' THEN NULL ELSE tag_after END,
+                          tag_error
+                   FROM document;
+                 DROP INDEX document_tag_state;
+                 ALTER TABLE document DROP COLUMN tag_state;
+                 ALTER TABLE document DROP COLUMN tag_attempts;
+                 ALTER TABLE document DROP COLUMN tag_after;
+                 ALTER TABLE document DROP COLUMN tag_error;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("move tag queue to document_job")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1672,46 +1706,58 @@ impl Store for PostgresStore {
         Ok(changed)
     }
 
-    async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
-        let mut tx = self.pool.begin().await.context("begin tag claim")?;
+    async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
+        let mut tx = self.pool.begin().await.context("begin job claim")?;
         let rows = sqlx::query(
-            "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
-             WHERE tag_state IN ('pending', 'failed')
-               AND storage_tier = 'full'
-               AND (tag_after IS NULL OR tag_after <= $1)
-             ORDER BY seq DESC LIMIT $2
-             FOR UPDATE SKIP LOCKED",
+            "SELECT j.document_id, j.kind, d.user_id, d.body, d.body_hash, d.title, d.url,
+                    j.attempts
+             FROM document_job j JOIN document d ON d.id = j.document_id
+             WHERE j.kind = $1
+               AND j.status IN ('pending', 'failed')
+               AND d.storage_tier = 'full'
+               AND (j.next_attempt IS NULL OR j.next_attempt <= $2)
+             ORDER BY d.seq DESC LIMIT $3
+             FOR UPDATE OF j SKIP LOCKED",
         )
+        .bind(&kind)
         .bind(crate::time::now_iso())
         .bind(limit as i64)
         .fetch_all(&mut *tx)
         .await
-        .context("claim tags")?;
-        let found: Vec<PendingTag> = rows
+        .context("claim jobs")?;
+        let found: Vec<PendingJob> = rows
             .into_iter()
             .map(|row| {
-                Ok(PendingTag {
-                    document_id: row.try_get("id")?,
+                Ok(PendingJob {
+                    document_id: row.try_get("document_id")?,
+                    kind: row.try_get("kind")?,
                     user_id: row.try_get("user_id")?,
                     body: row.try_get("body")?,
                     body_hash: row.try_get("body_hash")?,
                     title: row.try_get("title")?,
                     url: row.try_get("url")?,
-                    attempts: row.try_get::<i32, _>("tag_attempts")? as i64 + 1,
+                    attempts: row.try_get::<i32, _>("attempts")? as i64 + 1,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         if !found.is_empty() {
-            let ids: Vec<String> = found.iter().map(|d| d.document_id.clone()).collect();
+            let ids: Vec<String> = found.iter().map(|job| job.document_id.clone()).collect();
+            // Snapshot the body hash on the job so finish/fail can reject a result
+            // for a body that a capture refreshed while the call was in flight.
             sqlx::query(
-                "UPDATE document SET tag_state = 'running', tag_attempts = tag_attempts + 1
-                 WHERE id = ANY($1)",
+                "UPDATE document_job AS j
+                    SET status = 'running',
+                        attempts = j.attempts + 1,
+                        body_hash = d.body_hash
+                   FROM document d
+                  WHERE d.id = j.document_id AND j.kind = $1 AND j.document_id = ANY($2)",
             )
+            .bind(&kind)
             .bind(&ids)
             .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await.context("commit tag claim")?;
+        tx.commit().await.context("commit job claim")?;
         Ok(found)
     }
 
@@ -1723,11 +1769,15 @@ impl Store for PostgresStore {
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.context("begin tag finish")?;
         let changed = sqlx::query(
-            "UPDATE document SET tag_state = 'done', tag_after = NULL, tag_error = NULL
-             WHERE id = $1 AND body_hash = $2 AND tag_state = 'running'",
+            "UPDATE document_job SET status = 'done', next_attempt = NULL, error = NULL,
+                                     body_hash = NULL
+             WHERE document_id = $1 AND body_hash = $2 AND kind = $3 AND status = 'running'
+               AND EXISTS (SELECT 1 FROM document d
+                            WHERE d.id = $1 AND d.body_hash = $2)",
         )
         .bind(&document_id)
         .bind(&body_hash)
+        .bind(store::JOB_TAG)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -1758,44 +1808,50 @@ impl Store for PostgresStore {
         Ok(true)
     }
 
-    async fn fail_tags(
+    async fn fail_job(
         &self,
         document_id: String,
+        kind: String,
         body_hash: String,
         attempts: i64,
         error: String,
     ) -> Result<()> {
-        let dead = attempts >= store::TAG_MAX_ATTEMPTS;
+        let policy = store::job_policy(&kind)?;
+        let dead = attempts >= policy.max_attempts;
         let state = if dead {
-            store::TAG_DEAD
+            store::JOB_DEAD
         } else {
-            store::TAG_FAILED
+            store::JOB_FAILED
         };
         let after = if dead {
             None
         } else {
-            let index = (attempts - 1).clamp(0, store::TAG_BACKOFF_SECS.len() as i64 - 1) as usize;
-            Some(crate::time::in_secs(store::TAG_BACKOFF_SECS[index]))
+            let index = (attempts - 1).clamp(0, policy.backoff_secs.len() as i64 - 1) as usize;
+            Some(crate::time::in_secs(policy.backoff_secs[index]))
         };
         sqlx::query(
-            "UPDATE document SET tag_state = $1, tag_after = $2, tag_error = $3
-             WHERE id = $4 AND body_hash = $5 AND tag_state = 'running'",
+            "UPDATE document_job SET status = $1, next_attempt = $2, error = $3,
+                                     body_hash = NULL
+             WHERE document_id = $4 AND kind = $5 AND body_hash = $6 AND status = 'running'
+               AND EXISTS (SELECT 1 FROM document d
+                            WHERE d.id = $4 AND d.body_hash = $6)",
         )
         .bind(state)
         .bind(after)
         .bind(error)
         .bind(&document_id)
+        .bind(&kind)
         .bind(&body_hash)
         .execute(&self.pool)
         .await
-        .context("record tag failure")?;
+        .context("record job failure")?;
         Ok(())
     }
 
-    async fn reset_running_tags(&self) -> Result<usize> {
+    async fn reset_running_jobs(&self) -> Result<usize> {
         Ok(sqlx::query(
-            "UPDATE document SET tag_state = 'failed', tag_after = NULL
-             WHERE tag_state = 'running'",
+            "UPDATE document_job SET status = 'failed', next_attempt = NULL
+             WHERE status = 'running'",
         )
         .execute(&self.pool)
         .await?
@@ -2101,12 +2157,12 @@ async fn insert_rows(
     chunks: &[crate::chunk::Chunk],
 ) -> Result<()> {
     let now = crate::time::now_iso();
-    let (words, tag_state) = match prepared.processing {
+    let (words, job_status) = match prepared.processing {
         store::Processing::Prose => (
             crate::chunk::word_count(&prepared.body) as i64,
-            store::TAG_PENDING,
+            store::JOB_PENDING,
         ),
-        store::Processing::Verbatim => (0, store::TAG_SKIPPED),
+        store::Processing::Verbatim => (0, store::JOB_SKIPPED),
     };
     sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
         .bind(id)
@@ -2115,8 +2171,8 @@ async fn insert_rows(
     sqlx::query(
         "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, storage_tier, tag_state)
-         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full', $14)
+                               chunk_count, embedded_count, storage_tier)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full')
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
@@ -2132,11 +2188,7 @@ async fn insert_rows(
            word_count     = EXCLUDED.word_count,
            chunk_count    = EXCLUDED.chunk_count,
            embedded_count = 0,
-           storage_tier   = 'full',
-           tag_state      = EXCLUDED.tag_state,
-           tag_attempts   = 0,
-           tag_after      = NULL,
-           tag_error      = NULL",
+           storage_tier   = 'full'",
     )
     .bind(id)
     .bind(seq)
@@ -2151,10 +2203,29 @@ async fn insert_rows(
     .bind(&now)
     .bind(words)
     .bind(chunks.len() as i64)
-    .bind(tag_state)
     .execute(&mut **tx)
     .await
     .context("insert document row")?;
+
+    // A refresh replaces the body, so every result derived from the old text is no
+    // longer true. Resetting the job here (inside the capture transaction) means
+    // the worker's body-hash guard is a second line of defence, not the only one.
+    sqlx::query(
+        "INSERT INTO document_job (document_id, kind, status, attempts)
+         VALUES ($1, $2, $3, 0)
+         ON CONFLICT (document_id, kind) DO UPDATE SET
+           status       = EXCLUDED.status,
+           attempts     = 0,
+           next_attempt = NULL,
+           error        = NULL,
+           body_hash    = NULL",
+    )
+    .bind(id)
+    .bind(store::JOB_TAG)
+    .bind(job_status)
+    .execute(&mut **tx)
+    .await
+    .context("reset tag job")?;
 
     for c in chunks {
         sqlx::query(

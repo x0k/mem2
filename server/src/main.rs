@@ -66,16 +66,16 @@ async fn main() -> Result<()> {
         );
     }
 
-    // Same reasoning for tags: a document claimed before a crash would otherwise
-    // stay `running` and never be picked up again.
-    let requeued_tags = store
-        .reset_running_tags()
+    // Same reasoning for document jobs: a job claimed before a crash would
+    // otherwise stay `running` and never be picked up again.
+    let requeued_jobs = store
+        .reset_running_jobs()
         .await
-        .context("requeue interrupted tags")?;
-    if requeued_tags > 0 {
+        .context("requeue interrupted jobs")?;
+    if requeued_jobs > 0 {
         tracing::info!(
-            documents = requeued_tags,
-            "requeued documents left running by the previous process"
+            jobs = requeued_jobs,
+            "requeued document jobs left running by the previous process"
         );
     }
 
