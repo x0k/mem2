@@ -36,6 +36,12 @@
     @apply font-mono text-[13px];
   }
 
+  /* Search matches, registered by `lib/highlight.ts`. */
+  ::highlight(mem2-search) {
+    background-color: var(--color-accent-soft);
+    color: var(--color-ink);
+  }
+
   :focus-visible {
     @apply outline-accent outline-2 outline-offset-2;
   }

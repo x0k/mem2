@@ -214,6 +214,7 @@
   <PagedList
     requestKey={requestKey()}
     {loadPage}
+    highlightQuery={searching ? q.trim() : ""}
     emptyText={searching
       ? "No memories matched."
       : filtering

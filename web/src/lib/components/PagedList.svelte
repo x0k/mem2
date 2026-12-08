@@ -10,6 +10,7 @@
   import Alert from "./Alert.svelte";
   import Badge from "./Badge.svelte";
   import Button from "./Button.svelte";
+  import Highlight from "./Highlight.svelte";
   import TagChips from "./TagChips.svelte";
 
   interface Props {
@@ -18,9 +19,11 @@
     /// Loads one page starting at `offset` rows into the result.
     loadPage: (signal: AbortSignal, offset: number) => Promise<CardPage>;
     emptyText?: string;
+    /// Terms to mark in titles and snippets, usually the current search query.
+    highlightQuery?: string;
   }
 
-  let { requestKey, loadPage, emptyText = "" }: Props = $props();
+  let { requestKey, loadPage, emptyText = "", highlightQuery = "" }: Props = $props();
 
   /// How close the sentinel gets to the viewport before the next page starts.
   const LOAD_MARGIN = 400;
@@ -139,11 +142,16 @@
     {/if}
 
     <h3 class="pr-8 text-sm font-semibold break-words">
+      <!-- The query rides along so the detail page can mark and scroll to it. -->
       <a
-        href={resolve("/document/[id]", { id: item.document_id })}
+        href={highlightQuery
+          ? resolve(`/document/[id]?highlight=${encodeURIComponent(highlightQuery)}`, {
+              id: item.document_id,
+            })
+          : resolve("/document/[id]", { id: item.document_id })}
         class="text-ink hover:text-accent no-underline hover:underline"
       >
-        {item.title || item.url || item.document_id}
+        <Highlight text={item.title || item.url || item.document_id} query={highlightQuery} />
       </a>
     </h3>
 
@@ -172,7 +180,9 @@
     </div>
 
     {#if item.snippet}
-      <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">{item.snippet}</p>
+      <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
+        <Highlight text={item.snippet} query={highlightQuery} />
+      </p>
     {/if}
   </article>
 {/snippet}

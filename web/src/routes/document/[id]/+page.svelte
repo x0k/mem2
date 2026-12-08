@@ -1,15 +1,18 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { page } from "$app/state";
 
   import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Badge from "#lib/components/Badge.svelte";
   import Button from "#lib/components/Button.svelte";
+  import Highlight from "#lib/components/Highlight.svelte";
   import Panel from "#lib/components/Panel.svelte";
   import TagChips from "#lib/components/TagChips.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
+  import { firstMatchRange } from "#lib/highlight.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
   import type { DocumentBody } from "#lib/types.ts";
@@ -18,6 +21,8 @@
 
   let { params }: PageProps = $props();
   let id = $derived(params.id);
+  /// Search terms passed by the result card, so the body can mark and scroll.
+  let highlightQuery = $derived(page.url.searchParams.get("highlight")?.trim() ?? "");
 
   const docQuery = createQuery({
     execute: (signal: AbortSignal, documentId: string) =>
@@ -63,6 +68,22 @@
       tierError = failureText(failure);
     },
   });
+
+  /// Scrolls the first match into view once the body is on screen, and again when
+  /// the body or the incoming query changes.
+  function scrollToMatch(node: HTMLElement): void {
+    const query = highlightQuery;
+    if (!doc?.body || !query) return;
+    const range = firstMatchRange(node, query);
+    if (!range) return;
+    const rect = range.getBoundingClientRect();
+    const margin = window.innerHeight * 0.2;
+    if (rect.top >= margin && rect.bottom <= window.innerHeight - margin) return;
+    window.scrollTo({
+      top: window.scrollY + rect.top - window.innerHeight / 2 + rect.height / 2,
+      behavior: "smooth",
+    });
+  }
 
   let changingTier = $derived(tierTask.isProcessing);
 
@@ -154,7 +175,13 @@
     </div>
 
     {#if doc.body}
-      <div class="prose-body">{doc.body}</div>
+      <div class="prose-body" {@attach scrollToMatch}>
+        {#if highlightQuery}
+          <Highlight text={doc.body} query={highlightQuery} />
+        {:else}
+          {doc.body}
+        {/if}
+      </div>
     {:else}
       <p class="text-muted text-sm leading-6">
         {#if doc.storage_tier === "semantic"}
