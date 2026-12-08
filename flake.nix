@@ -37,7 +37,7 @@
 
       web = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "mem2-web";
-        version = "0.0.4";
+        version = "0.1.0";
         src = webSrc;
 
         pnpmDeps = pkgs.fetchPnpmDeps {
@@ -81,7 +81,7 @@
 
       mem2 = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2";
-        version = "0.0.4";
+        version = "0.1.0";
         # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.95), the same one
         # the dev shell uses: no fenix, no rust-overlay, so the two cannot drift.
         src = source;

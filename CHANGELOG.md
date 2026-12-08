@@ -2,6 +2,96 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.1.0 (2026-12-08)
+
+### Breaking Changes
+
+#### Client-chosen identity and verbatim captures
+
+`POST /documents` is now a client-agnostic document store. The old `POST /capture` write route is removed (`/capture` is still the web UI's manual-capture page, but it accepts no API writes). A capture may carry an `external_id`: a stable, case-sensitive client key. The same key with a new body updates that document in place (new `seq`, derived rows replaced); the same key with the same body is a duplicate. Captures without a key keep the old content-hash identity, and the two namespaces never merge.
+
+`url` is provenance only and is stored exactly as sent. The server no longer canonicalises it, dedupes by it, or derives an upsert target from it, so clients that want page identity send the captured URL, canonicalised, as `external_id`. Any scheme is accepted; `domain` is derived only for http(s).
+
+A new `processing` field selects `prose` (default: normalise, chunk, index and embed) or `verbatim` (store the bytes exactly, no FTS row, no chunks, no embeddings, no tagging). Verbatim requires a non-empty `external_id`, because it has no content-hash fallback.
+
+`matched_by` is now `none | external_id | content_hash | idempotency_key`; the old `canonical_url` value is gone. `GET /search` and `GET /documents` accept `external_id` and `url` filters.
+
+Schema v4 adds `document.external_id` with a unique partial index per user. Existing web captures are backfilled with their URL as the key, newest row per URL only. This is a breaking change for clients that relied on URL-based upserts, so upgrade the extension and any custom clients together.
+
+_By [@x0k](https://github.com/x0k) in [#20](https://github.com/x0k/mem2/pull/20) ([`e76bdbb`](https://github.com/x0k/mem2/commit/e76bdbb))._
+
+### Features
+
+#### Automatic extension settings sync
+
+The browser extension can keep its settings document in sync automatically. When enabled, it uploads after a save and adopts a newer server copy when the Settings page opens. The switch is off by default, and the API key is never included.
+
+_By [@x0k](https://github.com/x0k) in [#22](https://github.com/x0k/mem2/pull/22) ([`fea3203`](https://github.com/x0k/mem2/commit/fea3203))._
+
+#### Document summaries and a generic job queue
+
+Every document can now carry a short generated preview, written by a second background stage on the `document_job` queue. The summary is stored on the document and survives every storage tier, so a memory whose text has been discarded still has something readable to show. Search returns it as its own `summary` field next to `snippet`, and the web UI falls back to it when a hit has no text excerpt left; the archive list uses it as the card preview.
+
+The summary worker needs `OPENAI_API_KEY` like tagging and calls the proxy's OpenAI-compatible `/chat/completions` endpoint. It is on by default and can be turned off with `MEM2_SUMMARY=0`; `MEM2_SUMMARY_MAX_CHARS`, `MEM2_SUMMARY_TIMEOUT_SECS` and `MEM2_SUMMARY_MODEL` tune the call. Schema migration 9 adds `document.summary` and queues the stage for documents that still have text, skipping verbatim and text-less tiers.
+
+Summaries are previews, not an index: they are never written to full-text search or embedded.
+
+_By [@x0k](https://github.com/x0k) in [#26](https://github.com/x0k/mem2/pull/26) ([`dd7bca9`](https://github.com/x0k/mem2/commit/dd7bca9))._
+
+#### Storage tiers and age-based retention
+
+Memories can now be moved along a monotone storage ladder to save disk space as they age. `full` keeps the original text, FTS row, chunk geometry and vectors; `archived` gzips the body and drops the FTS row while keeping vectors; `semantic` drops the body and keeps vectors; `stub` keeps only the document row, tags and hashes.
+
+`archived -> full` is reversible without re-embedding: the chunk boundaries are preserved, so the server decompresses the body, refills the chunk text and reinserts the FTS row. Later moves discard the text for good. A document may only leave `full` once every chunk has a vector, so it cannot become invisible to both search legs; a chunkless verbatim document cannot become `semantic`.
+
+New API:
+
+- `POST /documents/{id}/tier` with `{"tier":"full|archived|semantic|stub"}`;
+- `GET`/`PUT /api/retention` for per-user age rules (`after_days`, `target_tier`, and the same filters as `/search`), session-only;
+- `POST /api/retention/apply?dry_run=1|0` to run the rules on demand.
+
+Filters now accept several tag labels: `tags` takes a string, a comma-separated list or a JSON array, and `tag_mode=any|all` decides whether one or every label must match. Search, `/documents` and retention rules all share the same behaviour, and the web search panel and retention editor can select several labels.
+
+A background worker applies enabled rules every `MEM2_RETENTION_INTERVAL_SECS` (default one hour). A new account starts with one enabled policy for `ephemeral` documents: archived after 7 days, semantic after 365 and stub after 730. Clearing those rules is respected on later logins. `GET /documents/{id}` now returns `storage_tier` and `body: null` once the text is gone, and the web UI has a Retention page and a tier badge.
+
+Schema v5 adds `document.storage_tier` and `document.body_z`; schema v6 adds `retention_rule`. Existing documents migrate as `full` with no behaviour change.
+
+_By [@x0k](https://github.com/x0k) in [#24](https://github.com/x0k/mem2/pull/24) ([`0233d67`](https://github.com/x0k/mem2/commit/0233d67))._
+
+### Fixes
+
+#### Use the extension icon in Settings
+
+The Settings header now shows the same icon as the manifest and toolbar instead of a generic capture glyph.
+
+_By [@x0k](https://github.com/x0k) in [#23](https://github.com/x0k/mem2/pull/23) ([`6112bee`](https://github.com/x0k/mem2/commit/6112bee))._
+
+#### Pin the pipeline terminals
+
+Capture and Skip are no longer offered in the `Add node` menu, and the terminals in an existing graph cannot be deleted. The menu now only adds checks and the decision model.
+
+_By [@x0k](https://github.com/x0k) in [#23](https://github.com/x0k/mem2/pull/23) ([`6112bee`](https://github.com/x0k/mem2/commit/6112bee))._
+
+#### Refresh the extension popup
+
+The popup now matches the web app's look and reads at a glance: a branded header, a one-line connection status, the current page with size, readability and transcript chips, and a collapsible text preview. Capture, selection and highlight actions are grouped together, the site allow/block switch sits under a single rule summary, and the outbox and last capture are shown as compact status rows.
+
+_By [@x0k](https://github.com/x0k) in [#25](https://github.com/x0k/mem2/pull/25) ([`c5e684c`](https://github.com/x0k/mem2/commit/c5e684c))._
+
+#### Align extension notifications
+
+Every Settings toast now shows an icon, including neutral messages, and the icon, text and dismiss button line up on the first line.
+
+_By [@x0k](https://github.com/x0k) in [#23](https://github.com/x0k/mem2/pull/23) ([`6112bee`](https://github.com/x0k/mem2/commit/6112bee))._
+
+#### Add the app mark and a configurable title to the web header
+
+The web header now shows the mem2 mark next to the instance title, `mem2` by default. Set `MEM2_TITLE` to change it: the value is injected into the SPA shell and also used as the browser tab title. Up to 48 characters; unset or blank falls back to `mem2`.
+
+The mark is larger and sits in the same rounded tile as the favicon; the favicon (web and docs) now uses the app's panel and ink colours with a hairline border, so the tab icon matches the header.
+
+_By [@x0k](https://github.com/x0k) in [#25](https://github.com/x0k/mem2/pull/25) ([`c5e684c`](https://github.com/x0k/mem2/commit/c5e684c))._
+
 ## 0.0.4 (2026-12-07)
 
 ### Features
