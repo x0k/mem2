@@ -659,7 +659,11 @@ mod tests {
         let doc = store::get_document(&conn, DEFAULT_USER_ID, &result.id)
             .unwrap()
             .unwrap();
-        assert_eq!(doc.body, body, "verbatim must not be normalized");
+        assert_eq!(
+            doc.body.as_deref(),
+            Some(body),
+            "verbatim must not be normalized"
+        );
         assert_eq!(
             doc.url.as_deref(),
             Some("chrome-extension://abc/options.html")
@@ -780,8 +784,9 @@ mod tests {
         let doc = store::get_document(&conn, DEFAULT_USER_ID, &first.id)
             .unwrap()
             .unwrap();
-        assert!(doc.body.contains("updated text"));
-        assert!(!doc.body.contains("original text"));
+        let body = doc.body.expect("a live document has a body");
+        assert!(body.contains("updated text"));
+        assert!(!body.contains("original text"));
         assert_eq!(doc.external_id.as_deref(), Some("page-1"));
         // Provenance is stored as sent; it is not canonicalised any more.
         assert_eq!(

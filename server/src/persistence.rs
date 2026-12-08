@@ -24,8 +24,8 @@ use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::Config;
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session, Tag,
-    TagCount, User,
+    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, RetentionRule,
+    RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::TagKind;
 use crate::vec::Match as VectorMatch;
@@ -102,12 +102,32 @@ pub trait Store: TextIndex + VectorIndex {
     ) -> Result<Vec<Doc>>;
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>>;
+    /// Moves a document along the storage ladder. `None` means the document does
+    /// not exist; an illegal or unready move is a [`crate::tier::TierError`].
+    async fn set_tier(
+        &self,
+        user_id: i64,
+        id: String,
+        target: crate::tier::StorageTier,
+    ) -> Result<Option<crate::tier::StorageTier>>;
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>>;
     /// Deletes every document owned by `user_id`, with their chunks, vectors,
     /// tags and idempotency records. Returns the number of documents removed.
     async fn delete_all_documents(&self, user_id: i64) -> Result<u64>;
     async fn requeue_user(&self, user_id: i64) -> Result<usize>;
     async fn counts(&self) -> Result<Counts>;
+
+    // ---- retention -------------------------------------------------------------
+
+    /// Users with at least one enabled retention rule.
+    async fn retention_users(&self) -> Result<Vec<i64>>;
+    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>>;
+    /// Replaces the caller's rule list atomically and returns the stored rows.
+    async fn replace_retention_rules(
+        &self,
+        user_id: i64,
+        rules: Vec<RetentionRuleDraft>,
+    ) -> Result<Vec<RetentionRule>>;
 
     // ---- tags ------------------------------------------------------------------
 

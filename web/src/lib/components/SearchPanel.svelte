@@ -2,15 +2,17 @@
   import { api, jsonInit } from "../api";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
   import { debounce } from "../task.svelte";
-  import type { DocumentSummary, SearchResponse, TagCount } from "../types";
+  import type { DocumentSummary, SearchResponse, TagCount, TagMode } from "../types";
+  import Button from "./Button.svelte";
   import PagedList from "./PagedList.svelte";
   import Panel from "./Panel.svelte";
+  import TagFilter from "./TagFilter.svelte";
 
   interface Props {
     tags?: TagCount[];
   }
 
-  let { tags = [] }: Props = $props();
+  let { tags: knownTags = [] }: Props = $props();
 
   let q = $state("");
   let mode = $state("hybrid");
@@ -18,10 +20,24 @@
   let domain = $state("");
   let since = $state("");
   let until = $state("");
-  let tag = $state("");
+  let selectedTags = $state<string[]>([]);
+  let tagMode = $state<TagMode>("any");
 
   let searching = $derived(q.trim() !== "");
-  let filtering = $derived(Boolean(sourceType || domain.trim() || since || until || tag));
+  let filtering = $derived(
+    Boolean(sourceType || domain.trim() || since || until || selectedTags.length),
+  );
+
+  /// Resets the filter fields but keeps the query, so the same search can be
+  /// widened without retyping it.
+  function clearFilters(): void {
+    sourceType = "";
+    domain = "";
+    since = "";
+    until = "";
+    selectedTags = [];
+    tagMode = "any";
+  }
 
   let listTitle = $derived(searching ? "Results" : "Latest");
   let listDescription = $derived.by(() => {
@@ -39,12 +55,13 @@
     domain?: string;
     since?: string;
     until?: string;
-    tag?: string;
+    tags?: string[];
+    tag_mode?: TagMode;
   }
 
   /// One cursor, one list: the key decides which source the list pages through.
   function requestKey(): string {
-    const filters = [sourceType, domain.trim(), since, until, tag];
+    const filters = [sourceType, domain.trim(), since, until, selectedTags.join(","), tagMode];
     return searching
       ? JSON.stringify(["search", q.trim(), mode, ...filters])
       : JSON.stringify(["latest", ...filters]);
@@ -57,9 +74,12 @@
       ["domain", domain.trim()],
       ["since", since],
       ["until", until],
-      ["tag", tag],
     ] as const) {
       if (value) body[key] = value;
+    }
+    if (selectedTags.length > 0) {
+      body.tags = selectedTags;
+      body.tag_mode = tagMode;
     }
     return body;
   }
@@ -85,9 +105,13 @@
       domain: domain.trim(),
       since,
       until,
-      tag,
     })) {
       if (value) params.push([key, value]);
+    }
+    if (selectedTags.length > 0) {
+      // A query string cannot repeat `tags`; the server splits commas.
+      params.push(["tags", selectedTags.join(",")]);
+      params.push(["tag_mode", tagMode]);
     }
     return params.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
   }
@@ -144,7 +168,7 @@
       </select>
     </div>
 
-    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <label class="text-muted space-y-1 text-xs">
         <span>Source</span>
         <select class="field-sm w-full" bind:value={sourceType}>
@@ -168,16 +192,15 @@
         <span>Until</span>
         <input class="field-sm w-full" type="date" bind:value={until} />
       </label>
-      <label class="text-muted space-y-1 text-xs">
-        <span>Tag</span>
-        <select class="field-sm w-full" bind:value={tag}>
-          <option value="">any</option>
-          {#each tags as item (item.kind + ":" + item.label)}
-            <option value={item.label}>{item.kind}: {item.label} ({item.count})</option>
-          {/each}
-        </select>
-      </label>
     </div>
+
+    <TagFilter tags={knownTags} bind:selected={selectedTags} bind:mode={tagMode} />
+
+    {#if filtering}
+      <div class="flex justify-end">
+        <Button size="sm" variant="ghost" onclick={clearFilters}>Clear filters</Button>
+      </div>
+    {/if}
   </form>
 </Panel>
 

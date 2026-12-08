@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
 
-  type Variant = "primary" | "secondary" | "danger" | "ghost";
+  type Variant = "primary" | "secondary" | "danger" | "danger-ghost" | "ghost";
   type Size = "sm" | "md";
 
   interface Props extends HTMLButtonAttributes {
@@ -24,6 +24,7 @@
     primary: "border-accent/40 bg-accent-soft text-ink hover:bg-accent/20",
     secondary: "border-line bg-panel-2 text-ink hover:border-accent",
     danger: "border-err/40 bg-err/10 text-err hover:bg-err/20",
+    "danger-ghost": "border-transparent bg-transparent text-err hover:bg-err/10",
     ghost: "border-transparent bg-transparent text-muted hover:bg-panel-2 hover:text-ink",
   };
   const sizes: Record<Size, string> = {

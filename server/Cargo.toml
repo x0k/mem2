@@ -15,6 +15,7 @@ base64 = "0.22"
 bytemuck = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dotenvy = "0.15"
+flate2 = "1"
 hex = "0.4"
 jsonwebtoken = { version = "9.3", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = [

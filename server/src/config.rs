@@ -47,6 +47,9 @@ const DEFAULT_TAG_MAX_CHARS: usize = 6_000;
 /// waiting, and a slow model should fall back to the local policy quickly.
 const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// How often the retention worker looks for documents that crossed an age rule.
+const DEFAULT_RETENTION_INTERVAL: Duration = Duration::from_secs(3_600);
+
 /// How long a browser session may sit idle before the server rejects it.
 const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -248,6 +251,8 @@ pub struct Config {
     pub capture_decisions: CaptureDecisions,
     /// Timeout for one capture-decision call.
     pub decide_timeout: Duration,
+    /// How often the retention worker applies age rules.
+    pub retention_interval: Duration,
     /// Origins allowed to call the API from a browser. Empty means same-origin
     /// only, which is all the bundled UI needs.
     pub cors_origins: Vec<String>,
@@ -332,6 +337,7 @@ impl Config {
             decisions_model: var("MEM2_DECISIONS_MODEL"),
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
+            retention_interval: dur("MEM2_RETENTION_INTERVAL_SECS", DEFAULT_RETENTION_INTERVAL)?,
             session_idle: dur("MEM2_SESSION_IDLE_SECS", DEFAULT_SESSION_IDLE)?,
             session_max: dur("MEM2_SESSION_MAX_SECS", DEFAULT_SESSION_MAX)?,
             cors_origins: var("MEM2_CORS_ORIGINS")
@@ -653,7 +659,7 @@ fn parse_trusted_proxies(raw: Option<String>) -> Result<Vec<IpAddr>> {
 /// `MEM2_TOPICS`: comma-separated `label` or `label=description` entries.
 ///
 /// Labels are lowercased and restricted to letters, digits, `-` and `_`: they are
-/// stored in `document_tag` and used as the `?tag=` filter, so a label that needs
+/// stored in `document_tag` and used as the `?tags=` filter, so a label that needs
 /// quoting or URL escaping is a footgun, not a feature.
 fn parse_topics(raw: Option<String>) -> Result<Vec<Topic>> {
     let raw = raw.unwrap_or_else(|| DEFAULT_TOPICS.join(","));

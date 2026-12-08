@@ -23,8 +23,8 @@ use crate::schema::{
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
-    Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag,
+    RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::TagKind;
 use crate::vec;
@@ -190,6 +190,9 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (2, migration_2),
     (3, migration_3),
     (4, migration_4),
+    (5, migration_5),
+    (6, migration_6),
+    (7, migration_7),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -397,6 +400,51 @@ fn migration_4(conn: &Connection, _expect: &Expect) -> Result<()> {
            ON document (user_id, external_id) WHERE external_id IS NOT NULL;",
     )
     .context("add document.external_id")?;
+    Ok(())
+}
+
+/// Storage tiers. `storage_tier` names how much of the document is kept;
+/// `body_z` holds the gzipped body of an `archived` document, so `body` can be
+/// emptied without losing the text. The index serves the retention worker's
+/// "oldest documents still above this tier" scan.
+fn migration_5(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'full';
+         ALTER TABLE document ADD COLUMN body_z BLOB;
+         CREATE INDEX document_tier ON document (user_id, storage_tier, captured_at);",
+    )
+    .context("add document.storage_tier")?;
+    Ok(())
+}
+
+/// Age-based retention rules. `filters` is the JSON form of the same filter
+/// fields `/search` accepts; `target_tier` is one of `archived`, `semantic` or
+/// `stub`. The worker only looks at enabled rules, hence the partial index.
+fn migration_6(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE retention_rule (
+           id          TEXT    NOT NULL PRIMARY KEY,
+           user_id     INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+           name        TEXT    NOT NULL,
+           after_days  INTEGER NOT NULL,
+           target_tier TEXT    NOT NULL,
+           filters     TEXT    NOT NULL DEFAULT '{}',
+           enabled     INTEGER NOT NULL DEFAULT 1,
+           created_at  TEXT    NOT NULL
+         );
+         CREATE INDEX retention_rule_user ON retention_rule (user_id, enabled);",
+    )
+    .context("create retention_rule")?;
+    Ok(())
+}
+
+/// Per-user marker for the starter retention policy. Separate from
+/// `retention_rule` so an explicit clear is not undone on the next login: the
+/// flag says "this user has been offered the defaults", not "this user has
+/// rules".
+fn migration_7(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch("ALTER TABLE user ADD COLUMN retention_seeded INTEGER NOT NULL DEFAULT 0;")
+        .context("add retention seed marker")?;
     Ok(())
 }
 
@@ -849,6 +897,16 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::get_document(conn, user_id, &id)).await
     }
 
+    async fn set_tier(
+        &self,
+        user_id: i64,
+        id: String,
+        target: crate::tier::StorageTier,
+    ) -> Result<Option<crate::tier::StorageTier>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::set_tier(conn, user_id, &id, target)).await
+    }
+
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::delete_document(conn, user_id, &id)).await
@@ -862,6 +920,28 @@ impl Store for SqliteStore {
     async fn requeue_user(&self, user_id: i64) -> Result<usize> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::requeue_user(conn, user_id)).await
+    }
+
+    async fn retention_users(&self) -> Result<Vec<i64>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::retention_users(conn)).await
+    }
+
+    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::list_retention_rules(conn, user_id)).await
+    }
+
+    async fn replace_retention_rules(
+        &self,
+        user_id: i64,
+        drafts: Vec<RetentionRuleDraft>,
+    ) -> Result<Vec<RetentionRule>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::replace_retention_rules(conn, user_id, &drafts)
+        })
+        .await
     }
 
     async fn counts(&self) -> Result<Counts> {
@@ -1174,7 +1254,8 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
                 .unwrap();
-            conn.pragma_update(None, "user_version", "6").unwrap();
+            conn.pragma_update(None, "user_version", (SCHEMA_VERSION + 1).to_string())
+                .unwrap();
         }
         let err = open(path.to_str().unwrap(), &expect(8)).unwrap_err();
         assert!(err.to_string().contains("upgrade mem2"), "{err}");

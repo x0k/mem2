@@ -30,10 +30,12 @@ use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
 use crate::error::ApiError;
 use crate::persistence::Store;
+use crate::retention;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
-use crate::store::{CaptureInput, DocBody, TagCount};
+use crate::store::{CaptureInput, DocBody, RetentionRuleDraft, TagCount};
 use crate::tag::DecisionSource;
 use crate::taxonomy::TagKind;
+use crate::tier::{StorageTier, TierError};
 use crate::ui;
 use crate::vec;
 
@@ -136,6 +138,16 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
     let keys = Router::new()
         .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
         .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
+        // Retention is destructive and archive-wide, so it is session-only too: a
+        // leaked collector key must not be able to forget a corpus.
+        .route(
+            "/api/retention",
+            get(list_retention::<E>).put(replace_retention::<E>),
+        )
+        .route(
+            "/api/retention/apply",
+            axum::routing::post(apply_retention::<E>),
+        )
         .route_layer(axum::middleware::from_fn(require_session));
 
     // axum 0.8 path syntax is `{param}`.
@@ -159,6 +171,10 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route(
             "/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
+        )
+        .route(
+            "/documents/{id}/tier",
+            axum::routing::post(set_document_tier::<E>),
         )
         .merge(keys)
         .route("/api/me", get(me::<E>))
@@ -1056,6 +1072,95 @@ async fn revoke_key<E: EmbedSource>(
     }
 }
 
+/// `GET /api/retention` — the caller's age-based storage rules.
+async fn list_retention<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let rules = state.store.list_retention_rules(user.0).await?;
+    Ok(Json(serde_json::json!({ "rules": rules })).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RetentionInput {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    after_days: i64,
+    #[serde(default)]
+    target_tier: String,
+    #[serde(default)]
+    filters: search::FilterQuery,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ReplaceRetentionRequest {
+    #[serde(default)]
+    rules: Vec<RetentionInput>,
+}
+
+/// `PUT /api/retention` — replace the caller's rules as one list.
+async fn replace_retention<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: ReplaceRetentionRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
+    let mut drafts = Vec::with_capacity(input.rules.len());
+    for rule in input.rules {
+        let target = StorageTier::parse(rule.target_tier.trim()).ok_or_else(|| {
+            ApiError::bad_request("target_tier must be one of: archived, semantic, stub")
+        })?;
+        drafts.push(RetentionRuleDraft {
+            id: rule.id,
+            name: rule.name.trim().to_string(),
+            after_days: rule.after_days,
+            target_tier: target,
+            filters: rule.filters,
+            enabled: rule.enabled,
+        });
+    }
+    let drafts = retention::clean_drafts(drafts).map_err(ApiError::bad_request)?;
+    let rules = state.store.replace_retention_rules(user.0, drafts).await?;
+    Ok(Json(serde_json::json!({ "rules": rules })).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ApplyRetentionParams {
+    /// Kept as text because `?dry_run=1` is the shape people type, while
+    /// `serde_urlencoded` only accepts `true`/`false` for a bool.
+    #[serde(default)]
+    dry_run: Option<String>,
+}
+
+/// `POST /api/retention/apply?dry_run=1` — run the rules now.
+async fn apply_retention<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Query(params): Query<ApplyRetentionParams>,
+) -> Result<Response, ApiError> {
+    let dry_run = match params.dry_run.as_deref() {
+        None | Some("0") | Some("false") => false,
+        Some("") | Some("1") | Some("true") => true,
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "dry_run must be 0/1 or true/false, got {other:?}"
+            )));
+        }
+    };
+    let report = retention::apply(state.store.as_ref(), user.0, dry_run).await?;
+    Ok(Json(report).into_response())
+}
+
 /// `GET /api/me` — the identity behind the current bearer token, session cookie
 /// or proxy header.
 async fn me<E: EmbedSource>(
@@ -1165,6 +1270,43 @@ async fn get_document<E: EmbedSource>(
     let doc: Option<DocBody> = state.store.get_document(user.0, id).await?;
     doc.map(|doc| Json(doc).into_response())
         .ok_or_else(|| ApiError::not_found("no such document"))
+}
+
+#[derive(Debug, Deserialize)]
+struct TierRequest {
+    tier: String,
+}
+
+/// `POST /documents/{id}/tier` — move one memory along the storage ladder.
+///
+/// Only the forward moves (`full`/`archived` to a later tier) and the
+/// `archived -> full` restoration are accepted; a move past `semantic` cannot be
+/// undone and needs no confirmation beyond the explicit target.
+async fn set_document_tier<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: TierRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
+    let target = StorageTier::parse(input.tier.trim()).ok_or_else(|| {
+        ApiError::bad_request("tier must be one of: full, archived, semantic, stub")
+    })?;
+    match state.store.set_tier(user.0, id, target).await {
+        Ok(Some(tier)) => Ok(Json(serde_json::json!({ "storage_tier": tier })).into_response()),
+        Ok(None) => Err(ApiError::not_found("no such document")),
+        Err(error) => match error.downcast::<TierError>() {
+            Ok(TierError::Unknown(raw)) => Err(ApiError::bad_request(format!(
+                "tier {raw:?} is not one of: full, archived, semantic, stub"
+            ))),
+            Ok(error) => Err(ApiError::bad_request(error.to_string())),
+            Err(error) => {
+                tracing::error!("could not change storage tier: {error:#}");
+                Err(ApiError::internal("could not change storage tier"))
+            }
+        },
+    }
 }
 
 async fn delete_document<E: EmbedSource>(

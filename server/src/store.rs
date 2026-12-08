@@ -5,8 +5,9 @@
 //! No HTTP happens in this module.
 
 use crate::chunk::Chunk;
-use crate::search::Filters;
+use crate::search::{FilterQuery, Filters};
 use crate::taxonomy::{self, TagKind, TagVariant};
+use crate::tier::{self, StorageTier, TierError};
 use crate::time;
 use crate::vec;
 use anyhow::{Context as _, Result, anyhow};
@@ -73,20 +74,30 @@ pub fn ensure_user(
 ) -> Result<User> {
     let found = conn
         .query_row(
-            "SELECT id, display_name FROM user WHERE issuer = ?1 AND subject = ?2",
+            "SELECT id, display_name, retention_seeded
+             FROM user WHERE issuer = ?1 AND subject = ?2",
             params![issuer, subject],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            },
         )
         .optional()
         .context("look up user")?;
 
-    if let Some((id, current_name)) = found {
+    if let Some((id, current_name, retention_seeded)) = found {
         if current_name != display_name {
             conn.execute(
                 "UPDATE user SET display_name = ?1 WHERE id = ?2",
                 params![display_name, id],
             )
             .context("refresh user display name")?;
+        }
+        if !retention_seeded {
+            seed_retention_if_needed(conn, id)?;
         }
         return Ok(User {
             id,
@@ -105,12 +116,47 @@ pub fn ensure_user(
             |r| r.get::<_, i64>(0),
         )
         .context("insert user")?;
+    // A first login materialises the starter retention policy too, so the
+    // archive begins maintaining itself without a visit to the retention page.
+    seed_retention_if_needed(conn, id)?;
     Ok(User {
         id,
         issuer: issuer.to_string(),
         subject: subject.to_string(),
         display_name: display_name.to_string(),
     })
+}
+
+/// Claims the one-time default policy for a user and inserts it. The claim is a
+/// single conditional update, so two concurrent first requests cannot both seed.
+/// A failed insert releases the claim so the next request can retry.
+fn seed_retention_if_needed(conn: &Connection, user_id: i64) -> Result<()> {
+    let claimed = conn
+        .execute(
+            "UPDATE user SET retention_seeded = 1
+             WHERE id = ?1 AND retention_seeded = 0",
+            [user_id],
+        )
+        .context("claim retention seed")?;
+    if claimed == 0 {
+        return Ok(());
+    }
+    // An upgraded archive may already have hand-written rules. Keep them: the
+    // starter policy is for users who never configured retention, not a reset.
+    if !list_retention_rules(conn, user_id)
+        .context("read retention rules before seeding")?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    if let Err(error) = replace_retention_rules(conn, user_id, &crate::retention::default_rules()) {
+        let _ = conn.execute(
+            "UPDATE user SET retention_seeded = 0 WHERE id = ?1",
+            [user_id],
+        );
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Characters of a newly minted key that stay readable. The prefix is shown in
@@ -529,7 +575,7 @@ pub enum MatchedBy {
 
 /// One label attached to a document. `kind` names the question that produced it
 /// (`topic`, `durability`, `language`); `label` is the answer and the only part the
-/// `?tag=` filter looks at.
+/// `?tags=` filter looks at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
     pub kind: String,
@@ -561,17 +607,21 @@ pub struct Doc {
     pub chunk_count: i64,
     pub embedded_count: i64,
     pub embedded: bool,
+    /// How much of the document is still stored.
+    pub storage_tier: StorageTier,
     /// Labels attached by the background tag worker. Empty while tagging is
     /// pending, disabled, or has failed.
     pub tags: Vec<Tag>,
 }
 
-/// `document` plus its full body.
+/// `document` plus its body, when one is still stored.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocBody {
     pub id: String,
     pub seq: i64,
-    pub body: String,
+    /// `None` once the text has been discarded (`semantic`/`stub`); an
+    /// `archived` body is decompressed before it reaches here.
+    pub body: Option<String>,
     pub title: Option<String>,
     pub url: Option<String>,
     /// Client-chosen identity; `None` for content-addressed captures.
@@ -584,7 +634,35 @@ pub struct DocBody {
     pub chunk_count: i64,
     pub embedded_count: i64,
     pub embedded: bool,
+    pub storage_tier: StorageTier,
     pub tags: Vec<Tag>,
+}
+
+/// One age-based retention rule: after `after_days`, documents that match
+/// `filters` move to `target_tier`.
+///
+/// The filter is the same wire shape `/search` and `/documents` accept, so a user
+/// can write "everything tagged `reference` older than a year" without a second
+/// query language.
+#[derive(Debug, Clone, Serialize)]
+pub struct RetentionRule {
+    pub id: String,
+    pub name: String,
+    pub after_days: i64,
+    pub target_tier: StorageTier,
+    pub filters: FilterQuery,
+    pub enabled: bool,
+}
+
+/// A rule as submitted by a client, before the store mints or keeps its id.
+#[derive(Debug, Clone)]
+pub struct RetentionRuleDraft {
+    pub id: Option<String>,
+    pub name: String,
+    pub after_days: i64,
+    pub target_tier: StorageTier,
+    pub filters: FilterQuery,
+    pub enabled: bool,
 }
 
 /// Monotonic document sequence, allocated inside the caller's transaction.
@@ -655,14 +733,15 @@ pub fn insert_rows(
         .context("clear stale tags")?;
 
     tx.execute(
-        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id, domain,
-                               source_type, captured_at, updated_at, word_count, chunk_count,
-                               embedded_count, tag_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, ?14)
+        "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
+                               domain, source_type, captured_at, updated_at, word_count,
+                               chunk_count, embedded_count, storage_tier, tag_state)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full', ?14)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
            user_id        = excluded.user_id,
            body           = excluded.body,
+           body_z         = NULL,
            body_hash      = excluded.body_hash,
            title          = excluded.title,
            url            = excluded.url,
@@ -673,6 +752,7 @@ pub fn insert_rows(
            word_count     = excluded.word_count,
            chunk_count    = excluded.chunk_count,
            embedded_count = 0,
+           storage_tier   = 'full',
            tag_state      = excluded.tag_state,
            tag_attempts   = 0,
            tag_after      = NULL,
@@ -889,8 +969,9 @@ pub fn claim_chunks(conn: &Connection, limit: usize) -> Result<Vec<PendingChunk>
         .prepare(
             "SELECT c.id, c.document_id, c.document_seq, c.ordinal, c.text, c.attempts, d.user_id
              FROM chunk c JOIN document d ON d.id = c.document_id
-             WHERE (c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= ?2))
-                OR (c.status = 'failed' AND c.next_attempt <= ?2)
+             WHERE d.storage_tier = 'full'
+               AND ((c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= ?2))
+                    OR (c.status = 'failed' AND c.next_attempt <= ?2))
              ORDER BY c.document_seq, c.ordinal
              LIMIT ?1",
         )
@@ -1094,39 +1175,66 @@ pub fn list_documents(
     offset: i64,
     filters: &Filters,
 ) -> Result<Vec<Doc>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
-                    d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count
-             FROM document d
-             WHERE d.user_id = ?1
-               AND (?2 IS NULL OR d.domain = ?2)
-               AND (?3 IS NULL OR lower(d.source_type) = ?3)
-               AND (?4 IS NULL OR d.captured_at >= ?4)
-               AND (?5 IS NULL OR d.captured_at <= ?5)
-               AND (?6 IS NULL OR EXISTS (
-                     SELECT 1 FROM document_tag t
-                     WHERE t.document_id = d.id AND lower(t.label) = ?6))
-               AND (?7 IS NULL OR d.external_id = ?7)
-               AND (?8 IS NULL OR d.url = ?8)
-             ORDER BY d.seq DESC LIMIT ?9 OFFSET ?10",
-        )
-        .context("prepare document list")?;
-    let rows = stmt.query_map(
-        params![
-            user_id,
-            filters.domain.as_deref(),
-            filters.source_type.as_deref(),
-            filters.since.as_deref(),
-            filters.until.as_deref(),
-            filters.tag.as_deref(),
-            filters.external_id.as_deref(),
-            filters.url.as_deref(),
-            limit,
-            offset
-        ],
-        map_doc,
-    )?;
+    let mut sql = String::from(
+        "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
+                d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
+                d.storage_tier
+         FROM document d
+         WHERE d.user_id = ?1
+           AND (?2 IS NULL OR d.domain = ?2)
+           AND (?3 IS NULL OR lower(d.source_type) = ?3)
+           AND (?4 IS NULL OR d.captured_at >= ?4)
+           AND (?5 IS NULL OR d.captured_at <= ?5)",
+    );
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![
+        Box::new(user_id),
+        Box::new(filters.domain.clone()),
+        Box::new(filters.source_type.clone()),
+        Box::new(filters.since.clone()),
+        Box::new(filters.until.clone()),
+    ];
+    let mut index = 6;
+    if !filters.tags.is_empty() {
+        let placeholders = (0..filters.tags.len())
+            .map(|i| format!("?{}", index + i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if filters.tag_mode == crate::search::TagMode::All {
+            sql.push_str(&format!(
+                " AND (SELECT count(DISTINCT lower(t.label)) FROM document_tag t
+                       WHERE t.document_id = d.id AND lower(t.label) IN ({placeholders})) = {}",
+                filters.tags.len()
+            ));
+        } else {
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM document_tag t
+                       WHERE t.document_id = d.id AND lower(t.label) IN ({placeholders}))"
+            ));
+        }
+        index += filters.tags.len();
+        for tag in &filters.tags {
+            args.push(Box::new(tag.clone()));
+        }
+    }
+    sql.push_str(&format!(
+        " AND (?{index} IS NULL OR d.external_id = ?{index})"
+    ));
+    args.push(Box::new(filters.external_id.clone()));
+    index += 1;
+    sql.push_str(&format!(" AND (?{index} IS NULL OR d.url = ?{index})"));
+    args.push(Box::new(filters.url.clone()));
+    index += 1;
+    sql.push_str(&format!(
+        " ORDER BY d.seq DESC LIMIT ?{index} OFFSET ?{}",
+        index + 1
+    ));
+    args.push(Box::new(limit));
+    args.push(Box::new(offset));
+
+    let mut stmt = conn.prepare(&sql).context("prepare document list")?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(args.iter()), map_doc)
+        .context("run document list")?;
     let mut docs: Vec<Doc> = rows
         .collect::<Result<_, _>>()
         .context("read document list")?;
@@ -1143,6 +1251,7 @@ pub fn list_documents(
 fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
     let chunk_count: i64 = r.get(10)?;
     let embedded_count: i64 = r.get(11)?;
+    let tier: String = r.get(12)?;
     Ok(Doc {
         id: r.get(0)?,
         seq: r.get(1)?,
@@ -1157,6 +1266,7 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
         chunk_count,
         embedded_count,
         embedded: embedded_count == chunk_count,
+        storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         tags: Vec::new(),
     })
 }
@@ -1164,28 +1274,36 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
 pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<DocBody>> {
     let row = conn
         .query_row(
-            "SELECT id, seq, body, title, url, external_id, domain, source_type, captured_at,
-                    updated_at, word_count, chunk_count, embedded_count
+            "SELECT id, seq, body, body_z, title, url, external_id, domain, source_type,
+                    captured_at, updated_at, word_count, chunk_count, embedded_count,
+                    storage_tier
              FROM document WHERE id = ?1 AND user_id = ?2",
             params![id, user_id],
             |r| {
-                let chunk_count: i64 = r.get(11)?;
-                let embedded_count: i64 = r.get(12)?;
+                let chunk_count: i64 = r.get(12)?;
+                let embedded_count: i64 = r.get(13)?;
+                let tier: String = r.get(14)?;
+                let storage_tier = StorageTier::parse(&tier).unwrap_or(StorageTier::Full);
+                let body: String = r.get(2)?;
+                let body_z: Option<Vec<u8>> = r.get(3)?;
+                let body = tier::visible_body(&body, body_z.as_deref())
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
                 Ok(DocBody {
                     id: r.get(0)?,
                     seq: r.get(1)?,
-                    body: r.get(2)?,
-                    title: r.get(3)?,
-                    url: r.get(4)?,
-                    external_id: r.get(5)?,
-                    domain: r.get(6)?,
-                    source_type: r.get(7)?,
-                    captured_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                    word_count: r.get(10)?,
+                    body,
+                    title: r.get(4)?,
+                    url: r.get(5)?,
+                    external_id: r.get(6)?,
+                    domain: r.get(7)?,
+                    source_type: r.get(8)?,
+                    captured_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    word_count: r.get(11)?,
                     chunk_count,
                     embedded_count,
                     embedded: embedded_count == chunk_count,
+                    storage_tier,
                     tags: Vec::new(),
                 })
             },
@@ -1222,6 +1340,166 @@ pub fn delete_document(conn: &Connection, user_id: i64, id: &str) -> Result<Opti
     .context("delete document row")?;
     tx.commit().context("commit delete")?;
     Ok(Some(seq))
+}
+
+/// Moves a document along the storage ladder.
+///
+/// Returns `None` when the document does not exist. A transition the ladder
+/// forbids, or one that would drop the text index before every chunk has a
+/// vector, is a [`TierError`].
+///
+/// The whole move is one transaction: search never observes a document whose
+/// body and index disagree.
+pub fn set_tier(
+    conn: &Connection,
+    user_id: i64,
+    id: &str,
+    target: StorageTier,
+) -> Result<Option<StorageTier>> {
+    let tx = conn.unchecked_transaction().context("begin tier change")?;
+    let row = tx
+        .query_row(
+            "SELECT seq, body, body_z, storage_tier, title, domain, source_type, captured_at
+             FROM document WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            },
+        )
+        .optional()
+        .context("read document for tier change")?;
+    let Some((seq, body, body_z, raw_tier, title, domain, source_type, captured_at)) = row else {
+        return Ok(None);
+    };
+    let from = StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full);
+    if from == target {
+        return Ok(Some(from));
+    }
+    if !tier::can_move(from, target) {
+        return Err(TierError::Irreversible { from, to: target }.into());
+    }
+
+    // A prose document always has at least one chunk; a verbatim one has none.
+    // The count decides both whether the FTS row should exist and whether the
+    // semantic leg can cover the document after the text index is dropped.
+    let chunks: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM chunk WHERE document_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .context("count chunks")?;
+
+    // Both dropping tiers make the document invisible to full text search. Only
+    // allow it when the semantic leg covers every chunk; otherwise the document
+    // would have no searchable surface left.
+    //
+    // `stub` is exempt: it is the explicit "forget the content" move, and a
+    // person may want it even for a document whose embeddings failed.
+    if target == StorageTier::Archived || target == StorageTier::Semantic {
+        if target == StorageTier::Semantic && chunks == 0 {
+            return Err(TierError::NoChunks.into());
+        }
+        if chunks > 0 {
+            let embedded: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM chunk_vec WHERE document_seq = ?1",
+                    [seq],
+                    |r| r.get(0),
+                )
+                .context("count embedded chunks")?;
+            if embedded < chunks {
+                return Err(TierError::NotEmbedded { embedded, chunks }.into());
+            }
+        }
+    }
+
+    let body = tier::visible_body(&body, body_z.as_deref())?;
+    match target {
+        StorageTier::Full => {
+            // The only backwards move the ladder allows.
+            let body = body.context("archived document has no body to restore")?;
+            tx.execute(
+                "UPDATE document SET body = ?2, body_z = NULL, storage_tier = 'full'
+                 WHERE id = ?1 AND user_id = ?3",
+                params![id, body, user_id],
+            )
+            .context("restore document body")?;
+            // The chunk boundaries were preserved, so refilling the text from
+            // `(start, length)` keeps every vector attached to the same chunk.
+            tx.execute(
+                "UPDATE chunk SET text = substr(?2, start + 1, length) WHERE document_id = ?1",
+                params![id, body],
+            )
+            .context("restore chunk text")?;
+            if chunks > 0 {
+                // A verbatim document never had an FTS row, so restoring one
+                // must not silently make it text-searchable.
+                tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+                    .context("clear fts row")?;
+                tx.execute(
+                    "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![seq, body, title, id, domain, source_type, captured_at],
+                )
+                .context("restore fts row")?;
+            }
+        }
+        StorageTier::Archived => {
+            let body = body.context("document has no body to archive")?;
+            let compressed = tier::compress(&body)?;
+            tx.execute(
+                "UPDATE document SET body = '', body_z = ?2, storage_tier = 'archived'
+                 WHERE id = ?1 AND user_id = ?3",
+                params![id, compressed, user_id],
+            )
+            .context("archive document body")?;
+            tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+                .context("delete fts row")?;
+            // The text is reconstructable from the compressed body, so no chunk
+            // needs its own copy while the document is cold.
+            tx.execute("UPDATE chunk SET text = '' WHERE document_id = ?1", [id])
+                .context("blank chunk text")?;
+        }
+        StorageTier::Semantic => {
+            tx.execute(
+                "UPDATE document SET body = '', body_z = NULL, storage_tier = 'semantic'
+                 WHERE id = ?1 AND user_id = ?2",
+                params![id, user_id],
+            )
+            .context("discard document body")?;
+            tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+                .context("delete fts row")?;
+            tx.execute("UPDATE chunk SET text = '' WHERE document_id = ?1", [id])
+                .context("blank chunk text")?;
+        }
+        StorageTier::Stub => {
+            // The chunks are gone, so the counts describe nothing. Keeping the
+            // old numbers would make the document list claim vectors that the
+            // stub no longer has.
+            tx.execute(
+                "UPDATE document SET body = '', body_z = NULL, storage_tier = 'stub',
+                                     chunk_count = 0, embedded_count = 0
+                 WHERE id = ?1 AND user_id = ?2",
+                params![id, user_id],
+            )
+            .context("discard document body")?;
+            tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+                .context("delete fts row")?;
+            delete_chunk_rows(&tx, id)?;
+        }
+    }
+    tx.commit().context("commit tier change")?;
+    Ok(Some(target))
 }
 
 /// Deletes every document one user owns, with its chunks, vectors, FTS rows,
@@ -1261,20 +1539,21 @@ pub fn requeue_user(conn: &Connection, user_id: i64) -> Result<usize> {
         .execute(
             "UPDATE chunk SET status = 'pending', next_attempt = NULL, attempts = 0, error = NULL
              WHERE status <> 'pending'
-               AND document_id IN (SELECT id FROM document WHERE user_id = ?1)",
+               AND document_id IN (
+                     SELECT id FROM document WHERE user_id = ?1 AND storage_tier = 'full')",
             [user_id],
         )
         .context("requeue chunks")?;
     tx.execute(
         "DELETE FROM chunk_vec WHERE chunk_id IN (
              SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id
-             WHERE d.user_id = ?1
+             WHERE d.user_id = ?1 AND d.storage_tier = 'full'
          )",
         [user_id],
     )
     .context("clear vector index")?;
     tx.execute(
-        "UPDATE document SET embedded_count = 0 WHERE user_id = ?1",
+        "UPDATE document SET embedded_count = 0 WHERE user_id = ?1 AND storage_tier = 'full'",
         [user_id],
     )
     .context("reset embedded counts")?;
@@ -1529,6 +1808,7 @@ pub fn claim_tags(conn: &Connection, limit: usize) -> Result<Vec<PendingTag>> {
         .prepare(
             "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
              WHERE tag_state IN ('pending', 'failed')
+               AND storage_tier = 'full'
                AND (tag_after IS NULL OR tag_after <= ?1)
              ORDER BY seq DESC LIMIT ?2",
         )
@@ -1651,6 +1931,100 @@ pub fn reset_running_tags(conn: &Connection) -> Result<usize> {
     .context("requeue interrupted tags")
 }
 
+/// One user's retention rules, oldest first, with a stable order for the UI.
+pub fn list_retention_rules(conn: &Connection, user_id: i64) -> Result<Vec<RetentionRule>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, after_days, target_tier, filters, enabled
+             FROM retention_rule WHERE user_id = ?1
+             ORDER BY after_days, name",
+        )
+        .context("prepare retention rule list")?;
+    let rows = stmt
+        .query_map([user_id], |r| {
+            let raw_tier: String = r.get(3)?;
+            let raw_filters: String = r.get(4)?;
+            Ok(RetentionRule {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                after_days: r.get(2)?,
+                target_tier: StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full),
+                filters: serde_json::from_str(&raw_filters).unwrap_or_default(),
+                enabled: r.get::<_, i64>(5)? != 0,
+            })
+        })
+        .context("read retention rules")?;
+    rows.collect::<Result<_, _>>()
+        .context("collect retention rules")
+}
+
+/// Replaces one user's rule list. A submitted id is kept when it is already the
+/// caller's; a new rule gets a fresh one. Everything runs in one transaction, so
+/// a rejected rule cannot leave a half-edited list behind.
+pub fn replace_retention_rules(
+    conn: &Connection,
+    user_id: i64,
+    drafts: &[RetentionRuleDraft],
+) -> Result<Vec<RetentionRule>> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin retention replace")?;
+    // Only an id this user already owns may survive the replacement; anything
+    // else would collide with another user's row (or a stale one).
+    let existing: Vec<String> = tx
+        .prepare("SELECT id FROM retention_rule WHERE user_id = ?1")
+        .context("prepare existing rule ids")?
+        .query_map([user_id], |r| r.get(0))
+        .context("read existing rule ids")?
+        .collect::<Result<_, _>>()
+        .context("collect existing rule ids")?;
+    tx.execute("DELETE FROM retention_rule WHERE user_id = ?1", [user_id])
+        .context("clear retention rules")?;
+    let now = time::now_iso();
+    // A client that repeated an id would otherwise hit the primary key; treat
+    // the repeat as a new rule instead of failing the whole replacement.
+    let mut kept = std::collections::HashSet::new();
+    for draft in drafts {
+        let id = draft
+            .id
+            .clone()
+            .filter(|id| existing.contains(id) && kept.insert(id.clone()))
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let filters = serde_json::to_string(&draft.filters).context("serialize rule filters")?;
+        tx.execute(
+            "INSERT INTO retention_rule
+               (id, user_id, name, after_days, target_tier, filters, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                user_id,
+                draft.name,
+                draft.after_days,
+                draft.target_tier.as_str(),
+                filters,
+                draft.enabled as i64,
+                now
+            ],
+        )
+        .with_context(|| format!("insert retention rule {}", draft.name))?;
+    }
+    tx.commit().context("commit retention replace")?;
+    list_retention_rules(conn, user_id)
+}
+
+/// Users that have at least one enabled rule, so the worker does not scan the
+/// whole user table every tick.
+pub fn retention_users(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT user_id FROM retention_rule WHERE enabled = 1")
+        .context("prepare retention owners")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, i64>(0))
+        .context("read retention owners")?;
+    rows.collect::<Result<_, _>>()
+        .context("collect retention owners")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1722,6 +2096,59 @@ mod tests {
         assert_eq!(alice_keys[0].id, created.key.id);
         assert!(alice_keys[0].revoked_at.is_some());
         assert!(list_api_keys(&conn, bob.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_user_starts_with_the_ephemeral_retention_policy() {
+        let conn = open_in_memory(&Expect::new("test-model", 4)).unwrap();
+        let alice = ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+
+        let rules = list_retention_rules(&conn, alice.id).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|rule| rule.enabled));
+        assert_eq!(
+            rules
+                .iter()
+                .map(|rule| (rule.after_days, rule.target_tier))
+                .collect::<Vec<_>>(),
+            vec![
+                (7, StorageTier::Archived),
+                (365, StorageTier::Semantic),
+                (730, StorageTier::Stub),
+            ]
+        );
+
+        // A later login neither duplicates the policy nor revives a deliberate clear.
+        ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        assert_eq!(list_retention_rules(&conn, alice.id).unwrap().len(), 3);
+        replace_retention_rules(&conn, alice.id, &[]).unwrap();
+        ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        assert!(list_retention_rules(&conn, alice.id).unwrap().is_empty());
+
+        // An archive upgraded with its own rules keeps them instead of being
+        // reset to the starter policy.
+        replace_retention_rules(
+            &conn,
+            alice.id,
+            &[RetentionRuleDraft {
+                id: None,
+                name: "my policy".into(),
+                after_days: 30,
+                target_tier: StorageTier::Stub,
+                filters: FilterQuery::default(),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE user SET retention_seeded = 0 WHERE id = ?1",
+            [alice.id],
+        )
+        .unwrap();
+        ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
+        let rules = list_retention_rules(&conn, alice.id).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "my policy");
     }
 
     #[test]

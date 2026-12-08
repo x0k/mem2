@@ -7,7 +7,7 @@
 //! stay untagged until the next attempt.
 //!
 //! The request is the proxy's `choice` dialect: every answer is one of a fixed set
-//! of labels, so the model can not invent a category that the `?tag=` filter and
+//! of labels, so the model can not invent a category that the `?tags=` filter and
 //! the UI have never heard of. `criteria` is an object (label → description), and
 //! the response carries `answers.<name>.choice`.
 //!

@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
 
-  import { api, failureText, isUnauthorized } from "#lib/api.ts";
+  import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
@@ -10,6 +10,7 @@
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
+  import { tierInfo } from "#lib/tiers.ts";
   import type { DocumentBody } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
@@ -24,6 +25,7 @@
   });
 
   let doc = $derived(docQuery.current ?? null);
+  let tier = $derived(tierInfo(doc?.storage_tier ?? "full"));
   let loading = $derived(docQuery.isProcessing);
   let loadError = $derived(docQuery.error ? failureText(docQuery.error) : "");
   let authError = $derived(
@@ -44,6 +46,28 @@
   });
 
   let deleting = $derived(deleteTask.isProcessing);
+
+  const tierTask = createTask({
+    execute: (signal: AbortSignal, target: "archived" | "full") =>
+      api(`/documents/${encodeURIComponent(id)}/tier`, {
+        ...jsonInit("POST", { tier: target }),
+        signal,
+      }),
+    onSuccess() {
+      tagError = "";
+      docQuery.run(id);
+    },
+    onFailure(failure) {
+      tagError = failureText(failure);
+    },
+  });
+
+  let changingTier = $derived(tierTask.isProcessing);
+
+  function moveTier(target: "archived" | "full"): void {
+    tagError = "";
+    tierTask.run(target);
+  }
 
   async function removeDocument(): Promise<void> {
     if (!doc) return;
@@ -87,6 +111,13 @@
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
           <span class="border-line rounded-full border px-2 py-0.5">{doc.source_type}</span>
+          <span
+            class={["rounded-full border px-2 py-0.5", tier.badge]}
+            title={tier.description}
+            aria-label={`Storage tier: ${tier.label}. ${tier.description}`}
+          >
+            {tier.label}
+          </span>
           {#if doc.domain}
             <span class="border-line rounded-full border px-2 py-0.5">{doc.domain}</span>
           {/if}
@@ -104,9 +135,20 @@
           {/if}
         </div>
       </div>
-      <Button variant="danger" onclick={removeDocument} disabled={deleting}>
-        {deleting ? "Deleting…" : "Delete"}
-      </Button>
+      <div class="flex flex-wrap items-center gap-2">
+        {#if doc.storage_tier === "full"}
+          <Button onclick={() => moveTier("archived")} disabled={changingTier || deleting}>
+            {changingTier ? "Archiving…" : "Archive text"}
+          </Button>
+        {:else if doc.storage_tier === "archived"}
+          <Button onclick={() => moveTier("full")} disabled={changingTier || deleting}>
+            {changingTier ? "Restoring…" : "Restore text"}
+          </Button>
+        {/if}
+        <Button variant="danger" onclick={removeDocument} disabled={deleting || changingTier}>
+          {deleting ? "Deleting…" : "Delete"}
+        </Button>
+      </div>
     </div>
 
     {#if tagError}
@@ -117,6 +159,20 @@
       <TagChips tags={doc.tags} />
     </div>
 
-    <div class="prose-body">{doc.body}</div>
+    {#if doc.body}
+      <div class="prose-body">{doc.body}</div>
+    {:else}
+      <p class="text-muted text-sm leading-6">
+        {#if doc.storage_tier === "semantic"}
+          The text is no longer stored at the {tier.label} tier; semantic search can still find this memory.
+        {:else if doc.storage_tier === "stub"}
+          The text is no longer stored at the {tier.label} tier; only the memory's row, tags and hashes
+          remain, so its content cannot be found by search.
+        {:else}
+          The text is not available at the {tier.label} tier.
+        {/if}
+        {tier.description}
+      </p>
+    {/if}
   </Panel>
 {/if}
