@@ -9,9 +9,25 @@
   let { children } = $props();
   let current = $derived(page.url.pathname);
 
-  // The header title. Kept in one place so it can become an instance setting
-  // without touching the markup.
-  const title = "Second memory";
+  // The instance title is injected into the shell by the Rust server. In `dev`
+  // the placeholder survives, so fall back to the default name.
+  const DEFAULT_TITLE = "mem2";
+  const TITLE_PLACEHOLDER = "__MEM2_TITLE__";
+
+  function instanceTitle(): string {
+    if (typeof document === "undefined") return DEFAULT_TITLE;
+    const value = document
+      .querySelector('meta[name="mem2-title"]')
+      ?.getAttribute("content")
+      ?.trim();
+    return value && value !== TITLE_PLACEHOLDER ? value : DEFAULT_TITLE;
+  }
+
+  const title = instanceTitle();
+
+  $effect(() => {
+    document.title = `${title} — a private, searchable second memory`;
+  });
 
   const links = [
     { href: "/", label: "Search" },
@@ -45,7 +61,7 @@
       >
         m2
       </span>
-      <span class="text-lg font-semibold tracking-tight">{title}</span>
+      <span class="text-xl font-semibold tracking-tight">{title}</span>
     </a>
     <nav aria-label="Main" class="flex flex-wrap gap-1">
       {#each links as link (link.href)}

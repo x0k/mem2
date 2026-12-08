@@ -6,6 +6,9 @@
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
     <title>mem2 — a private, searchable second memory</title>
+    <!-- The Rust server replaces the placeholder with `MEM2_TITLE`. During
+         `pnpm run dev` it stays literal, and the app falls back to "mem2". -->
+    <meta name="mem2-title" content="__MEM2_TITLE__" />
     <!-- The Rust server replaces the placeholder per request. Leaving it in
          place during `pnpm run dev` simply means "no token": the script below
          only treats the literal "true" as required. -->

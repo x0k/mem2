@@ -630,7 +630,7 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
 }
 
 async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
-    let html = ui::render_index(state.cfg.token_required());
+    let html = ui::render_index(state.cfg.token_required(), &state.cfg.title);
     Html(html).into_response()
 }
 
@@ -669,7 +669,7 @@ async fn spa_or_not_found<E: EmbedSource>(
         .next()
         .is_some_and(|last| last.contains('.'));
     if read && !api && !has_extension {
-        let html = ui::render_index(state.cfg.token_required());
+        let html = ui::render_index(state.cfg.token_required(), &state.cfg.title);
         Html(html).into_response()
     } else {
         not_found().await
