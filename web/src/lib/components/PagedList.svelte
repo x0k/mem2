@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { tick } from "svelte";
 
   import { failureText, isUnauthorized } from "../api";
   import type { CardPage, MemoryCard } from "../cards";
+  import { formatDateTime } from "../format";
+  import { ExternalLink } from "../icons";
   import { createQuery } from "../task.svelte";
   import Alert from "./Alert.svelte";
+  import Badge from "./Badge.svelte";
   import Button from "./Button.svelte";
   import TagChips from "./TagChips.svelte";
 
@@ -122,27 +124,39 @@
 </script>
 
 {#snippet memoryCard(item: MemoryCard)}
-  <article class="border-line bg-panel-2/50 rounded-lg border p-3">
-    <h3 class="text-sm font-semibold break-words">
-      {#if item.url}
-        <a href={item.url} rel="external noreferrer noopener" target="_blank">
-          {item.title || item.url}
-        </a>
-      {:else}
-        {item.title || item.document_id}
-      {/if}
+  <article class="card-sm relative">
+    {#if item.url}
+      <a
+        href={item.url}
+        rel="external noreferrer noopener"
+        target="_blank"
+        title="Open original"
+        aria-label="Open original"
+        class="text-muted hover:text-accent absolute top-2 right-2 rounded p-1 transition-colors hover:no-underline"
+      >
+        <ExternalLink aria-hidden="true" class="h-4 w-4" />
+      </a>
+    {/if}
+
+    <h3 class="pr-8 text-sm font-semibold break-words">
+      <a
+        href={resolve("/document/[id]", { id: item.document_id })}
+        class="text-ink hover:text-accent no-underline hover:underline"
+      >
+        {item.title || item.url || item.document_id}
+      </a>
     </h3>
 
     <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
       {#if item.matched}
-        <span class="border-line rounded-full border px-2 py-0.5">{item.matched}</span>
+        <Badge>{item.matched}</Badge>
       {/if}
-      <span class="border-line rounded-full border px-2 py-0.5">{item.source_type}</span>
+      <Badge>{item.source_type}</Badge>
       <TagChips tags={item.tags} />
       {#if item.domain}
-        <span class="border-line rounded-full border px-2 py-0.5">{item.domain}</span>
+        <Badge>{item.domain}</Badge>
       {/if}
-      <span>{item.captured_at}</span>
+      <span>{formatDateTime(item.captured_at)}</span>
       {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
         <span>· chunk {item.chunk_ordinal}</span>
       {/if}
@@ -153,36 +167,23 @@
         <span>· {item.word_count} words</span>
       {/if}
       {#if item.embedded === false}
-        <span class="border-warn/40 text-warn rounded-full border px-2 py-0.5">
-          not fully embedded
-        </span>
+        <Badge variant="warn">not fully embedded</Badge>
       {/if}
     </div>
 
     {#if item.snippet}
       <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">{item.snippet}</p>
     {/if}
-
-    <div class="mt-3">
-      <Button
-        size="sm"
-        onclick={() => void goto(resolve("/document/[id]", { id: item.document_id }))}
-      >
-        Open memory
-      </Button>
-    </div>
   </article>
 {/snippet}
 
 {#if pageError}
-  <div class="mt-3">
-    <Alert variant="error">
-      {pageError}
-      {#if pageAuthError}
-        · <a href={resolve("/account")}>Open Account</a>
-      {/if}
-    </Alert>
-  </div>
+  <Alert variant="error" class="mt-3">
+    {pageError}
+    {#if pageAuthError}
+      · <a href={resolve("/account")}>Open Account</a>
+    {/if}
+  </Alert>
 {/if}
 
 {#if summary}

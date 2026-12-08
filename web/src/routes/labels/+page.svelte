@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, failureText, jsonInit } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
+  import Badge from "#lib/components/Badge.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
   import RemoveButton from "#lib/components/RemoveButton.svelte";
@@ -98,26 +99,19 @@
   }
 </script>
 
-<Panel>
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <h1 class="text-lg font-semibold">Tags</h1>
+<Panel
+  title="Tags"
+  description="Tags live on documents, so there is nothing to create here. The tagging worker extracts them on capture and refreshes them on recapture, choosing from the kinds and variants configured on the Topics page. Rename or remove a label here to change it everywhere it appears."
+>
+  {#snippet actions()}
     <Button onclick={refresh} disabled={loading}>Refresh</Button>
-  </div>
-  <p class="text-muted mt-2 text-sm leading-6">
-    Tags live on documents, so there is nothing to create here. The tagging worker extracts them on
-    capture and refreshes them on recapture, choosing from the kinds and variants configured on the
-    Topics page. Rename or remove a label here to change it everywhere it appears.
-  </p>
+  {/snippet}
 
   {#if loadError || actionError}
-    <div class="mt-3">
-      <Alert variant="error">{actionError || loadError}</Alert>
-    </div>
+    <Alert variant="error" class="mt-3">{actionError || loadError}</Alert>
   {/if}
   {#if status}
-    <div class="mt-3">
-      <Alert variant="success">{status}</Alert>
-    </div>
+    <Alert variant="success" class="mt-3">{status}</Alert>
   {/if}
 
   {#if loading}
@@ -151,16 +145,7 @@
                     <Button size="sm" onclick={() => (editingKey = "")}>Cancel</Button>
                   </form>
                 {:else}
-                  <span
-                    class={[
-                      "inline-flex rounded-full border px-2 py-0.5 text-xs",
-                      tag.kind === "user"
-                        ? "border-accent/40 text-accent"
-                        : "border-line text-muted",
-                    ]}
-                  >
-                    {tag.label}
-                  </span>
+                  <Badge variant={tag.kind === "user" ? "accent" : "muted"}>{tag.label}</Badge>
                 {/if}
               </td>
               <td>{tag.count}</td>

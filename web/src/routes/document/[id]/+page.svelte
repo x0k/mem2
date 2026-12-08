@@ -4,6 +4,7 @@
 
   import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
+  import Badge from "#lib/components/Badge.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
   import TagChips from "#lib/components/TagChips.svelte";
@@ -32,7 +33,8 @@
     docQuery.error?.reason === "error" && isUnauthorized(docQuery.error.error),
   );
 
-  let tagError = $state("");
+  let tierError = $state("");
+  let deleteError = $state("");
 
   const deleteTask = createTask({
     execute: (signal: AbortSignal) =>
@@ -41,7 +43,7 @@
       void goto(resolve("/"));
     },
     onFailure(failure) {
-      tagError = failureText(failure);
+      deleteError = failureText(failure);
     },
   });
 
@@ -54,18 +56,18 @@
         signal,
       }),
     onSuccess() {
-      tagError = "";
+      tierError = "";
       docQuery.run(id);
     },
     onFailure(failure) {
-      tagError = failureText(failure);
+      tierError = failureText(failure);
     },
   });
 
   let changingTier = $derived(tierTask.isProcessing);
 
   function moveTier(target: "archived" | "full"): void {
-    tagError = "";
+    tierError = "";
     tierTask.run(target);
   }
 
@@ -78,7 +80,7 @@
       danger: true,
     });
     if (!confirmed) return;
-    tagError = "";
+    deleteError = "";
     deleteTask.run();
   }
 </script>
@@ -110,28 +112,23 @@
           {/if}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-          <span class="border-line rounded-full border px-2 py-0.5">{doc.source_type}</span>
-          <span
-            class={["rounded-full border px-2 py-0.5", tier.badge]}
+          <Badge>{doc.source_type}</Badge>
+          <Badge
+            variant="custom"
+            class={tier.badge}
             title={tier.description}
             aria-label={`Storage tier: ${tier.label}. ${tier.description}`}
           >
             {tier.label}
-          </span>
+          </Badge>
           {#if doc.domain}
-            <span class="border-line rounded-full border px-2 py-0.5">{doc.domain}</span>
+            <Badge>{doc.domain}</Badge>
           {/if}
-          <span class="border-line rounded-full border px-2 py-0.5">
-            {formatDateTime(doc.captured_at)}
-          </span>
-          <span class="border-line rounded-full border px-2 py-0.5">{doc.word_count} words</span>
-          <span class="border-line rounded-full border px-2 py-0.5">
-            {doc.embedded_count}/{doc.chunk_count} embedded
-          </span>
+          <Badge>{formatDateTime(doc.captured_at)}</Badge>
+          <Badge>{doc.word_count} words</Badge>
+          <Badge>{doc.embedded_count}/{doc.chunk_count} embedded</Badge>
           {#if !doc.embedded}
-            <span class="border-warn/40 text-warn rounded-full border px-2 py-0.5">
-              not fully embedded
-            </span>
+            <Badge variant="warn">not fully embedded</Badge>
           {/if}
         </div>
       </div>
@@ -145,14 +142,11 @@
             {changingTier ? "Restoring…" : "Restore text"}
           </Button>
         {/if}
-        <Button variant="danger" onclick={removeDocument} disabled={deleting || changingTier}>
-          {deleting ? "Deleting…" : "Delete"}
-        </Button>
       </div>
     </div>
 
-    {#if tagError}
-      <p class="text-err mt-2 text-sm">{tagError}</p>
+    {#if tierError}
+      <Alert variant="error" class="mt-3">{tierError}</Alert>
     {/if}
 
     <div class="mt-4 mb-4">
@@ -174,5 +168,22 @@
         {tier.description}
       </p>
     {/if}
+
+    <div class="border-line mt-6 border-t pt-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold">Danger zone</h2>
+          <p class="text-muted mt-1 text-sm leading-6">
+            Remove this memory and its chunks, embeddings and tags. This cannot be undone.
+          </p>
+        </div>
+        <Button variant="danger" onclick={removeDocument} disabled={deleting || changingTier}>
+          {deleting ? "Deleting…" : "Delete memory"}
+        </Button>
+      </div>
+      {#if deleteError}
+        <Alert variant="error" class="mt-3">{deleteError}</Alert>
+      {/if}
+    </div>
   </Panel>
 {/if}

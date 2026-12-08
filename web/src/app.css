@@ -54,6 +54,11 @@
     @apply border-line bg-panel rounded-lg border p-4;
   }
 
+  /* A card that sits directly on the canvas, used for list rows and editors. */
+  .card-sm {
+    @apply border-line bg-panel-2/50 rounded-lg border p-3;
+  }
+
   .prose-body {
     @apply text-sm leading-7 break-words whitespace-pre-wrap;
   }

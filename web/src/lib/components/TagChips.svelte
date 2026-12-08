@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Tag } from "../types";
+  import Badge from "./Badge.svelte";
 
   interface Props {
     tags?: Tag[];
@@ -10,11 +11,6 @@
 
 <div class="text-muted flex flex-wrap items-center gap-1.5 text-xs">
   {#each tags as tag (tag.kind + ":" + tag.label)}
-    <span
-      class="border-line inline-flex items-center gap-1 rounded-full border px-2 py-0.5"
-      title={tag.kind}
-    >
-      {tag.label}
-    </span>
+    <Badge title={tag.kind}>{tag.label}</Badge>
   {/each}
 </div>

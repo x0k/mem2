@@ -4,8 +4,8 @@
   import type { TagKind } from "../types";
   import Alert from "./Alert.svelte";
   import Button from "./Button.svelte";
-  import Panel from "./Panel.svelte";
   import RemoveButton from "./RemoveButton.svelte";
+  import SectionHeader from "./SectionHeader.svelte";
 
   const MAX_KINDS = 8;
   const MIN_VARIANTS = 2;
@@ -171,18 +171,21 @@
   }
 </script>
 
-<Panel
-  title="Tag kinds"
-  description="Each kind is a closed question the tagging worker asks. Variants are the answers it may choose; a required kind must be answered before the document is marked tagged."
->
+<section aria-labelledby="kinds-title">
+  <SectionHeader
+    id="kinds-title"
+    title="Tag kinds"
+    description="Each kind is a closed question the tagging worker asks. Variants are the answers it may choose; a required kind must be answered before the document is marked tagged."
+  />
+
   {#if loadError}
-    <div class="mt-3"><Alert variant="error">{loadError}</Alert></div>
+    <Alert variant="error" class="mt-3">{loadError}</Alert>
   {/if}
   {#if actionError}
-    <div class="mt-3"><Alert variant="error">{actionError}</Alert></div>
+    <Alert variant="error" class="mt-3">{actionError}</Alert>
   {/if}
   {#if status}
-    <div class="mt-3"><Alert variant="success">{status}</Alert></div>
+    <Alert variant="success" class="mt-3">{status}</Alert>
   {/if}
 
   {#if loading}
@@ -190,7 +193,7 @@
   {:else}
     <div class="mt-3 space-y-4">
       {#each draft as kind, index (index)}
-        <section class="border-line bg-panel-2 rounded-lg border p-3">
+        <section class="card-sm">
           <div class="flex flex-wrap items-end gap-2">
             <label class="min-w-40 flex-1 text-sm">
               <span class="text-muted mb-1 block">Slug</span>
@@ -281,4 +284,4 @@
       values they were given. Changes apply to future tagging.
     </p>
   {/if}
-</Panel>
+</section>

@@ -25,10 +25,10 @@
 <Panel>
   <h1 class="text-lg font-semibold">Signing in</h1>
   {#if error}
-    <div class="mt-3"><Alert variant="error">{error}</Alert></div>
+    <Alert variant="error" class="mt-3">{error}</Alert>
     <p class="mt-3 text-sm"><a href={resolve("/account")}>Back to Account</a></p>
   {:else if done}
-    <div class="mt-3"><Alert variant="success">Signed in. Redirecting…</Alert></div>
+    <Alert variant="success" class="mt-3">Signed in. Redirecting…</Alert>
   {:else}
     <p class="text-muted mt-3 text-sm">Finishing the OIDC login…</p>
   {/if}

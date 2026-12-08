@@ -2,14 +2,15 @@
   import { api, failureText, jsonInit } from "../api";
   import { createQuery, createTask } from "../task.svelte";
   import { RETENTION_TIERS } from "../tiers";
-  import type {
-    DocumentFilters,
-    RetentionReport,
-    RetentionRule,
-    RetentionRuleDraft,
-    RetentionTier,
-    TagCount,
-    TagMode,
+  import {
+    SOURCE_TYPES,
+    type DocumentFilters,
+    type RetentionReport,
+    type RetentionRule,
+    type RetentionRuleDraft,
+    type RetentionTier,
+    type TagCount,
+    type TagMode,
   } from "../types";
   import Alert from "./Alert.svelte";
   import Button from "./Button.svelte";
@@ -347,13 +348,13 @@
   description="Each policy pairs one filter with an age ladder. A matching memory moves to the next tier when it reaches each age. Moves are forward-only: archived text can be restored, while semantic and stub cannot. The background worker applies saved rules periodically; dry run previews the matches without writing anything, and Apply now runs the saved rules immediately."
 >
   {#if loadError}
-    <div class="mt-3"><Alert variant="error">{loadError}</Alert></div>
+    <Alert variant="error" class="mt-3">{loadError}</Alert>
   {/if}
   {#if actionError}
-    <div class="mt-3"><Alert variant="error">{actionError}</Alert></div>
+    <Alert variant="error" class="mt-3">{actionError}</Alert>
   {/if}
   {#if status}
-    <div class="mt-3"><Alert variant="success">{status}</Alert></div>
+    <Alert variant="success" class="mt-3">{status}</Alert>
   {/if}
   {#if report}
     <div class="border-line bg-panel-2 mt-3 rounded-lg border p-3 text-sm">
@@ -418,7 +419,7 @@
 {#if !loading && draft.length > 0}
   <div class="space-y-3">
     {#each draft as policy, index (policy.key)}
-      <section class="card">
+      <section class="card-sm">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-muted text-xs font-medium">Policy {index + 1}</span>
           <div class="flex flex-wrap items-center gap-3">
@@ -452,11 +453,9 @@
               bind:value={policy.source_type}
             >
               <option value="">any</option>
-              <option value="note">note</option>
-              <option value="web">web</option>
-              <option value="video">video</option>
-              <option value="document">document</option>
-              <option value="other">other</option>
+              {#each SOURCE_TYPES as source (source)}
+                <option value={source}>{source}</option>
+              {/each}
             </select>
           </label>
           <label class="text-muted space-y-1 text-xs">

@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
-  import Alert from "#lib/components/Alert.svelte";
-  import Button from "#lib/components/Button.svelte";
-  import Panel from "#lib/components/Panel.svelte";
-  import { askConfirm } from "#lib/confirm.svelte.ts";
-  import { formatDateTime } from "#lib/format.ts";
-  import { createQuery, createTask } from "#lib/task.svelte.ts";
-  import type { ApiKey, NewApiKey } from "#lib/types.ts";
+  import { api, failureText, isUnauthorized, jsonInit } from "../api";
+  import { askConfirm } from "../confirm.svelte";
+  import { formatDateTime } from "../format";
+  import { createQuery, createTask } from "../task.svelte";
+  import type { ApiKey, NewApiKey } from "../types";
+  import Alert from "./Alert.svelte";
+  import Badge from "./Badge.svelte";
+  import Button from "./Button.svelte";
+  import Panel from "./Panel.svelte";
 
   const keysQuery = createQuery({
     execute: (signal: AbortSignal) => api<{ keys: ApiKey[] }>("/api/keys", { signal }),
@@ -107,14 +108,12 @@
   </p>
 
   {#if loadError || actionError}
-    <div class="mt-3">
-      <Alert variant="error">
-        {actionError || loadError}
-        {#if authError}
-          · sign in above
-        {/if}
-      </Alert>
-    </div>
+    <Alert variant="error" class="mt-3">
+      {actionError || loadError}
+      {#if authError}
+        · sign in above
+      {/if}
+    </Alert>
   {/if}
 
   {#if created}
@@ -158,9 +157,7 @@
               <td>
                 {key.name}
                 {#if key.revoked_at}
-                  <span class="border-err/40 text-err ml-1 rounded-full border px-2 py-0.5 text-xs">
-                    revoked
-                  </span>
+                  <Badge variant="error" class="ml-1">revoked</Badge>
                 {/if}
               </td>
               <td class="font-mono text-xs">{key.prefix}…</td>

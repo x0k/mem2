@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { TagCount, TagMode } from "../types";
+  import Badge from "./Badge.svelte";
 
   interface Props {
     tags?: TagCount[];
@@ -35,9 +36,7 @@
   <span class="text-muted block text-xs">{label}</span>
   <div class="flex flex-wrap items-center gap-1.5">
     {#each selected as label (label)}
-      <span
-        class="border-line bg-panel inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
-      >
+      <Badge class="bg-panel">
         {label}
         <button
           type="button"
@@ -47,7 +46,7 @@
         >
           ×
         </button>
-      </span>
+      </Badge>
     {/each}
     <select
       class="field-sm"

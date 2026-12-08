@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
+import Icons from "unplugin-icons/vite";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
 const API = "http://127.0.0.1:8799";
@@ -89,6 +90,9 @@ export default defineConfig(({ mode }) => {
           fallback: "index.html",
         }),
       }),
+      // Icons are compiled on demand from the installed iconify JSON set, so
+      // the page bundles stay self-contained (no runtime icon font).
+      Icons({ compiler: "svelte" }),
       ...(authMode === "static" && token ? [devSignIn(token)] : []),
     ],
     server: {
