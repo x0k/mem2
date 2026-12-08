@@ -7,7 +7,7 @@
   import Alert from "#lib/components/Alert.svelte";
   import Badge from "#lib/components/Badge.svelte";
   import Button from "#lib/components/Button.svelte";
-  import Highlight from "#lib/components/Highlight.svelte";
+  import DocumentBody from "#lib/components/DocumentBody.svelte";
   import Panel from "#lib/components/Panel.svelte";
   import TagChips from "#lib/components/TagChips.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
@@ -15,7 +15,7 @@
   import { firstMatchRange } from "#lib/highlight.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
-  import type { DocumentBody } from "#lib/types.ts";
+  import type { DocumentBody as DocumentDetail } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
 
@@ -26,7 +26,7 @@
 
   const docQuery = createQuery({
     execute: (signal: AbortSignal, documentId: string) =>
-      api<DocumentBody>(`/documents/${encodeURIComponent(documentId)}`, { signal }),
+      api<DocumentDetail>(`/documents/${encodeURIComponent(documentId)}`, { signal }),
     deps: (): [string] => [id],
   });
 
@@ -175,12 +175,8 @@
     </div>
 
     {#if doc.body}
-      <div class="prose-body" {@attach scrollToMatch}>
-        {#if highlightQuery}
-          <Highlight text={doc.body} query={highlightQuery} />
-        {:else}
-          {doc.body}
-        {/if}
+      <div {@attach scrollToMatch}>
+        <DocumentBody body={doc.body} url={doc.url} sourceType={doc.source_type} {highlightQuery} />
       </div>
     {:else}
       <p class="text-muted text-sm leading-6">

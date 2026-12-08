@@ -65,10 +65,6 @@
     @apply border-line bg-panel-2/50 rounded-lg border p-3;
   }
 
-  .prose-body {
-    @apply text-sm leading-7 break-words whitespace-pre-wrap;
-  }
-
   .table-base {
     @apply w-full border-collapse text-sm;
   }
