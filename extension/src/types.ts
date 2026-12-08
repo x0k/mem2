@@ -153,7 +153,6 @@ export interface PageDocument {
   trusted: boolean;
   title: string;
   url: string;
-  canonicalUrl: string;
   sourceType: string;
   text: string;
   quality: QualityInfo;

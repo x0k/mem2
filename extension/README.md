@@ -296,9 +296,12 @@ text is sent only when Save is pressed.
 
 ### Page vs. selection
 
-**Save page** sends the readable text plus the page URL, and uses the canonical
-URL as the capture's `external_id`. Capturing the same page again refreshes that
-document in place, which is the intended behaviour for a page that changed.
+**Save page** sends the readable text plus the page URL, and uses that visited URL
+— canonicalised by the shared `urlcanon` module — as the capture's `external_id`.
+It deliberately ignores `<link rel="canonical">`: the page controls that link, and
+using it as identity lets a page move or overwrite a document you did not visit.
+Capturing the same page again refreshes that document in place, which is the
+intended behaviour for a page that changed.
 
 **Save selection** sends the selected text as a note without a URL or
 `external_id`, with `Source: <page URL>` in the body. Sending the page URL as the

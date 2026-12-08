@@ -491,8 +491,9 @@ which `vec`'s tests check directly rather than assume.
 makes self-hosted memory engines expensive — crawler, headless Chrome, search
 daemon, fetch timeouts, anti-bot. Deleting that requirement deletes the whole class.
 The client supplies text and the URL is provenance; clients that want a re-captured
-page to update the same document send its canonical URL as `external_id`. The stored
-snapshot stays searchable after the original page changes or disappears.
+page to update the same document send that page's canonical URL as `external_id`
+(the extension canonicalises the visited URL, not the page's `<link rel="canonical">`).
+The stored snapshot stays searchable after the original page changes or disappears.
 
 **Discovery is a proxy, not a crawler.** `/discover` makes one explicit call to the
 configured search endpoint and returns what came back; it stores nothing and logs no

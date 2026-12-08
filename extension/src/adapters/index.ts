@@ -3,7 +3,7 @@
 // The worker asks for "the document for this tab" and gets the same normalised
 // shape whether a site-specific extractor or the generic reader produced it:
 //
-//   { adapter, trusted, title, url, canonicalUrl, sourceType, text,
+//   { adapter, trusted, title, url, sourceType, text,
 //     quality, youtube?, warnings }
 //
 // Adding a site means adding one file and one entry here; nothing in

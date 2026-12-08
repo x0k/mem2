@@ -356,13 +356,14 @@ function payloadFor(
     payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
   }
   if (mode === "page") {
-    const url = page.canonicalUrl || page.url;
+    const url = page.url;
     if (url) {
       payload.url = url;
       // Identity is explicit now: the server no longer canonicalises or
-      // dedupes by URL. A hash-stripped, browser-normalised URL is the key, so
-      // re-capturing the same page updates it instead of creating a second
-      // document. A page with an invalid URL falls back to content addressing.
+      // dedupes by URL. The visited page URL, canonicalised by the shared
+      // `urlcanon` crate, is the key, so re-capturing the same page updates it
+      // instead of creating a second document. A page with an invalid URL falls
+      // back to content addressing.
       payload.external_id = normalizedUrl(url) || url;
     }
   }
@@ -375,7 +376,6 @@ function selectionDocument(selection: SelectionInfo): PageDocument {
     trusted: true,
     title: selection.title || "",
     url: selection.url || "",
-    canonicalUrl: selection.url || "",
     sourceType: "note",
     text: selection.text || "",
     quality: { root: "selection", linkDensity: 0, paragraphs: 0 },
@@ -532,7 +532,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
         // (youtu.be, /shorts/) are compared through the video id, not the URL.
         if (expectedVideo) {
           if (page.youtube?.videoId !== expectedVideo) return null;
-        } else if (normalizedUrl(page.url) !== key && normalizedUrl(page.canonicalUrl) !== key) {
+        } else if (normalizedUrl(page.url) !== key) {
           return null;
         }
 

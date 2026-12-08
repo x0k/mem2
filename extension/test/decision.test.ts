@@ -9,13 +9,13 @@ describe("decisionUrl", () => {
     );
   });
 
-  it("prefers the canonical URL", () => {
-    expect(
-      decisionUrl({
-        url: "https://example.com/a?x=1",
-        canonicalUrl: "https://example.com/b?y=2",
-      }),
-    ).toBe("https://example.com/b");
+  it("ignores page-provided canonical URLs", () => {
+    const page = {
+      url: "https://example.com/a?x=1",
+      // A stale client fixture: identity must come from the visited URL.
+      canonicalUrl: "https://example.com/b?y=2",
+    };
+    expect(decisionUrl(page)).toBe("https://example.com/a");
   });
 
   it("rejects non-http URLs and empty input", () => {

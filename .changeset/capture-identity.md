@@ -6,7 +6,7 @@ default: major
 
 `POST /documents` is now a client-agnostic document store; `POST /capture` remains as an alias so existing clients keep working. A capture may carry an `external_id`: a stable, case-sensitive client key. The same key with a new body updates that document in place (new `seq`, derived rows replaced); the same key with the same body is a duplicate. Captures without a key keep the old content-hash identity, and the two namespaces never merge.
 
-`url` is provenance only and is stored exactly as sent. The server no longer canonicalises it, dedupes by it, or derives an upsert target from it, so clients that want page identity send their canonical URL as `external_id`. Any scheme is accepted; `domain` is derived only for http(s).
+`url` is provenance only and is stored exactly as sent. The server no longer canonicalises it, dedupes by it, or derives an upsert target from it, so clients that want page identity send the captured URL, canonicalised, as `external_id`. Any scheme is accepted; `domain` is derived only for http(s).
 
 A new `processing` field selects `prose` (default: normalise, chunk, index and embed) or `verbatim` (store the bytes exactly, no FTS row, no chunks, no embeddings, no tagging). Verbatim requires a non-empty `external_id`, because it has no content-hash fallback.
 

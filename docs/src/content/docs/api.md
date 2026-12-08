@@ -79,8 +79,8 @@ Identity runs in this order:
 4. otherwise insert a new document.
 
 `url` is provenance only. It is stored as sent and never decides where a write
-lands; clients that want page identity send their canonical URL as `external_id`.
-The server never fetches it.
+lands; clients that want page identity send the captured URL, canonicalised, as
+`external_id`. The server never fetches it.
 
 `processing: "prose"` (the default) normalises whitespace and derives the full-text
 index, chunks and embeddings. `processing: "verbatim"` stores the body byte for

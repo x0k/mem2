@@ -17,7 +17,6 @@ export interface GenericQuality {
 export interface GenericPageInfo {
   title: string;
   url: string;
-  canonicalUrl?: string;
   text: string;
   quality: GenericQuality;
 }
@@ -96,22 +95,12 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   };
 
   const title = meta("og:title") || String(document.title || "").trim();
+  // Identity is the URL the user is actually on. Do not trust
+  // `<link rel="canonical">`: a page controls it, it can point at an unrelated
+  // page, and it can change between visits, which would silently move or
+  // overwrite a document. The worker canonicalises this URL with the shared
+  // `urlcanon` crate before using it as `external_id`.
   const url = location.href;
-  // A page's own canonical link is the best client-side identity: tracking
-  // parameters and alternate paths collapse here instead of creating a second
-  // document. Only absolute http(s) values are trusted.
-  let canonicalUrl = "";
-  const canonicalHref = document.querySelector('link[rel~="canonical"]')?.getAttribute("href");
-  if (canonicalHref) {
-    try {
-      const candidate = new URL(canonicalHref, location.href);
-      if (candidate.protocol === "http:" || candidate.protocol === "https:") {
-        canonicalUrl = candidate.href;
-      }
-    } catch (_) {
-      // A malformed canonical link is ignored; the page URL remains the identity.
-    }
-  }
 
   const source = document.body ? document.body.cloneNode(true) : null;
   if (!source) {
@@ -173,7 +162,6 @@ export async function extractGenericPage(delayMs: number): Promise<GenericPageIn
   return {
     title,
     url,
-    canonicalUrl,
     text,
     quality: {
       root: rootKind,
@@ -212,7 +200,6 @@ export const genericAdapter: Adapter<GenericPageInfo> = {
       trusted: false,
       title: info.title || "",
       url,
-      canonicalUrl: info.canonicalUrl || url,
       sourceType: "web",
       text: info.text || "",
       quality: {
