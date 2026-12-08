@@ -36,6 +36,7 @@ function settings(pipeline: Pipeline): Settings {
     autoCapture: true,
     delaySeconds: 0,
     recaptureMinutes: 60,
+    autoSync: false,
     pipeline,
   };
 }

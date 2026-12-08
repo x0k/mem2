@@ -26,6 +26,10 @@
   import {
     pushSettingsBackup,
     pullSettingsBackup,
+    autoPushSettings,
+    markSynced,
+    pullSettingsBackupIfPresent,
+    readSyncedAt,
     registriesFromBackup,
     settingsBackup,
     settingsBackupFrom,
@@ -89,6 +93,7 @@
   let pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   let delaySeconds = $state(String(DEFAULT_SETTINGS.delaySeconds));
   let recaptureMinutes = $state(String(DEFAULT_SETTINGS.recaptureMinutes));
+  let autoSync = $state(DEFAULT_SETTINGS.autoSync);
 
   let registries = $state<Registry[]>([]);
 
@@ -208,6 +213,7 @@
         10_080,
         DEFAULT_SETTINGS.recaptureMinutes,
       ),
+      autoSync,
       pipeline: graph,
     };
   }
@@ -221,6 +227,7 @@
     edges = flow.edges;
     delaySeconds = String(settings.delaySeconds);
     recaptureMinutes = String(settings.recaptureMinutes);
+    autoSync = settings.autoSync;
   }
 
   async function hostAccess(): Promise<boolean> {
@@ -230,6 +237,56 @@
       });
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Reconcile this profile with the server. The newer revision wins: the
+  /// server copy is applied when it is newer than what this profile last wrote
+  /// or applied, and a profile with no server backup publishes its own.
+  async function syncSettings(): Promise<string> {
+    const settings = await getSettings();
+    if (!settings.autoSync || !settings.apiKey) return "";
+    const last = await readSyncedAt();
+    const data = await pullSettingsBackupIfPresent();
+    if (data === null) {
+      await pushSettingsBackup();
+      return "Uploaded settings to the server.";
+    }
+    const backup = settingsBackupFrom(data);
+    if (!last || backup.exportedAt > last) {
+      await applyBackup(data);
+      await markSynced(backup.exportedAt);
+      return "Synced settings from the server. Your API key was kept.";
+    }
+    return "";
+  }
+
+  async function setAutoSync(value: boolean): Promise<void> {
+    const previous = autoSync;
+    autoSync = value;
+    try {
+      const settings = await getSettings();
+      settings.autoSync = value;
+      await saveSettings(settings);
+      if (!value) {
+        setStatus("Automatic sync is off.", "ok");
+        return;
+      }
+      if (!settings.apiKey) {
+        setStatus("Automatic sync needs an API key.", "err");
+        return;
+      }
+      const note = await syncSettings();
+      if (note) {
+        setStatus(note, "ok");
+      } else {
+        // The server copy is not newer, so this profile wins.
+        await pushSettingsBackup();
+        setStatus("Uploaded settings to the server.", "ok");
+      }
+    } catch (error) {
+      autoSync = previous;
+      throw error;
     }
   }
 
@@ -255,6 +312,15 @@
       });
     }
 
+    let syncError = "";
+    if (settings.autoSync) {
+      try {
+        await autoPushSettings();
+      } catch (error) {
+        syncError = `Settings sync failed: ${(error as Error).message || error}`;
+      }
+    }
+
     const notes: string[] = [];
     if (!settings.apiKey) {
       notes.push("Automatic capture stays idle until an API key is set.");
@@ -262,6 +328,7 @@
     if (!(await hostAccess())) {
       notes.push("Host access was not granted; enable site access for the extension.");
     }
+    if (syncError) notes.push(syncError);
 
     setStatus(notes.length ? `Saved. ${notes.join(" ")}` : "Saved.", notes.length ? "err" : "ok");
   }
@@ -345,6 +412,7 @@
     const next = (await readRegistries()).filter((registry) => registry.id !== id);
     await saveRegistries(next);
     await renderRegistries();
+    await autoPushSettings();
     setStatus("Site list removed.", "ok");
   }
 
@@ -372,6 +440,7 @@
       : [registry, ...existing];
     await saveRegistries(next);
     await renderRegistries();
+    await autoPushSettings();
     setStatus(
       `${replaced ? "Replaced" : "Added"} “${registry.name}” · ${registry.patterns.length} pattern${
         registry.patterns.length === 1 ? "" : "s"
@@ -426,15 +495,16 @@
       autoCapture: incoming.autoCapture ?? current.autoCapture,
       delaySeconds: incoming.delaySeconds ?? current.delaySeconds,
       recaptureMinutes: incoming.recaptureMinutes ?? current.recaptureMinutes,
+      autoSync: current.autoSync,
       pipeline,
     };
     await saveSettings(merged);
-    if (importedRegistries) {
+    if (importedRegistries !== null) {
       await saveRegistries(importedRegistries);
       await renderRegistries();
     }
     fill(await getSettings());
-    return importedRegistries ? importedRegistries.length : null;
+    return importedRegistries === null ? null : importedRegistries.length;
   }
 
   async function importSettings(file: File): Promise<void> {
@@ -451,6 +521,7 @@
         : `Imported settings and ${count} site list${count === 1 ? "" : "s"}. Your API key was kept.`,
       "ok",
     );
+    await autoPushSettings();
   }
 
   async function pushBackup(): Promise<void> {
@@ -468,7 +539,10 @@
     if (syncing) return;
     syncing = true;
     try {
-      const count = await applyBackup(await pullSettingsBackup());
+      const data = await pullSettingsBackup();
+      const backup = settingsBackupFrom(data);
+      const count = await applyBackup(data);
+      await markSynced(backup.exportedAt);
       setStatus(
         count === null
           ? "Restored settings from the server. Your API key was kept."
@@ -486,6 +560,8 @@
     version = chrome.runtime.getManifest().version;
     fill(await getSettings());
     await renderRegistries();
+    const note = await syncSettings();
+    if (note) setStatus(note, "ok");
   }
 
   function openSettings(): void {
@@ -610,10 +686,12 @@
       hidden={tab !== "backup"}
     >
       <BackupPanel
+        {autoSync}
         onexport={() => guard(exportSettings)}
         onimport={(file) => guard(() => importSettings(file))}
         onsyncpush={() => guard(pushBackup)}
         onsyncpull={() => guard(pullBackup)}
+        onautosync={(value) => guard(() => setAutoSync(value))}
         {syncing}
       />
     </div>

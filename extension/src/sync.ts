@@ -16,10 +16,17 @@ export const SETTINGS_EXTERNAL_ID = "mem2-extension/settings";
 /** The backup format version, independent of the build version. */
 export const SETTINGS_BACKUP_VERSION = 3;
 
+/** Local marker for the server revision this profile last wrote or applied. */
+const SYNC_STATE_KEY = "mem2.sync";
+
+interface SyncState {
+  at: string;
+}
+
 export interface SettingsBackup {
   version: number;
   exportedAt: string;
-  settings: Omit<Settings, "apiKey">;
+  settings: Omit<Settings, "apiKey" | "autoSync">;
   registries: Registry[];
 }
 
@@ -33,8 +40,9 @@ export function settingsBackup(settings: Settings, registries: Registry[]): Sett
   return {
     version: SETTINGS_BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
-    // The key is profile-specific. Excluding it also keeps the stored document
-    // readable without exposing a credential to anyone who can list documents.
+    // The key and the sync switch are profile-specific. Excluding the key also
+    // keeps the stored document readable without exposing a credential to
+    // anyone who can list documents.
     settings: {
       serverUrl: settings.serverUrl,
       autoCapture: settings.autoCapture,
@@ -48,6 +56,19 @@ export function settingsBackup(settings: Settings, registries: Registry[]): Sett
 
 async function authHeaders(settings: Settings): Promise<Record<string, string>> {
   return settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {};
+}
+
+/** The `exportedAt` of the last backup this profile wrote or applied. */
+export async function readSyncedAt(): Promise<string> {
+  const stored = await chrome.storage.local.get(SYNC_STATE_KEY);
+  const state = stored[SYNC_STATE_KEY] as Partial<SyncState> | undefined;
+  return state && typeof state.at === "string" ? state.at : "";
+}
+
+/** Remember that local settings now match this server revision. */
+export async function markSynced(at: string): Promise<void> {
+  if (!at) return;
+  await chrome.storage.local.set({ [SYNC_STATE_KEY]: { at } });
 }
 
 async function errorMessage(response: Response): Promise<string> {
@@ -80,7 +101,8 @@ async function errorMessage(response: Response): Promise<string> {
 export async function pushSettingsBackup(): Promise<string> {
   const settings = await getSettings();
   const registries = await readRegistries();
-  const body = JSON.stringify(settingsBackup(settings, registries));
+  const backup = settingsBackup(settings, registries);
+  const body = JSON.stringify(backup);
   const response = await fetch(`${settings.serverUrl}/documents`, {
     method: "POST",
     headers: {
@@ -99,17 +121,30 @@ export async function pushSettingsBackup(): Promise<string> {
   if (!response.ok) throw new Error(await errorMessage(response));
 
   const result: any = await response.json().catch(() => ({}));
+  await markSynced(backup.exportedAt);
   return String(result.status || "stored");
 }
 
 /**
- * Read the settings document back from the server.
+ * Upload the current settings when automatic sync is on and a key is set.
+ * Returns whether a backup was actually sent.
+ */
+export async function autoPushSettings(): Promise<boolean> {
+  const settings = await getSettings();
+  if (!settings.autoSync || !settings.apiKey) return false;
+  await pushSettingsBackup();
+  return true;
+}
+
+/**
+ * Read the settings document back from the server, or null when the server has
+ * no backup yet.
  *
  * The list endpoint is filtered by `external_id`, so this never depends on the
  * document being the newest item or on a URL match. The body is returned as
  * parsed JSON; callers validate it before replacing local settings.
  */
-export async function pullSettingsBackup(): Promise<unknown> {
+export async function pullSettingsBackupIfPresent(): Promise<unknown | null> {
   const settings = await getSettings();
   const headers = await authHeaders(settings);
   const query = new URLSearchParams({
@@ -122,9 +157,7 @@ export async function pullSettingsBackup(): Promise<unknown> {
   if (!listing.ok) throw new Error(await errorMessage(listing));
   const page: any = await listing.json();
   const first = page && Array.isArray(page.documents) ? page.documents[0] : null;
-  if (!first || !first.id) {
-    throw new Error("No settings backup was found on this server.");
-  }
+  if (!first || !first.id) return null;
 
   const response = await fetch(`${settings.serverUrl}/documents/${first.id}`, {
     headers,
@@ -138,6 +171,17 @@ export async function pullSettingsBackup(): Promise<unknown> {
       cause: error,
     });
   }
+}
+
+/**
+ * Read the settings document back from the server.
+ *
+ * Throws when there is no backup so a manual Restore can say so.
+ */
+export async function pullSettingsBackup(): Promise<unknown> {
+  const data = await pullSettingsBackupIfPresent();
+  if (data === null) throw new Error("No settings backup was found on this server.");
+  return data;
 }
 
 /** Parse a backup from either the server or an exported file. */
