@@ -17,6 +17,7 @@ use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
 use mem2::retention::Worker as RetentionWorker;
 use mem2::sqlite::{self, SqliteStore};
+use mem2::summary::{ChatClient, Worker as SummaryWorker};
 use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
 
@@ -66,16 +67,16 @@ async fn main() -> Result<()> {
         );
     }
 
-    // Same reasoning for tags: a document claimed before a crash would otherwise
-    // stay `running` and never be picked up again.
-    let requeued_tags = store
-        .reset_running_tags()
+    // Same reasoning for document jobs: a job claimed before a crash would
+    // otherwise stay `running` and never be picked up again.
+    let requeued_jobs = store
+        .reset_running_jobs()
         .await
-        .context("requeue interrupted tags")?;
-    if requeued_tags > 0 {
+        .context("requeue interrupted jobs")?;
+    if requeued_jobs > 0 {
         tracing::info!(
-            documents = requeued_tags,
-            "requeued documents left running by the previous process"
+            jobs = requeued_jobs,
+            "requeued document jobs left running by the previous process"
         );
     }
 
@@ -172,6 +173,27 @@ async fn main() -> Result<()> {
         tracing::info!("tagging disabled by MEM2_TAGGING");
     } else {
         tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
+    }
+
+    // Summaries share the key and go through the proxy's chat-completions
+    // endpoint. Like tagging they are a convenience: without a key the service
+    // still captures and searches, and the summary jobs stay pending.
+    if cfg.summary && cfg.embeddings_available() {
+        match ChatClient::new(&cfg) {
+            Ok(source) => {
+                let worker =
+                    SummaryWorker::new(source, store.clone(), cfg.clone(), shutdown_rx.clone());
+                tokio::spawn(worker.run());
+                tracing::info!("summary worker started");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not build the summary client; summaries are disabled");
+            }
+        }
+    } else if !cfg.summary {
+        tracing::info!("summaries disabled by MEM2_SUMMARY");
+    } else {
+        tracing::warn!("OPENAI_API_KEY is not set: summaries are disabled");
     }
 
     // Retention is cheap when there are no rules (one indexed query per tick) and

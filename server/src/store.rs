@@ -23,26 +23,48 @@ pub const STATUS_EMBEDDED: &str = "embedded";
 pub const STATUS_FAILED: &str = "failed";
 pub const STATUS_DEAD: &str = "dead";
 
-/// Tagging queue states. A document starts `pending`; the tag worker takes it to
-/// `running`, then `done` or back to `failed` for a later attempt, and finally
-/// `dead` when the attempt budget is spent. `skipped` is reserved for a document
-/// that is explicitly not taggable (currently unused, but it keeps the state set
-/// closed and readable in the database).
-pub const TAG_PENDING: &str = "pending";
-pub const TAG_RUNNING: &str = "running";
-pub const TAG_DONE: &str = "done";
-pub const TAG_FAILED: &str = "failed";
-pub const TAG_DEAD: &str = "dead";
-pub const TAG_SKIPPED: &str = "skipped";
+/// Document job kinds. A job is one background stage for one document; adding a
+/// stage is a new kind, not another set of columns on `document`.
+pub const JOB_TAG: &str = "tag";
+pub const JOB_SUMMARY: &str = "summary";
 
-/// Attempts before a document's tags are abandoned.
-pub const TAG_MAX_ATTEMPTS: i64 = 5;
+/// Document job states. A job starts `pending`; a worker takes it to `running`,
+/// then `done` or back to `failed` for a later attempt, and finally `dead` when
+/// the attempt budget is spent. `skipped` marks a document that is explicitly not
+/// eligible for the stage (a verbatim capture, for tagging).
+pub const JOB_PENDING: &str = "pending";
+pub const JOB_RUNNING: &str = "running";
+pub const JOB_DONE: &str = "done";
+pub const JOB_FAILED: &str = "failed";
+pub const JOB_DEAD: &str = "dead";
+pub const JOB_SKIPPED: &str = "skipped";
 
-/// Delay before the next tagging attempt: 30 s, 2 min, 10 min, 30 min. The fifth
-/// failure is terminal. These are intentionally less aggressive than the embedding
+/// Attempts before a job is abandoned.
+pub const JOB_MAX_ATTEMPTS: i64 = 5;
+
+/// Delay before the next attempt: 30 s, 2 min, 10 min, 30 min. The fifth failure
+/// is terminal. These are intentionally less aggressive than the embedding
 /// retries: tags are a convenience, and a decisions endpoint that is down should
 /// not consume the small box's request budget all afternoon.
-pub const TAG_BACKOFF_SECS: [i64; 4] = [30, 120, 600, 1_800];
+pub const JOB_BACKOFF_SECS: &[i64] = &[30, 120, 600, 1_800];
+
+/// The retry policy for one job kind. Future kinds (description, extraction) can
+/// carry a different budget without touching the queue machinery.
+#[derive(Debug, Clone, Copy)]
+pub struct JobPolicy {
+    pub max_attempts: i64,
+    pub backoff_secs: &'static [i64],
+}
+
+pub fn job_policy(kind: &str) -> Result<JobPolicy> {
+    match kind {
+        JOB_TAG | JOB_SUMMARY => Ok(JobPolicy {
+            max_attempts: JOB_MAX_ATTEMPTS,
+            backoff_secs: JOB_BACKOFF_SECS,
+        }),
+        other => Err(anyhow!("unknown document job kind {other:?}")),
+    }
+}
 
 /// The identity static-token requests map to. The schema inserts this row
 /// explicitly, so the id is stable.
@@ -609,6 +631,10 @@ pub struct Doc {
     pub embedded: bool,
     /// How much of the document is still stored.
     pub storage_tier: StorageTier,
+    /// Two-sentence preview written by the summary worker. Small enough to keep
+    /// at every tier, and the only readable text left once a document is
+    /// `semantic` or `stub`.
+    pub summary: Option<String>,
     /// Labels attached by the background tag worker. Empty while tagging is
     /// pending, disabled, or has failed.
     pub tags: Vec<Tag>,
@@ -635,6 +661,7 @@ pub struct DocBody {
     pub embedded_count: i64,
     pub embedded: bool,
     pub storage_tier: StorageTier,
+    pub summary: Option<String>,
     pub tags: Vec<Tag>,
 }
 
@@ -711,8 +738,8 @@ pub struct NewDoc<'a> {
 /// deliberately not updated: it stays the time the memory was first captured.
 ///
 /// `processing: verbatim` writes no FTS row and no chunks, zeroes the word count
-/// and parks the tag worker at `skipped`. That is what "no indexing" means in one
-/// place; the result carries `embedded = true` vacuously (0 of 0).
+/// and parks both background stages at `skipped`. That is what "no indexing"
+/// means in one place; the result carries `embedded = true` vacuously (0 of 0).
 pub fn insert_rows(
     tx: &Connection,
     id: &str,
@@ -721,9 +748,9 @@ pub fn insert_rows(
     chunks: &[Chunk],
 ) -> Result<()> {
     let now = time::now_iso();
-    let (words, tag_state) = match doc.processing {
-        Processing::Prose => (crate::chunk::word_count(doc.body) as i64, TAG_PENDING),
-        Processing::Verbatim => (0, TAG_SKIPPED),
+    let (words, job_status) = match doc.processing {
+        Processing::Prose => (crate::chunk::word_count(doc.body) as i64, JOB_PENDING),
+        Processing::Verbatim => (0, JOB_SKIPPED),
     };
 
     // A refresh replaces the body, so every label derived from the old text is no
@@ -735,8 +762,8 @@ pub fn insert_rows(
     tx.execute(
         "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, storage_tier, tag_state)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full', ?14)
+                               chunk_count, embedded_count, storage_tier, summary)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full', NULL)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
            user_id        = excluded.user_id,
@@ -753,10 +780,7 @@ pub fn insert_rows(
            chunk_count    = excluded.chunk_count,
            embedded_count = 0,
            storage_tier   = 'full',
-           tag_state      = excluded.tag_state,
-           tag_attempts   = 0,
-           tag_after      = NULL,
-           tag_error      = NULL",
+           summary        = NULL",
         params![
             id,
             seq,
@@ -771,10 +795,28 @@ pub fn insert_rows(
             now,
             words,
             chunks.len() as i64,
-            tag_state,
         ],
     )
     .context("insert document row")?;
+
+    // A refresh replaces the body, so every result derived from the old text —
+    // labels, preview — is no longer true. Resetting the jobs here (inside the
+    // capture transaction) means each worker's body-hash guard is a second line
+    // of defence, not the only one.
+    for kind in [JOB_TAG, JOB_SUMMARY] {
+        tx.execute(
+            "INSERT INTO document_job (document_id, kind, status, attempts)
+             VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT (document_id, kind) DO UPDATE SET
+               status       = excluded.status,
+               attempts     = 0,
+               next_attempt = NULL,
+               error        = NULL,
+               body_hash    = NULL",
+            params![id, kind, job_status],
+        )
+        .with_context(|| format!("reset {kind} job"))?;
+    }
 
     if doc.processing == Processing::Prose {
         // FTS5 (like every virtual table) rejects `ON CONFLICT`: SQLite answers
@@ -1178,7 +1220,7 @@ pub fn list_documents(
     let mut sql = String::from(
         "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                 d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
-                d.storage_tier
+                d.storage_tier, d.summary
          FROM document d
          WHERE d.user_id = ?1
            AND (?2 IS NULL OR d.domain = ?2)
@@ -1267,6 +1309,7 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
         embedded_count,
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+        summary: r.get(13)?,
         tags: Vec::new(),
     })
 }
@@ -1276,7 +1319,7 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
         .query_row(
             "SELECT id, seq, body, body_z, title, url, external_id, domain, source_type,
                     captured_at, updated_at, word_count, chunk_count, embedded_count,
-                    storage_tier
+                    storage_tier, summary
              FROM document WHERE id = ?1 AND user_id = ?2",
             params![id, user_id],
             |r| {
@@ -1304,6 +1347,7 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
                     embedded_count,
                     embedded: embedded_count == chunk_count,
                     storage_tier,
+                    summary: r.get(15)?,
                     tags: Vec::new(),
                 })
             },
@@ -1498,6 +1542,18 @@ pub fn set_tier(
             delete_chunk_rows(&tx, id)?;
         }
     }
+    // A summary needs the text. Once the text is gone the job can never run, so
+    // mark it skipped instead of leaving a pending row the worker will never see.
+    // A claim already in flight is left alone: its result is still valid, and its
+    // hash guard is checked by `finish_summary`.
+    if matches!(target, StorageTier::Semantic | StorageTier::Stub) {
+        tx.execute(
+            "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
+             WHERE document_id = ?1 AND kind = ?2 AND status IN ('pending', 'failed')",
+            params![id, JOB_SUMMARY],
+        )
+        .context("skip summary job without text")?;
+    }
     tx.commit().context("commit tier change")?;
     Ok(Some(target))
 }
@@ -1645,10 +1701,11 @@ pub fn list_tags(conn: &Connection, user_id: i64) -> Result<Vec<TagCount>> {
     rows.collect::<Result<_, _>>().context("collect tag counts")
 }
 
-/// A document the tag worker has claimed.
+/// A document job a worker has claimed.
 #[derive(Debug, Clone)]
-pub struct PendingTag {
+pub struct PendingJob {
     pub document_id: String,
+    pub kind: String,
     pub user_id: i64,
     pub body: String,
     pub body_hash: String,
@@ -1794,62 +1851,98 @@ pub fn replace_tag_kinds(conn: &Connection, user_id: i64, kinds: &[TagKind]) -> 
     Ok(())
 }
 
-/// Atomically selects and claims up to `limit` documents that need tags.
+/// Atomically selects and claims up to `limit` jobs of one kind.
 ///
-/// The claim is a transaction so two workers (there is only one today, but the
-/// queue is in the database) cannot pick the same document. `tag_attempts` is
+/// The claim is a transaction so two workers (there is only one per kind today,
+/// but the queue is in the database) cannot pick the same row. `attempts` is
 /// incremented here, not on failure, so a process that dies mid-call still counts
-/// the attempt against the document once the next start requeues it.
-pub fn claim_tags(conn: &Connection, limit: usize) -> Result<Vec<PendingTag>> {
+/// the attempt against the job once the next start requeues it.
+///
+/// Only `full` documents are claimed: the text-derived stages need the body, and
+/// a discarded tier has none. The claim also snapshots `body_hash` onto the job,
+/// which is what lets finish/fail reject a result for a body that has since been
+/// refreshed.
+pub fn claim_jobs(conn: &Connection, kind: &str, limit: usize) -> Result<Vec<PendingJob>> {
     let now = time::now_iso();
-    let tx = conn.unchecked_transaction().context("begin tag claim")?;
+    let tx = conn.unchecked_transaction().context("begin job claim")?;
 
     let mut stmt = tx
         .prepare(
-            "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
-             WHERE tag_state IN ('pending', 'failed')
-               AND storage_tier = 'full'
-               AND (tag_after IS NULL OR tag_after <= ?1)
-             ORDER BY seq DESC LIMIT ?2",
+            "SELECT j.document_id, j.kind, d.user_id, d.body, d.body_hash, d.title, d.url,
+                    j.attempts
+             FROM document_job j JOIN document d ON d.id = j.document_id
+             WHERE j.kind = ?1
+               AND j.status IN (?2, ?3)
+               AND d.storage_tier = 'full'
+               AND (j.next_attempt IS NULL OR j.next_attempt <= ?4)
+             ORDER BY d.seq DESC LIMIT ?5",
         )
-        .context("prepare tag claim")?;
-    let found: Vec<PendingTag> = stmt
-        .query_map(params![now, limit as i64], |r| {
-            Ok(PendingTag {
-                document_id: r.get(0)?,
-                user_id: r.get(1)?,
-                body: r.get(2)?,
-                body_hash: r.get(3)?,
-                title: r.get(4)?,
-                url: r.get(5)?,
-                attempts: r.get::<_, i64>(6)? + 1,
-            })
-        })
-        .context("read tag queue")?
+        .context("prepare job claim")?;
+    let found: Vec<PendingJob> = stmt
+        .query_map(
+            params![kind, JOB_PENDING, JOB_FAILED, now, limit as i64],
+            |r| {
+                Ok(PendingJob {
+                    document_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    user_id: r.get(2)?,
+                    body: r.get(3)?,
+                    body_hash: r.get(4)?,
+                    title: r.get(5)?,
+                    url: r.get(6)?,
+                    attempts: r.get::<_, i64>(7)? + 1,
+                })
+            },
+        )
+        .context("read job queue")?
         .collect::<Result<_, _>>()
-        .context("collect tag queue")?;
+        .context("collect job queue")?;
     drop(stmt);
 
     let mut claim = tx
-        .prepare("UPDATE document SET tag_state = 'running', tag_attempts = tag_attempts + 1 WHERE id = ?1")
-        .context("prepare tag claim update")?;
-    for doc in &found {
+        .prepare(
+            "UPDATE document_job
+                SET status = ?3, attempts = attempts + 1, body_hash = ?4
+              WHERE document_id = ?1 AND kind = ?2",
+        )
+        .context("prepare job claim update")?;
+    for job in &found {
         claim
-            .execute(params![doc.document_id])
-            .with_context(|| format!("claim document {}", doc.document_id))?;
+            .execute(params![
+                job.document_id,
+                job.kind,
+                JOB_RUNNING,
+                job.body_hash
+            ])
+            .with_context(|| format!("claim {} job of {}", job.kind, job.document_id))?;
     }
     drop(claim);
-    tx.commit().context("commit tag claim")?;
+    tx.commit().context("commit job claim")?;
     Ok(found)
 }
 
-/// Stores the tags of a claimed document, unless its body changed while the
-/// decisions call was in flight.
+/// Marks a claimed job done, unless the claimed body is gone.
 ///
-/// The `body_hash` and `tag_state = 'running'` conditions are the race guard: a
-/// capture that refreshed the document has already reset it to `pending` and
-/// cleared its old tags, and this call must not resurrect them. Returns `false`
-/// when the guard rejected the write.
+/// The `body_hash` and `status = 'running'` conditions are the race guard: a
+/// capture that refreshed the document has already reset the job and cleared the
+/// artifacts derived from the old body, and this call must not resurrect them.
+fn finish_job(conn: &Connection, document_id: &str, kind: &str, body_hash: &str) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE document_job SET status = ?1, next_attempt = NULL, error = NULL,
+                                     body_hash = NULL
+             WHERE document_id = ?2 AND kind = ?3 AND body_hash = ?4 AND status = 'running'
+               AND EXISTS (SELECT 1 FROM document d
+                            WHERE d.id = ?2 AND d.body_hash = ?4)",
+            params![JOB_DONE, document_id, kind, body_hash],
+        )
+        .context("mark job done")?;
+    Ok(changed > 0)
+}
+
+/// Stores the tags of a claimed document, unless its body changed while the
+/// decisions call was in flight. Returns `false` when the guard rejected the
+/// write.
 pub fn finish_tags(
     conn: &Connection,
     document_id: &str,
@@ -1857,14 +1950,8 @@ pub fn finish_tags(
     tags: &[Tag],
 ) -> Result<bool> {
     let tx = conn.unchecked_transaction().context("begin tag finish")?;
-    let changed = tx
-        .execute(
-            "UPDATE document SET tag_state = 'done', tag_after = NULL, tag_error = NULL
-             WHERE id = ?1 AND body_hash = ?2 AND tag_state = 'running'",
-            params![document_id, body_hash],
-        )
-        .context("mark document tagged")?;
-    if changed == 0 {
+    let changed = finish_job(&tx, document_id, JOB_TAG, body_hash)?;
+    if !changed {
         tx.commit().context("commit skipped tag finish")?;
         return Ok(false);
     }
@@ -1893,42 +1980,74 @@ pub fn finish_tags(
     Ok(true)
 }
 
-/// Records a failed tagging attempt and schedules the next one, or marks the
-/// document `dead` once the attempt budget is spent.
-pub fn fail_tags(
+/// Stores a claimed document's summary, unless its body changed while the model
+/// call was in flight. Returns `false` when the guard rejected the write.
+///
+/// The summary lives on `document` rather than on the job row: it outlives the
+/// job, survives every tier move, and is what search shows once the body is gone.
+pub fn finish_summary(
     conn: &Connection,
     document_id: &str,
+    body_hash: &str,
+    summary: &str,
+) -> Result<bool> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin summary finish")?;
+    if !finish_job(&tx, document_id, JOB_SUMMARY, body_hash)? {
+        tx.commit().context("commit skipped summary finish")?;
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE document SET summary = ?2 WHERE id = ?1",
+        params![document_id, summary],
+    )
+    .context("store document summary")?;
+    tx.commit().context("commit summary finish")?;
+    Ok(true)
+}
+
+/// Records a failed attempt and schedules the next one, or marks the job `dead`
+/// once the attempt budget is spent.
+pub fn fail_job(
+    conn: &Connection,
+    document_id: &str,
+    kind: &str,
     body_hash: &str,
     attempts: i64,
     error: &str,
 ) -> Result<()> {
-    let dead = attempts >= TAG_MAX_ATTEMPTS;
-    let state = if dead { TAG_DEAD } else { TAG_FAILED };
+    let policy = job_policy(kind)?;
+    let dead = attempts >= policy.max_attempts;
+    let state = if dead { JOB_DEAD } else { JOB_FAILED };
     let after = if dead {
         None
     } else {
-        let index = (attempts - 1).clamp(0, TAG_BACKOFF_SECS.len() as i64 - 1) as usize;
-        Some(time::in_secs(TAG_BACKOFF_SECS[index]))
+        let index = (attempts - 1).clamp(0, policy.backoff_secs.len() as i64 - 1) as usize;
+        Some(time::in_secs(policy.backoff_secs[index]))
     };
     conn.execute(
-        "UPDATE document SET tag_state = ?1, tag_after = ?2, tag_error = ?3
-         WHERE id = ?4 AND body_hash = ?5 AND tag_state = 'running'",
-        params![state, after, error, document_id, body_hash],
+        "UPDATE document_job SET status = ?1, next_attempt = ?2, error = ?3,
+                                 body_hash = NULL
+         WHERE document_id = ?4 AND kind = ?5 AND body_hash = ?6 AND status = 'running'
+           AND EXISTS (SELECT 1 FROM document d
+                        WHERE d.id = ?4 AND d.body_hash = ?6)",
+        params![state, after, error, document_id, kind, body_hash],
     )
-    .context("record tag failure")?;
+    .context("record job failure")?;
     Ok(())
 }
 
-/// Requeues documents a previous process left `running`. Called at startup, like
+/// Requeues jobs a previous process left `running`. Called at startup, like
 /// `reset_running` for chunks: the claim transaction may have committed and then
-/// the process died before the decisions call returned.
-pub fn reset_running_tags(conn: &Connection) -> Result<usize> {
+/// the process died before the upstream call returned.
+pub fn reset_running_jobs(conn: &Connection) -> Result<usize> {
     conn.execute(
-        "UPDATE document SET tag_state = 'failed', tag_after = NULL
-         WHERE tag_state = 'running'",
+        "UPDATE document_job SET status = 'failed', next_attempt = NULL
+         WHERE status = 'running'",
         [],
     )
-    .context("requeue interrupted tags")
+    .context("requeue interrupted jobs")
 }
 
 /// One user's retention rules, oldest first, with a stable order for the UI.

@@ -22,7 +22,7 @@
 use crate::config::Config;
 use crate::embed::{redact, trunc};
 use crate::persistence::Store;
-use crate::store::{PendingTag, Tag};
+use crate::store::{JOB_TAG, PendingJob, Tag};
 use crate::taxonomy::{self, TagKind};
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
@@ -37,7 +37,7 @@ const IDLE_SLEEP: Duration = Duration::from_secs(2);
 const BUSY_SLEEP: Duration = Duration::from_millis(250);
 
 /// The worker logs the upstream error but never the document text; this is the
-/// maximum error length stored in `document.tag_error`.
+/// maximum error length stored in `document_job.error`.
 const MAX_ERROR_CHARS: usize = 300;
 
 /// Provider answers after parsing: question name → chosen label.
@@ -176,7 +176,7 @@ pub fn questions(kinds: &[TagKind]) -> serde_json::Value {
 
 /// The state sent with the questions: enough context to classify, capped so a
 /// pasted book does not become a multi-megabyte decisions request.
-pub fn state(doc: &PendingTag, max_chars: usize) -> serde_json::Value {
+pub fn state(doc: &PendingJob, max_chars: usize) -> serde_json::Value {
     let text: String = doc.body.chars().take(max_chars).collect();
     let mut state = serde_json::json!({ "text": text });
     if let Some(title) = &doc.title {
@@ -272,7 +272,7 @@ impl<D: DecisionSource> Worker<D> {
 
     /// Claims and processes at most one document. Returns 1 when tags were stored.
     pub async fn tick(&self) -> Result<usize> {
-        let claimed: Vec<PendingTag> = self.store.claim_tags(1).await?;
+        let claimed: Vec<PendingJob> = self.store.claim_jobs(JOB_TAG.to_string(), 1).await?;
         let mut stored = 0;
 
         for doc in claimed {
@@ -318,11 +318,12 @@ impl<D: DecisionSource> Worker<D> {
         Ok(stored)
     }
 
-    async fn fail(&self, doc: &PendingTag, error: &anyhow::Error) -> Result<()> {
+    async fn fail(&self, doc: &PendingJob, error: &anyhow::Error) -> Result<()> {
         let message = redact(&trunc(&format!("{error:#}"), MAX_ERROR_CHARS));
         self.store
-            .fail_tags(
+            .fail_job(
                 doc.document_id.clone(),
+                doc.kind.clone(),
                 doc.body_hash.clone(),
                 doc.attempts,
                 message.clone(),
@@ -394,6 +395,12 @@ mod tests {
             "INSERT INTO document (id, seq, user_id, body, body_hash, title, captured_at, updated_at, chunk_count)
              VALUES (?1, 1, 1, ?2, 'hash-1', 'Title', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1)",
             rusqlite::params![id, text],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO document_job (document_id, kind, status, attempts)
+             VALUES (?1, 'tag', 'pending', 0)",
+            rusqlite::params![id],
         )
         .unwrap();
         (shared(conn), id)
@@ -489,7 +496,8 @@ mod tests {
 
         let (state, attempts): (String, i64) = with_conn(&db, move |c| {
             Ok(c.query_row(
-                "SELECT tag_state, tag_attempts FROM document WHERE id = ?1",
+                "SELECT status, attempts FROM document_job
+                 WHERE document_id = ?1 AND kind = 'tag'",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?)
@@ -555,7 +563,8 @@ mod tests {
         assert_eq!(worker.tick().await.unwrap(), 0);
         let (state, attempts, after): (String, i64, Option<String>) = with_conn(&db, move |c| {
             Ok(c.query_row(
-                "SELECT tag_state, tag_attempts, tag_after FROM document WHERE id = ?1",
+                "SELECT status, attempts, next_attempt FROM document_job
+                 WHERE document_id = ?1 AND kind = 'tag'",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?)
@@ -575,7 +584,9 @@ mod tests {
         let _worker = Worker::new(fake, sqlite_store(db.clone()), cfg(), rx);
 
         // Simulate a capture refresh between claim and write.
-        let claimed = with_conn(&db, |c| store::claim_tags(c, 1)).await.unwrap();
+        let claimed = with_conn(&db, |c| store::claim_jobs(c, JOB_TAG, 1))
+            .await
+            .unwrap();
         assert_eq!(claimed.len(), 1);
         with_conn(&db, |c| {
             c.execute(

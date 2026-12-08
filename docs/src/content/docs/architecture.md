@@ -79,7 +79,7 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 6`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 9`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -87,8 +87,9 @@ current build creates; it is not a record of every historical iteration. The
 growing with corpus size (see [benchmark](/benchmark/)). Migration 4 adds
 `document.external_id` and a unique partial index on `(user_id, external_id)`,
 backfilling only the newest row per URL so pre-dedupe duplicates cannot collide.
-Migration 5 adds the storage tiers (see below); migration 6 adds
-`retention_rule`.
+Migration 5 adds the storage tiers (see below); 6 adds `retention_rule`; 7 adds
+`user.retention_seeded`; 8 moves the tag queue from columns on `document` to
+`document_job`; 9 adds `document.summary` and queues the `summary` stage.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -108,11 +109,15 @@ recapture are identical on both backends.
   `seq` is a monotonic integer from the `sequence` table and is **the join key**
   used as both the FTS5 rowid and vec0's `document_seq`. `body_hash`, `captured_at`
   and `domain` are indexed for identity and filter paths, and a unique partial
-  index on `(user_id, external_id)` makes a client key one document. The tag columns
-  (`tag_state`, `tag_attempts`, `tag_after`, `tag_error`) live here too: tagging is
-  one queue row per document, and `(tag_state, tag_after)` is its index.
-  `storage_tier` names how much is kept; `body_z` holds the gzipped body of an
-  `archived` document, so `body` can be empty without losing the text.
+  index on `(user_id, external_id)` makes a client key one document. `storage_tier`
+  names how much is kept; `body_z` holds the gzipped body of an `archived`
+  document, so `body` can be empty without losing the text. `summary` is the
+  one-line preview written while the body was available; it stays at every tier.
+- `document_job` — one queue row per `(document_id, kind)`: `status`, `attempts`,
+  `next_attempt`, `error` and the `body_hash` claimed for the stage. Tagging is
+  kind `tag`; a future stage is another kind rather than another four columns on
+  `document`. `(kind, status, next_attempt)` is the claim index, and the FK
+  cascades on delete.
 - `retention_rule` — one row per user rule: a name, `after_days`, a target tier,
   a JSON `filters` object in the same shape as `/search`, and an `enabled` flag.
   `(user_id, enabled)` is indexed because the worker only asks for users that have
@@ -239,8 +244,8 @@ reason this service fits a 1 GB box (no crawler, no headless browser).
    cuts), insert `document` + `chunk` rows + one FTS row keyed by `seq`, all inside
    one transaction together with the idempotency record. A retry after a crash can
    therefore never see half a capture. A refresh also clears the document's tags and
-   resets `tag_state = 'pending'`, because labels for the old body are no longer true.
-   `verbatim` writes the document row only, sets `tag_state = 'skipped'`,
+   resets the `tag` job to `pending`, because labels for the old body are no longer
+   true. `verbatim` writes the document row only, marks the `tag` job `skipped`,
    `word_count = 0` and creates no chunk or FTS row, so it has no search surface.
 5. `state.wake.notify_one()` when the capture queued new chunks (a replay, a duplicate
    or a verbatim write queued none), so the worker starts a batch immediately instead
@@ -304,6 +309,11 @@ they live in `document_tag`, which neither leg joins, and matching them in Rust
 keeps all three modes identical. `tags` with `tag_mode=any` needs one of the
 labels; `all` needs every one of them.
 
+Each hit carries both the text around the match (or a chunk preview when only the
+semantic leg found it) and the document's stored `summary`. A document whose text
+is gone has an empty `snippet`; the fallback to `summary` is the client's choice,
+not part of the ranking.
+
 ### Timestamps
 
 Every timestamp is `YYYY-MM-DDTHH:MM:SS.mmmZ`, fixed width, UTC. That makes
@@ -349,11 +359,11 @@ Discover page (`/discover`) shows the results and offers a per-result **Capture*
 button, which is an ordinary `POST /documents` with the result's `content`, `title`
 and `url`.
 
-Tagging is a second background worker on the same runtime. A document starts
-`tag_state = 'pending'`; the worker claims one at a time (`running`, attempts
-incremented in the claim transaction), sends the title, URL and first
-`MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and stores the answers in
-`document_tag`:
+Tagging is a second background worker on the same runtime. A prose capture creates
+a `document_job` row of kind `tag` with `status = 'pending'`; the worker claims one
+at a time (`running`, attempts incremented in the claim transaction), sends the
+title, URL and first `MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and
+stores the answers in `document_tag`:
 
 - one question per kind in the document owner's taxonomy. The built-in seed is
   **topic** (the `MEM2_TOPICS` labels), **durability** (`evergreen`/`ephemeral`)
@@ -364,12 +374,12 @@ Every question is a `choice` with an object `criteria` (variant label →
 description). The answer is validated against the closed set before it is stored;
 an unknown or missing answer for a required kind is a failed attempt, not a new
 label. Optional kinds may be left unanswered. Failures back off `30 s / 2 min /
-10 min / 30 min` and the document is `dead` after 5 attempts. On success the write
+10 min / 30 min` and the job is `dead` after 5 attempts. On success the write
 carries the `body_hash` that was claimed: a capture that refreshed the body in the
-meantime has already reset the document and cleared its tags, and the stale result
+meantime has already reset the job and cleared its tags, and the stale result
 must not resurrect them. Every tagging pass replaces all of the document's labels;
 the taxonomy is the only user-managed vocabulary. At startup
-`store::reset_running_tags` requeues claims interrupted by a crash, just as
+`store::reset_running_jobs` requeues claims interrupted by a crash, just as
 `reset_running` does for chunks.
 
 Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
@@ -377,6 +387,20 @@ Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
 an empty list. The `?tags=` search filter matches a label in any kind and is applied
 after the candidate legs, so it behaves the same in text, semantic and hybrid mode.
 `tag_mode=any|all` chooses whether one label or every label must match.
+
+Summaries are the second job kind on the same queue. A prose capture queues a
+`summary` row next to `tag`; the worker claims only `full` documents (it needs the
+body), sends the title, URL and first `MEM2_SUMMARY_MAX_CHARS` characters to
+`{base}/chat/completions`, collapses the answer to one line and stores it in
+`document.summary` in the same transaction that marks the job done. The same
+claimed-`body_hash` guard applies, so a refresh during the call discards the stale
+answer. Verbatim captures and documents without text start `skipped`; moving to
+`semantic` or `stub` marks a still-pending summary job `skipped`, because the text
+is gone, while a summary already written survives every tier.
+
+A summary is a display fallback, not an index: it is never written to FTS and never
+embedded. `/search` returns it as its own `summary` field beside `snippet`, and the
+client chooses what to show when a hit has no excerpt left.
 
 ## Capture decisions
 

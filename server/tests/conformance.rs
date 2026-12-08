@@ -17,7 +17,7 @@ use mem2::retention;
 use mem2::schema::Expect;
 use mem2::search::{FilterQuery, Filters, SearchQuery, SearchRequest, TagList, TagMode};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{MatchedBy, RetentionRuleDraft, Tag};
+use mem2::store::{JOB_SUMMARY, JOB_TAG, MatchedBy, RetentionRuleDraft, Tag};
 use mem2::taxonomy::{self, TagVariant};
 use mem2::tier::StorageTier;
 use mem2::vec;
@@ -217,7 +217,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
 
     // Tags: the body-hash guard rejects a write for a document that changed
     // underneath the worker, and a requeue lets the next attempt succeed.
-    let tag_claim = store.claim_tags(1).await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim.first().expect("one untagged document");
     assert!(
         !store
@@ -231,8 +231,8 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             )
             .await?
     );
-    store.reset_running_tags().await?;
-    let tag_claim = store.claim_tags(1).await?;
+    store.reset_running_jobs().await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim.first().expect("the failed claim is retried");
     assert!(
         store
@@ -260,6 +260,40 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         )
     );
     assert_eq!(store.list_tags(alice.id).await?.len(), 1);
+
+    // Summaries use the same queue under their own kind, with the same body-hash
+    // guard, and the accepted answer lands on the document row.
+    let summary_claim = store.claim_jobs(JOB_SUMMARY.to_string(), 1).await?;
+    let pending = summary_claim.first().expect("one unsummarised document");
+    assert!(
+        !store
+            .finish_summary(
+                pending.document_id.clone(),
+                "not-the-claimed-hash".into(),
+                "Wrong summary.".into(),
+            )
+            .await?
+    );
+    store.reset_running_jobs().await?;
+    let summary_claim = store.claim_jobs(JOB_SUMMARY.to_string(), 1).await?;
+    let pending = summary_claim.first().expect("the failed claim is retried");
+    assert!(
+        store
+            .finish_summary(
+                pending.document_id.clone(),
+                pending.body_hash.clone(),
+                "A note about sensorless motor control.".into(),
+            )
+            .await?
+    );
+    let doc = store
+        .get_document(alice.id, first.result.id.clone())
+        .await?
+        .expect("the summarised document");
+    assert_eq!(
+        doc.summary.as_deref(),
+        Some("A note about sensorless motor control.")
+    );
 
     // The taxonomy is per user: both start from the configured defaults, and
     // one user's edits do not leak into the other's list.
@@ -319,9 +353,18 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .contains_key(&first.result.id),
         "a recapture clears every label from the old body"
     );
+    assert_eq!(
+        store
+            .get_document(alice.id, first.result.id.clone())
+            .await?
+            .expect("the refreshed document")
+            .summary,
+        None,
+        "a recapture clears the summary of the old body"
+    );
 
     // The next tagging pass writes the new labels.
-    let tag_claim = store.claim_tags(1).await?;
+    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
     let pending = tag_claim
         .first()
         .expect("the refreshed document needs tags");
@@ -788,7 +831,7 @@ async fn tag_filter_conformance(
 
     // Tag the two fixtures through the normal queue, and release any other
     // pending documents this test happened to claim.
-    for claim in store.claim_tags(100).await? {
+    for claim in store.claim_jobs(JOB_TAG.to_string(), 100).await? {
         let Some(index) = ours.iter().position(|id| id == &claim.document_id) else {
             continue;
         };
@@ -815,7 +858,7 @@ async fn tag_filter_conformance(
                 .await?
         );
     }
-    store.reset_running_tags().await?;
+    store.reset_running_jobs().await?;
 
     let ids = |filters: Filters| {
         let store = store.clone();

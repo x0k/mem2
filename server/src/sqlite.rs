@@ -23,7 +23,7 @@ use crate::schema::{
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob,
     RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::TagKind;
@@ -193,6 +193,8 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (5, migration_5),
     (6, migration_6),
     (7, migration_7),
+    (8, migration_8),
+    (9, migration_9),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -445,6 +447,62 @@ fn migration_6(conn: &Connection, _expect: &Expect) -> Result<()> {
 fn migration_7(conn: &Connection, _expect: &Expect) -> Result<()> {
     conn.execute_batch("ALTER TABLE user ADD COLUMN retention_seeded INTEGER NOT NULL DEFAULT 0;")
         .context("add retention seed marker")?;
+    Ok(())
+}
+
+/// Moves the tag queue from four columns on `document` to a `document_job` row
+/// keyed by kind. A second stage (description, extraction) is then a row rather
+/// than another four columns, and each kind keeps its own attempts and backoff.
+///
+/// `running` rows become `failed` with no due time, matching what
+/// `reset_running_jobs` does at startup; every other state is preserved.
+fn migration_8(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE document_job (
+           document_id  TEXT    NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+           kind         TEXT    NOT NULL,
+           status       TEXT    NOT NULL DEFAULT 'pending',
+           attempts     INTEGER NOT NULL DEFAULT 0,
+           next_attempt TEXT,
+           error        TEXT,
+           body_hash    TEXT,
+           PRIMARY KEY (document_id, kind)
+         );
+         CREATE INDEX document_job_queue ON document_job (kind, status, next_attempt);
+         INSERT INTO document_job (document_id, kind, status, attempts, next_attempt, error)
+           SELECT id, 'tag',
+                  CASE WHEN tag_state = 'running' THEN 'failed' ELSE tag_state END,
+                  tag_attempts,
+                  CASE WHEN tag_state = 'running' THEN NULL ELSE tag_after END,
+                  tag_error
+           FROM document;
+         DROP INDEX document_tag_state;
+         ALTER TABLE document DROP COLUMN tag_state;
+         ALTER TABLE document DROP COLUMN tag_attempts;
+         ALTER TABLE document DROP COLUMN tag_after;
+         ALTER TABLE document DROP COLUMN tag_error;",
+    )
+    .context("move tag queue to document_job")?;
+    Ok(())
+}
+
+/// Adds the per-document summary and queues a summary job for documents that
+/// still have text to summarise.
+///
+/// `archived` rows get a `pending` job too even though the worker only claims
+/// `full`: restoring the text makes the job claimable, and a never-restored row
+/// costs nothing. Rows without text (verbatim, `semantic`, `stub`) are `skipped`
+/// so the queue says what happened instead of leaving them pending forever.
+fn migration_9(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN summary TEXT;
+         INSERT INTO document_job (document_id, kind, status)
+           SELECT id, 'summary',
+                  CASE WHEN word_count > 0 AND storage_tier IN ('full', 'archived')
+                       THEN 'pending' ELSE 'skipped' END
+           FROM document;",
+    )
+    .context("add document summaries")?;
     Ok(())
 }
 
@@ -998,9 +1056,9 @@ impl Store for SqliteStore {
         .await
     }
 
-    async fn claim_tags(&self, limit: usize) -> Result<Vec<PendingTag>> {
+    async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
         let db = self.db.clone();
-        sqlite(&db, move |conn| store::claim_tags(conn, limit)).await
+        sqlite(&db, move |conn| store::claim_jobs(conn, &kind, limit)).await
     }
 
     async fn finish_tags(
@@ -1016,23 +1074,37 @@ impl Store for SqliteStore {
         .await
     }
 
-    async fn fail_tags(
+    async fn finish_summary(
         &self,
         document_id: String,
+        body_hash: String,
+        summary: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::finish_summary(conn, &document_id, &body_hash, &summary)
+        })
+        .await
+    }
+
+    async fn fail_job(
+        &self,
+        document_id: String,
+        kind: String,
         body_hash: String,
         attempts: i64,
         error: String,
     ) -> Result<()> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::fail_tags(conn, &document_id, &body_hash, attempts, &error)
+            store::fail_job(conn, &document_id, &kind, &body_hash, attempts, &error)
         })
         .await
     }
 
-    async fn reset_running_tags(&self) -> Result<usize> {
+    async fn reset_running_jobs(&self) -> Result<usize> {
         let db = self.db.clone();
-        sqlite(&db, move |conn| store::reset_running_tags(conn)).await
+        sqlite(&db, move |conn| store::reset_running_jobs(conn)).await
     }
 
     async fn claim_chunks(&self, limit: usize) -> Result<Vec<PendingChunk>> {
@@ -1223,6 +1295,137 @@ mod tests {
             [],
         );
         assert!(duplicate.is_err(), "the partial unique index must hold");
+    }
+
+    #[test]
+    fn migration_8_moves_the_tag_queue_to_document_job() {
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migration_1(&conn, &expect(8)).unwrap();
+        migration_2(&conn, &expect(8)).unwrap();
+        migration_3(&conn, &expect(8)).unwrap();
+        migration_4(&conn, &expect(8)).unwrap();
+        migration_5(&conn, &expect(8)).unwrap();
+        migration_6(&conn, &expect(8)).unwrap();
+        migration_7(&conn, &expect(8)).unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "7").unwrap();
+
+        for (seq, (id, state, attempts, after)) in [
+            ("done", "done", 1, None),
+            ("failed", "failed", 2, Some("2026-01-01T00:00:00Z")),
+            ("running", "running", 3, Some("2026-01-01T00:00:00Z")),
+            ("skipped", "skipped", 0, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at,
+                                       tag_state, tag_attempts, tag_after)
+                 VALUES (?1, ?2, 1, 'x', 'h', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z', ?3, ?4, ?5)",
+                rusqlite::params![id, seq as i64 + 1, state, attempts, after],
+            )
+            .unwrap();
+        }
+
+        migrate(&conn, &expect(8)).unwrap();
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let job = |id: &str| -> (String, i64, Option<String>) {
+            conn.query_row(
+                "SELECT status, attempts, next_attempt FROM document_job
+                 WHERE document_id = ?1 AND kind = 'tag'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(job("done"), ("done".into(), 1, None));
+        assert_eq!(
+            job("failed"),
+            ("failed".into(), 2, Some("2026-01-01T00:00:00Z".into()))
+        );
+        // A claim interrupted by the upgrade is retried immediately, matching
+        // `reset_running_jobs`.
+        assert_eq!(job("running"), ("failed".into(), 3, None));
+        assert_eq!(job("skipped"), ("skipped".into(), 0, None));
+
+        assert!(
+            conn.prepare("SELECT tag_state FROM document").is_err(),
+            "the old tag columns are gone"
+        );
+    }
+
+    #[test]
+    fn migration_9_adds_summaries_and_queues_them_only_where_text_exists() {
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (version, migration) in [
+            (1, migration_1 as Migration),
+            (2, migration_2),
+            (3, migration_3),
+            (4, migration_4),
+            (5, migration_5),
+            (6, migration_6),
+            (7, migration_7),
+            (8, migration_8),
+        ] {
+            migration(&conn, &expect(8)).unwrap_or_else(|e| panic!("migration {version}: {e:#}"));
+        }
+        conn.pragma_update(None, "user_version", 8).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "8").unwrap();
+
+        for (seq, (id, words, tier)) in [
+            ("prose", 10, "full"),
+            ("archived", 10, "archived"),
+            ("verbatim", 0, "full"),
+            ("semantic", 10, "semantic"),
+            ("stub", 10, "stub"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at,
+                                       word_count, storage_tier)
+                 VALUES (?1, ?2, 1, 'x', 'h', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z', ?3, ?4)",
+                rusqlite::params![id, seq as i64 + 1, words, tier],
+            )
+            .unwrap();
+        }
+
+        migrate(&conn, &expect(8)).unwrap();
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let summary_state = |id: &str| -> String {
+            conn.query_row(
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'summary'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // The body is still there, so the summary can be written now (full) or
+        // after a restore (archived).
+        assert_eq!(summary_state("prose"), "pending");
+        assert_eq!(summary_state("archived"), "pending");
+        // No text to summarise.
+        assert_eq!(summary_state("verbatim"), "skipped");
+        assert_eq!(summary_state("semantic"), "skipped");
+        assert_eq!(summary_state("stub"), "skipped");
+
+        let summary: Option<String> = conn
+            .query_row("SELECT summary FROM document WHERE id = 'prose'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(summary, None);
     }
 
     #[test]
