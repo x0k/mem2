@@ -16,6 +16,7 @@ import Clock from "~icons/lucide/clock";
 import DatabaseBackup from "~icons/lucide/database-backup";
 import Download from "~icons/lucide/download";
 import ExternalLink from "~icons/lucide/external-link";
+import Info from "~icons/lucide/info";
 import KeyRound from "~icons/lucide/key-round";
 import Link from "~icons/lucide/link";
 import Loader from "~icons/lucide/loader";
@@ -62,6 +63,7 @@ export const icons = {
   save: Save,
   check: Check,
   failed: Failed,
+  info: Info,
   loading: Loader,
   external: ExternalLink,
   reset: RotateCcw,
