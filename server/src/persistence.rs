@@ -151,6 +151,13 @@ pub trait Store: TextIndex + VectorIndex {
         body_hash: String,
         tags: Vec<Tag>,
     ) -> Result<bool>;
+    /// Finishes a `summary` job and stores the preview on the document.
+    async fn finish_summary(
+        &self,
+        document_id: String,
+        body_hash: String,
+        summary: String,
+    ) -> Result<bool>;
     async fn fail_job(
         &self,
         document_id: String,

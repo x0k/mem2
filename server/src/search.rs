@@ -398,7 +398,13 @@ pub struct Hit {
     /// Which legs found it.
     pub matched: MatchKind,
     /// Text around the match, or a preview of the chunk for a semantic-only hit.
+    /// Empty when no text is left at the document's tier; the client decides
+    /// whether `summary` is a good stand-in for display.
     pub snippet: String,
+    /// Stored preview, if the summary worker has written one. Returned as its own
+    /// field rather than folded into `snippet` so the fallback stays a display
+    /// decision.
+    pub summary: Option<String>,
     /// Cosine distance of the best matching chunk, when the semantic leg contributed.
     pub distance: Option<f64>,
     pub chunk_ordinal: Option<i64>,
@@ -558,13 +564,14 @@ pub async fn run(
             captured_at: doc.captured_at.clone(),
             score,
             matched,
-            // A semantic-only hit on a tier without text has no chunk excerpt;
-            // its title is the only human-readable thing left to show.
+            // The matching passage when the text leg found it, or the best chunk
+            // preview for a semantic-only hit. A document whose text is gone has
+            // neither; `summary` rides alongside for the client to show.
             snippet: candidate
                 .snippet
                 .or_else(|| chunk.map(|c| preview(&c.text)).filter(|s| !s.is_empty()))
-                .or_else(|| doc.title.clone())
                 .unwrap_or_default(),
+            summary: doc.summary.clone(),
             distance: candidate.distance,
             chunk_ordinal: chunk.map(|c| c.ordinal),
             tags: doc.tags.clone(),
@@ -627,6 +634,9 @@ pub struct DocMeta {
     pub(crate) domain: Option<String>,
     pub(crate) source_type: String,
     pub(crate) captured_at: String,
+    /// Preview written by the summary worker; the only readable text left for a
+    /// document whose body and chunk text are gone.
+    pub(crate) summary: Option<String>,
     pub(crate) tags: Vec<crate::store::Tag>,
 }
 
@@ -863,8 +873,8 @@ pub(crate) fn documents(
         .join(", ");
     let owner = seqs.len() + 1;
     let sql = format!(
-        "SELECT id, seq, title, url, external_id, domain, source_type, captured_at FROM document \
-         WHERE seq IN ({placeholders}) AND user_id = ?{owner}"
+        "SELECT id, seq, title, url, external_id, domain, source_type, captured_at, summary
+         FROM document WHERE seq IN ({placeholders}) AND user_id = ?{owner}"
     );
     let mut stmt = conn.prepare(&sql).context("prepare document lookup")?;
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = seqs
@@ -883,6 +893,7 @@ pub(crate) fn documents(
                 domain: r.get(5)?,
                 source_type: r.get(6)?,
                 captured_at: r.get(7)?,
+                summary: r.get(8)?,
                 tags: Vec::new(),
             })
         })
@@ -1556,6 +1567,66 @@ mod tests {
             out.results[0]
         );
         assert!(out.results[0].distance.unwrap() < out.results[1].distance.unwrap());
+    }
+
+    #[test]
+    fn a_tier_without_text_returns_the_summary_separately() {
+        let conn = db();
+        // A semantic-tier document: body and chunk text are gone, the vector and
+        // the stored summary are not.
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, title, source_type,
+                                       captured_at, updated_at, chunk_count, embedded_count,
+                                       storage_tier, summary)
+                 VALUES ('doc-1', 1, 1, '', 'hash-1', 'Cold note', 'note',
+                         '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1, 1,
+                         'semantic', 'A note about magnets.')",
+                [],
+            )
+            .unwrap();
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
+                 VALUES ('doc-1', 1, 0, '', 0, 0, 'embedded')",
+                [],
+            )
+            .unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            1,
+            1,
+            &unit([1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "anything".into(),
+                mode: Some("semantic".into()),
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(
+            &conn,
+            DEFAULT_USER_ID,
+            &request,
+            Some(&unit([1.0, 0.0, 0.0, 0.0])),
+        )
+        .unwrap();
+
+        assert_eq!(out.total, 1);
+        assert_eq!(out.results[0].snippet, "", "there is no text to excerpt");
+        assert_eq!(
+            out.results[0].summary.as_deref(),
+            Some("A note about magnets."),
+            "the summary is the client's fallback, not the server's snippet"
+        );
     }
 
     #[test]

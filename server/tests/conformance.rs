@@ -17,7 +17,7 @@ use mem2::retention;
 use mem2::schema::Expect;
 use mem2::search::{FilterQuery, Filters, SearchQuery, SearchRequest, TagList, TagMode};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{JOB_TAG, MatchedBy, RetentionRuleDraft, Tag};
+use mem2::store::{JOB_SUMMARY, JOB_TAG, MatchedBy, RetentionRuleDraft, Tag};
 use mem2::taxonomy::{self, TagVariant};
 use mem2::tier::StorageTier;
 use mem2::vec;
@@ -261,6 +261,40 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     );
     assert_eq!(store.list_tags(alice.id).await?.len(), 1);
 
+    // Summaries use the same queue under their own kind, with the same body-hash
+    // guard, and the accepted answer lands on the document row.
+    let summary_claim = store.claim_jobs(JOB_SUMMARY.to_string(), 1).await?;
+    let pending = summary_claim.first().expect("one unsummarised document");
+    assert!(
+        !store
+            .finish_summary(
+                pending.document_id.clone(),
+                "not-the-claimed-hash".into(),
+                "Wrong summary.".into(),
+            )
+            .await?
+    );
+    store.reset_running_jobs().await?;
+    let summary_claim = store.claim_jobs(JOB_SUMMARY.to_string(), 1).await?;
+    let pending = summary_claim.first().expect("the failed claim is retried");
+    assert!(
+        store
+            .finish_summary(
+                pending.document_id.clone(),
+                pending.body_hash.clone(),
+                "A note about sensorless motor control.".into(),
+            )
+            .await?
+    );
+    let doc = store
+        .get_document(alice.id, first.result.id.clone())
+        .await?
+        .expect("the summarised document");
+    assert_eq!(
+        doc.summary.as_deref(),
+        Some("A note about sensorless motor control.")
+    );
+
     // The taxonomy is per user: both start from the configured defaults, and
     // one user's edits do not leak into the other's list.
     let defaults = taxonomy::default_tag_kinds(&cfg.topics);
@@ -318,6 +352,15 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .await?
             .contains_key(&first.result.id),
         "a recapture clears every label from the old body"
+    );
+    assert_eq!(
+        store
+            .get_document(alice.id, first.result.id.clone())
+            .await?
+            .expect("the refreshed document")
+            .summary,
+        None,
+        "a recapture clears the summary of the old body"
     );
 
     // The next tagging pass writes the new labels.

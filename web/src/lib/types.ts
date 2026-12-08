@@ -53,6 +53,7 @@ export interface Hit {
   score: number;
   matched: "text" | "semantic" | "both";
   snippet: string;
+  summary: string | null;
   distance: number | null;
   chunk_ordinal: number | null;
   tags: Tag[];
@@ -139,6 +140,7 @@ export interface DocumentBody {
   seq: number;
   body: string | null;
   storage_tier: StorageTier;
+  summary: string | null;
   title: string | null;
   url: string | null;
   external_id: string | null;
@@ -168,6 +170,7 @@ export interface DocumentSummary {
   embedded_count: number;
   embedded: boolean;
   storage_tier: StorageTier;
+  summary: string | null;
   tags: Tag[];
 }
 

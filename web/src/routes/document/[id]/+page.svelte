@@ -174,6 +174,10 @@
       <TagChips tags={doc.tags} />
     </div>
 
+    {#if doc.summary}
+      <p class="text-muted mb-4 text-sm leading-6">{doc.summary}</p>
+    {/if}
+
     {#if doc.body}
       <div {@attach scrollToMatch}>
         <DocumentBody body={doc.body} url={doc.url} sourceType={doc.source_type} {highlightQuery} />

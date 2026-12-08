@@ -687,6 +687,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(job_status, "skipped");
+        let summary_state: String = conn
+            .query_row(
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'summary'",
+                [&result.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(summary_state, "skipped");
         assert!(
             store::claim_jobs(&conn, store::JOB_TAG, 10)
                 .unwrap()
@@ -736,6 +745,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(job_status, "skipped");
+        let summary_state: String = conn
+            .query_row(
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'summary'",
+                [&verbatim.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(summary_state, "skipped");
     }
 
     #[test]

@@ -150,7 +150,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -470,6 +470,22 @@ async fn apply_migration(
             .execute(&mut **tx)
             .await
             .context("move tag queue to document_job")?;
+        }
+        9 => {
+            // The preview a document keeps at every tier, plus a summary job for
+            // rows that still have text. See the SQLite migration for why
+            // `archived` is queued and the text-less tiers are skipped.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN summary text;
+                 INSERT INTO document_job (document_id, kind, status)
+                   SELECT id, 'summary',
+                          CASE WHEN word_count > 0 AND storage_tier IN ('full', 'archived')
+                               THEN 'pending' ELSE 'skipped' END
+                   FROM document;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add document summaries")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1230,7 +1246,7 @@ impl Store for PostgresStore {
         let rows = sqlx::query(
             "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                     d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
-                    d.storage_tier
+                    d.storage_tier, d.summary
              FROM document d
              WHERE d.user_id = $1
                AND ($2::text IS NULL OR d.domain = $2)
@@ -1279,7 +1295,8 @@ impl Store for PostgresStore {
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
         let row = sqlx::query(
             "SELECT id, seq, body, body_z, storage_tier, title, url, external_id, domain,
-                    source_type, captured_at, updated_at, word_count, chunk_count, embedded_count
+                    source_type, captured_at, updated_at, word_count, chunk_count, embedded_count,
+                    summary
              FROM document WHERE id = $1 AND user_id = $2",
         )
         .bind(&id)
@@ -1433,6 +1450,20 @@ impl Store for PostgresStore {
                     .await
                     .context("delete chunk rows")?;
             }
+        }
+        // A summary needs the text. Once the text is gone the job can never run, so
+        // mark it skipped instead of leaving a pending row the worker will never
+        // see. A claim already in flight is left alone: its result is still valid.
+        if matches!(target, StorageTier::Semantic | StorageTier::Stub) {
+            sqlx::query(
+                "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
+                 WHERE document_id = $1 AND kind = $2 AND status IN ('pending', 'failed')",
+            )
+            .bind(&id)
+            .bind(store::JOB_SUMMARY)
+            .execute(&mut *tx)
+            .await
+            .context("skip summary job without text")?;
         }
         tx.commit().await.context("commit tier change")?;
         Ok(Some(target))
@@ -1768,20 +1799,7 @@ impl Store for PostgresStore {
         tags: Vec<Tag>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.context("begin tag finish")?;
-        let changed = sqlx::query(
-            "UPDATE document_job SET status = 'done', next_attempt = NULL, error = NULL,
-                                     body_hash = NULL
-             WHERE document_id = $1 AND body_hash = $2 AND kind = $3 AND status = 'running'
-               AND EXISTS (SELECT 1 FROM document d
-                            WHERE d.id = $1 AND d.body_hash = $2)",
-        )
-        .bind(&document_id)
-        .bind(&body_hash)
-        .bind(store::JOB_TAG)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if changed == 0 {
+        if !finish_job(&mut tx, &document_id, store::JOB_TAG, &body_hash).await? {
             tx.commit().await.context("commit skipped tag finish")?;
             return Ok(false);
         }
@@ -1805,6 +1823,27 @@ impl Store for PostgresStore {
             .await?;
         }
         tx.commit().await.context("commit tag finish")?;
+        Ok(true)
+    }
+
+    async fn finish_summary(
+        &self,
+        document_id: String,
+        body_hash: String,
+        summary: String,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin summary finish")?;
+        if !finish_job(&mut tx, &document_id, store::JOB_SUMMARY, &body_hash).await? {
+            tx.commit().await.context("commit skipped summary finish")?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE document SET summary = $2 WHERE id = $1")
+            .bind(&document_id)
+            .bind(&summary)
+            .execute(&mut *tx)
+            .await
+            .context("store document summary")?;
+        tx.commit().await.context("commit summary finish")?;
         Ok(true)
     }
 
@@ -2014,7 +2053,7 @@ impl Store for PostgresStore {
             return Ok(HashMap::new());
         }
         let rows = sqlx::query(
-            "SELECT id, seq, title, url, external_id, domain, source_type, captured_at
+            "SELECT id, seq, title, url, external_id, domain, source_type, captured_at, summary
              FROM document WHERE user_id = $1 AND seq = ANY($2)",
         )
         .bind(user_id)
@@ -2035,6 +2074,7 @@ impl Store for PostgresStore {
                     domain: row.try_get("domain")?,
                     source_type: row.try_get("source_type")?,
                     captured_at: row.try_get("captured_at")?,
+                    summary: row.try_get("summary")?,
                     tags: Vec::new(),
                 },
             );
@@ -2148,6 +2188,34 @@ async fn find_by_external_id(
     .await?)
 }
 
+/// Marks a claimed job done unless the claimed body is gone.
+///
+/// The `body_hash` and `status = 'running'` conditions are the race guard: a
+/// capture that refreshed the document has already reset the job and cleared the
+/// artifacts derived from the old body, and this call must not resurrect them.
+async fn finish_job(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: &str,
+    kind: &str,
+    body_hash: &str,
+) -> Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE document_job SET status = 'done', next_attempt = NULL, error = NULL,
+                                 body_hash = NULL
+         WHERE document_id = $1 AND body_hash = $2 AND kind = $3 AND status = 'running'
+           AND EXISTS (SELECT 1 FROM document d
+                        WHERE d.id = $1 AND d.body_hash = $2)",
+    )
+    .bind(document_id)
+    .bind(body_hash)
+    .bind(kind)
+    .execute(&mut **tx)
+    .await
+    .context("mark job done")?
+    .rows_affected();
+    Ok(changed > 0)
+}
+
 async fn insert_rows(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
@@ -2171,8 +2239,8 @@ async fn insert_rows(
     sqlx::query(
         "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, storage_tier)
-         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full')
+                               chunk_count, embedded_count, storage_tier, summary)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full', NULL)
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
@@ -2188,7 +2256,8 @@ async fn insert_rows(
            word_count     = EXCLUDED.word_count,
            chunk_count    = EXCLUDED.chunk_count,
            embedded_count = 0,
-           storage_tier   = 'full'",
+           storage_tier   = 'full',
+           summary        = NULL",
     )
     .bind(id)
     .bind(seq)
@@ -2208,24 +2277,26 @@ async fn insert_rows(
     .context("insert document row")?;
 
     // A refresh replaces the body, so every result derived from the old text is no
-    // longer true. Resetting the job here (inside the capture transaction) means
-    // the worker's body-hash guard is a second line of defence, not the only one.
-    sqlx::query(
-        "INSERT INTO document_job (document_id, kind, status, attempts)
-         VALUES ($1, $2, $3, 0)
-         ON CONFLICT (document_id, kind) DO UPDATE SET
-           status       = EXCLUDED.status,
-           attempts     = 0,
-           next_attempt = NULL,
-           error        = NULL,
-           body_hash    = NULL",
-    )
-    .bind(id)
-    .bind(store::JOB_TAG)
-    .bind(job_status)
-    .execute(&mut **tx)
-    .await
-    .context("reset tag job")?;
+    // longer true. Resetting the jobs here (inside the capture transaction) means
+    // each worker's body-hash guard is a second line of defence, not the only one.
+    for kind in [store::JOB_TAG, store::JOB_SUMMARY] {
+        sqlx::query(
+            "INSERT INTO document_job (document_id, kind, status, attempts)
+             VALUES ($1, $2, $3, 0)
+             ON CONFLICT (document_id, kind) DO UPDATE SET
+               status       = EXCLUDED.status,
+               attempts     = 0,
+               next_attempt = NULL,
+               error        = NULL,
+               body_hash    = NULL",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(job_status)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("reset {kind} job"))?;
+    }
 
     for c in chunks {
         sqlx::query(
@@ -2479,6 +2550,7 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         embedded_count,
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+        summary: row.try_get("summary")?,
         tags: Vec::new(),
     })
 }
@@ -2505,6 +2577,7 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         embedded_count,
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+        summary: row.try_get("summary")?,
         tags: Vec::new(),
     })
 }

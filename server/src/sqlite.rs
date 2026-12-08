@@ -194,6 +194,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (6, migration_6),
     (7, migration_7),
     (8, migration_8),
+    (9, migration_9),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -482,6 +483,26 @@ fn migration_8(conn: &Connection, _expect: &Expect) -> Result<()> {
          ALTER TABLE document DROP COLUMN tag_error;",
     )
     .context("move tag queue to document_job")?;
+    Ok(())
+}
+
+/// Adds the per-document summary and queues a summary job for documents that
+/// still have text to summarise.
+///
+/// `archived` rows get a `pending` job too even though the worker only claims
+/// `full`: restoring the text makes the job claimable, and a never-restored row
+/// costs nothing. Rows without text (verbatim, `semantic`, `stub`) are `skipped`
+/// so the queue says what happened instead of leaving them pending forever.
+fn migration_9(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN summary TEXT;
+         INSERT INTO document_job (document_id, kind, status)
+           SELECT id, 'summary',
+                  CASE WHEN word_count > 0 AND storage_tier IN ('full', 'archived')
+                       THEN 'pending' ELSE 'skipped' END
+           FROM document;",
+    )
+    .context("add document summaries")?;
     Ok(())
 }
 
@@ -1053,6 +1074,19 @@ impl Store for SqliteStore {
         .await
     }
 
+    async fn finish_summary(
+        &self,
+        document_id: String,
+        body_hash: String,
+        summary: String,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::finish_summary(conn, &document_id, &body_hash, &summary)
+        })
+        .await
+    }
+
     async fn fail_job(
         &self,
         document_id: String,
@@ -1323,6 +1357,75 @@ mod tests {
             conn.prepare("SELECT tag_state FROM document").is_err(),
             "the old tag columns are gone"
         );
+    }
+
+    #[test]
+    fn migration_9_adds_summaries_and_queues_them_only_where_text_exists() {
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (version, migration) in [
+            (1, migration_1 as Migration),
+            (2, migration_2),
+            (3, migration_3),
+            (4, migration_4),
+            (5, migration_5),
+            (6, migration_6),
+            (7, migration_7),
+            (8, migration_8),
+        ] {
+            migration(&conn, &expect(8)).unwrap_or_else(|e| panic!("migration {version}: {e:#}"));
+        }
+        conn.pragma_update(None, "user_version", 8).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "8").unwrap();
+
+        for (seq, (id, words, tier)) in [
+            ("prose", 10, "full"),
+            ("archived", 10, "archived"),
+            ("verbatim", 0, "full"),
+            ("semantic", 10, "semantic"),
+            ("stub", 10, "stub"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at,
+                                       word_count, storage_tier)
+                 VALUES (?1, ?2, 1, 'x', 'h', '2026-01-01T00:00:00Z',
+                         '2026-01-01T00:00:00Z', ?3, ?4)",
+                rusqlite::params![id, seq as i64 + 1, words, tier],
+            )
+            .unwrap();
+        }
+
+        migrate(&conn, &expect(8)).unwrap();
+        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let summary_state = |id: &str| -> String {
+            conn.query_row(
+                "SELECT status FROM document_job
+                 WHERE document_id = ?1 AND kind = 'summary'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // The body is still there, so the summary can be written now (full) or
+        // after a restore (archived).
+        assert_eq!(summary_state("prose"), "pending");
+        assert_eq!(summary_state("archived"), "pending");
+        // No text to summarise.
+        assert_eq!(summary_state("verbatim"), "skipped");
+        assert_eq!(summary_state("semantic"), "skipped");
+        assert_eq!(summary_state("stub"), "skipped");
+
+        let summary: Option<String> = conn
+            .query_row("SELECT summary FROM document WHERE id = 'prose'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(summary, None);
     }
 
     #[test]

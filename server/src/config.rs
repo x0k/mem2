@@ -47,6 +47,14 @@ const DEFAULT_TAG_TIMEOUT: Duration = Duration::from_secs(20);
 /// the opening.
 const DEFAULT_TAG_MAX_CHARS: usize = 6_000;
 
+/// Budget for one summary call. Like decisions, the proxy answers quickly; the
+/// worker is background work and nobody is waiting on it.
+const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How much of the body is sent to the summary endpoint. A summary does not get
+/// better from the tail of a long article, and the opening is what a preview needs.
+const DEFAULT_SUMMARY_MAX_CHARS: usize = 6_000;
+
 /// Budget for one capture-decision call. Shorter than tagging: the collector is
 /// waiting, and a slow model should fall back to the local policy quickly.
 const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -253,6 +261,16 @@ pub struct Config {
     /// Optional model id sent to the decisions endpoint. `None` lets the proxy
     /// choose its default.
     pub decisions_model: Option<String>,
+    /// Whether the background summary worker may run. On by default; set
+    /// `MEM2_SUMMARY=0` to keep documents without previews.
+    pub summary: bool,
+    /// Body characters sent to the summary endpoint.
+    pub summary_max_chars: usize,
+    /// Timeout for one summary call.
+    pub summary_timeout: Duration,
+    /// Optional model id sent to the chat-completions endpoint used for
+    /// summaries. `None` lets the proxy choose its default.
+    pub summary_model: Option<String>,
     /// Whether automatic capture may ask the decision model about a candidate.
     pub capture_decisions: CaptureDecisions,
     /// Timeout for one capture-decision call.
@@ -337,11 +355,15 @@ impl Config {
             request_timeout: dur("MEM2_REQUEST_TIMEOUT_SECS", DEFAULT_REQUEST_TIMEOUT)?,
             search_timeout: dur("MEM2_SEARCH_TIMEOUT_SECS", DEFAULT_SEARCH_TIMEOUT)?,
             discover_timeout: dur("MEM2_DISCOVER_TIMEOUT_SECS", DEFAULT_DISCOVER_TIMEOUT)?,
-            tagging: parse_bool(var("MEM2_TAGGING").as_deref(), true)?,
+            tagging: parse_bool("MEM2_TAGGING", var("MEM2_TAGGING").as_deref(), true)?,
             topics: parse_topics(var("MEM2_TOPICS"))?,
             tag_max_chars: num("MEM2_TAG_MAX_CHARS", DEFAULT_TAG_MAX_CHARS)?,
             tag_timeout: dur("MEM2_TAG_TIMEOUT_SECS", DEFAULT_TAG_TIMEOUT)?,
             decisions_model: var("MEM2_DECISIONS_MODEL"),
+            summary: parse_bool("MEM2_SUMMARY", var("MEM2_SUMMARY").as_deref(), true)?,
+            summary_max_chars: num("MEM2_SUMMARY_MAX_CHARS", DEFAULT_SUMMARY_MAX_CHARS)?,
+            summary_timeout: dur("MEM2_SUMMARY_TIMEOUT_SECS", DEFAULT_SUMMARY_TIMEOUT)?,
+            summary_model: var("MEM2_SUMMARY_MODEL"),
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
             retention_interval: dur("MEM2_RETENTION_INTERVAL_SECS", DEFAULT_RETENTION_INTERVAL)?,
@@ -471,6 +493,12 @@ impl Config {
                 self.tag_max_chars
             );
         }
+        if !(500..=50_000).contains(&self.summary_max_chars) {
+            bail!(
+                "MEM2_SUMMARY_MAX_CHARS must be between 500 and 50000 (got {})",
+                self.summary_max_chars
+            );
+        }
         if self.session_idle > self.session_max {
             bail!(
                 "MEM2_SESSION_IDLE_SECS ({}) must not exceed MEM2_SESSION_MAX_SECS ({})",
@@ -580,6 +608,12 @@ impl Config {
         format!("{}/decisions", self.base_url)
     }
 
+    /// The OpenAI-compatible chat-completions endpoint used for summaries. The
+    /// proxy forwards it to the configured model.
+    pub fn chat_url(&self) -> String {
+        format!("{}/chat/completions", self.base_url)
+    }
+
     /// Exact-origin CORS check: no wildcards, no path or suffix matching. A
     /// personal service does not need pattern matching, and pattern matching is
     /// where CORS mistakes come from.
@@ -622,6 +656,10 @@ impl std::fmt::Debug for Config {
             .field("tag_max_chars", &self.tag_max_chars)
             .field("tag_timeout", &self.tag_timeout)
             .field("decisions_model", &self.decisions_model)
+            .field("summary", &self.summary)
+            .field("summary_max_chars", &self.summary_max_chars)
+            .field("summary_timeout", &self.summary_timeout)
+            .field("summary_model", &self.summary_model)
             .field("capture_decisions", &self.capture_decisions)
             .field("decide_timeout", &self.decide_timeout)
             .field("cors_origins", &self.cors_origins)
@@ -632,12 +670,14 @@ impl std::fmt::Debug for Config {
 /// Boolean env values, accepting the spellings people actually use. An unset or
 /// blank variable takes the default; a typo is a startup error, not a silent
 /// `false`.
-fn parse_bool(raw: Option<&str>, default: bool) -> Result<bool> {
+fn parse_bool(name: &str, raw: Option<&str>, default: bool) -> Result<bool> {
     match raw.map(|v| v.trim().to_ascii_lowercase()) {
         None => Ok(default),
         Some(v) if ["1", "true", "yes", "on"].contains(&v.as_str()) => Ok(true),
         Some(v) if ["0", "false", "no", "off"].contains(&v.as_str()) => Ok(false),
-        Some(v) => bail!("MEM2_TAGGING must be one of 1/0, true/false, yes/no, on/off (got {v:?})"),
+        Some(v) => {
+            bail!("{name} must be one of 1/0, true/false, yes/no, on/off (got {v:?})")
+        }
     }
 }
 
@@ -787,6 +827,11 @@ mod tests {
         assert!(c.cors_origins.is_empty());
         assert!(!c.embeddings_available());
         assert_eq!(c.embeddings_url(), "https://api.openai.com/v1/embeddings");
+        assert!(c.summary);
+        assert_eq!(c.summary_max_chars, 6_000);
+        assert_eq!(c.summary_timeout, DEFAULT_SUMMARY_TIMEOUT);
+        assert_eq!(c.summary_model, None);
+        assert_eq!(c.chat_url(), "https://api.openai.com/v1/chat/completions");
     }
 
     #[test]
@@ -867,6 +912,42 @@ mod tests {
                 ("MEM2_TAGGING", "maybe")
             ])
             .contains("MEM2_TAGGING")
+        );
+    }
+
+    #[test]
+    fn summaries_can_be_switched_off_and_are_bounded() {
+        let on = env(&TOKEN);
+        assert!(on.summary);
+        assert!(
+            !env(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_SUMMARY", "off")
+            ])
+            .summary
+        );
+        assert!(
+            err(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_SUMMARY", "maybe")
+            ])
+            .contains("MEM2_SUMMARY")
+        );
+        assert!(
+            err(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_SUMMARY_MAX_CHARS", "100")
+            ])
+            .contains("MEM2_SUMMARY_MAX_CHARS")
+        );
+        assert_eq!(
+            env(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_SUMMARY_MODEL", "small-model")
+            ])
+            .summary_model
+            .as_deref(),
+            Some("small-model")
         );
     }
 

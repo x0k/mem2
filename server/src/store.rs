@@ -26,6 +26,7 @@ pub const STATUS_DEAD: &str = "dead";
 /// Document job kinds. A job is one background stage for one document; adding a
 /// stage is a new kind, not another set of columns on `document`.
 pub const JOB_TAG: &str = "tag";
+pub const JOB_SUMMARY: &str = "summary";
 
 /// Document job states. A job starts `pending`; a worker takes it to `running`,
 /// then `done` or back to `failed` for a later attempt, and finally `dead` when
@@ -57,7 +58,7 @@ pub struct JobPolicy {
 
 pub fn job_policy(kind: &str) -> Result<JobPolicy> {
     match kind {
-        JOB_TAG => Ok(JobPolicy {
+        JOB_TAG | JOB_SUMMARY => Ok(JobPolicy {
             max_attempts: JOB_MAX_ATTEMPTS,
             backoff_secs: JOB_BACKOFF_SECS,
         }),
@@ -630,6 +631,10 @@ pub struct Doc {
     pub embedded: bool,
     /// How much of the document is still stored.
     pub storage_tier: StorageTier,
+    /// Two-sentence preview written by the summary worker. Small enough to keep
+    /// at every tier, and the only readable text left once a document is
+    /// `semantic` or `stub`.
+    pub summary: Option<String>,
     /// Labels attached by the background tag worker. Empty while tagging is
     /// pending, disabled, or has failed.
     pub tags: Vec<Tag>,
@@ -656,6 +661,7 @@ pub struct DocBody {
     pub embedded_count: i64,
     pub embedded: bool,
     pub storage_tier: StorageTier,
+    pub summary: Option<String>,
     pub tags: Vec<Tag>,
 }
 
@@ -732,8 +738,8 @@ pub struct NewDoc<'a> {
 /// deliberately not updated: it stays the time the memory was first captured.
 ///
 /// `processing: verbatim` writes no FTS row and no chunks, zeroes the word count
-/// and parks the tag worker at `skipped`. That is what "no indexing" means in one
-/// place; the result carries `embedded = true` vacuously (0 of 0).
+/// and parks both background stages at `skipped`. That is what "no indexing"
+/// means in one place; the result carries `embedded = true` vacuously (0 of 0).
 pub fn insert_rows(
     tx: &Connection,
     id: &str,
@@ -756,8 +762,8 @@ pub fn insert_rows(
     tx.execute(
         "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, storage_tier)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full')
+                               chunk_count, embedded_count, storage_tier, summary)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full', NULL)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
            user_id        = excluded.user_id,
@@ -773,7 +779,8 @@ pub fn insert_rows(
            word_count     = excluded.word_count,
            chunk_count    = excluded.chunk_count,
            embedded_count = 0,
-           storage_tier   = 'full'",
+           storage_tier   = 'full',
+           summary        = NULL",
         params![
             id,
             seq,
@@ -792,21 +799,24 @@ pub fn insert_rows(
     )
     .context("insert document row")?;
 
-    // A refresh replaces the body, so every result derived from the old text is no
-    // longer true. Resetting the job here (inside the capture transaction) means
-    // the worker's body-hash guard is a second line of defence, not the only one.
-    tx.execute(
-        "INSERT INTO document_job (document_id, kind, status, attempts)
-         VALUES (?1, ?2, ?3, 0)
-         ON CONFLICT (document_id, kind) DO UPDATE SET
-           status       = excluded.status,
-           attempts     = 0,
-           next_attempt = NULL,
-           error        = NULL,
-           body_hash    = NULL",
-        params![id, JOB_TAG, job_status],
-    )
-    .context("reset tag job")?;
+    // A refresh replaces the body, so every result derived from the old text —
+    // labels, preview — is no longer true. Resetting the jobs here (inside the
+    // capture transaction) means each worker's body-hash guard is a second line
+    // of defence, not the only one.
+    for kind in [JOB_TAG, JOB_SUMMARY] {
+        tx.execute(
+            "INSERT INTO document_job (document_id, kind, status, attempts)
+             VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT (document_id, kind) DO UPDATE SET
+               status       = excluded.status,
+               attempts     = 0,
+               next_attempt = NULL,
+               error        = NULL,
+               body_hash    = NULL",
+            params![id, kind, job_status],
+        )
+        .with_context(|| format!("reset {kind} job"))?;
+    }
 
     if doc.processing == Processing::Prose {
         // FTS5 (like every virtual table) rejects `ON CONFLICT`: SQLite answers
@@ -1210,7 +1220,7 @@ pub fn list_documents(
     let mut sql = String::from(
         "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                 d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
-                d.storage_tier
+                d.storage_tier, d.summary
          FROM document d
          WHERE d.user_id = ?1
            AND (?2 IS NULL OR d.domain = ?2)
@@ -1299,6 +1309,7 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
         embedded_count,
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+        summary: r.get(13)?,
         tags: Vec::new(),
     })
 }
@@ -1308,7 +1319,7 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
         .query_row(
             "SELECT id, seq, body, body_z, title, url, external_id, domain, source_type,
                     captured_at, updated_at, word_count, chunk_count, embedded_count,
-                    storage_tier
+                    storage_tier, summary
              FROM document WHERE id = ?1 AND user_id = ?2",
             params![id, user_id],
             |r| {
@@ -1336,6 +1347,7 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
                     embedded_count,
                     embedded: embedded_count == chunk_count,
                     storage_tier,
+                    summary: r.get(15)?,
                     tags: Vec::new(),
                 })
             },
@@ -1529,6 +1541,18 @@ pub fn set_tier(
                 .context("delete fts row")?;
             delete_chunk_rows(&tx, id)?;
         }
+    }
+    // A summary needs the text. Once the text is gone the job can never run, so
+    // mark it skipped instead of leaving a pending row the worker will never see.
+    // A claim already in flight is left alone: its result is still valid, and its
+    // hash guard is checked by `finish_summary`.
+    if matches!(target, StorageTier::Semantic | StorageTier::Stub) {
+        tx.execute(
+            "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
+             WHERE document_id = ?1 AND kind = ?2 AND status IN ('pending', 'failed')",
+            params![id, JOB_SUMMARY],
+        )
+        .context("skip summary job without text")?;
     }
     tx.commit().context("commit tier change")?;
     Ok(Some(target))
@@ -1953,6 +1977,33 @@ pub fn finish_tags(
     }
     drop(insert);
     tx.commit().context("commit tag finish")?;
+    Ok(true)
+}
+
+/// Stores a claimed document's summary, unless its body changed while the model
+/// call was in flight. Returns `false` when the guard rejected the write.
+///
+/// The summary lives on `document` rather than on the job row: it outlives the
+/// job, survives every tier move, and is what search shows once the body is gone.
+pub fn finish_summary(
+    conn: &Connection,
+    document_id: &str,
+    body_hash: &str,
+    summary: &str,
+) -> Result<bool> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin summary finish")?;
+    if !finish_job(&tx, document_id, JOB_SUMMARY, body_hash)? {
+        tx.commit().context("commit skipped summary finish")?;
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE document SET summary = ?2 WHERE id = ?1",
+        params![document_id, summary],
+    )
+    .context("store document summary")?;
+    tx.commit().context("commit summary finish")?;
     Ok(true)
 }
 

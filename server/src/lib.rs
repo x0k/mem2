@@ -38,6 +38,7 @@ pub mod schema;
 pub mod search;
 pub mod sqlite;
 pub mod store;
+pub mod summary;
 pub mod tag;
 pub mod taxonomy;
 pub mod tier;

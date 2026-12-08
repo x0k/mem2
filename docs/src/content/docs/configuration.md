@@ -107,6 +107,20 @@ a seed: a user who has edited their taxonomy keeps it across restarts. Capture
 decisions see only the URL path, title, source type and readability numbers, never
 page text.
 
+## Summaries
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `MEM2_SUMMARY` | `1` | `0` leaves documents without a generated preview. |
+| `MEM2_SUMMARY_MAX_CHARS` | `6000` | Body characters sent to the chat endpoint, 500–50 000. |
+| `MEM2_SUMMARY_TIMEOUT_SECS` | `20` | One summary call. |
+| `MEM2_SUMMARY_MODEL` | unset | Optional model id for `/chat/completions`; unset uses the proxy default. |
+
+The summary worker needs `OPENAI_API_KEY` like tagging does and writes one or two
+plain sentences per document. It runs while the body is still at the `full` tier
+and stores the result on `document.summary`, where it survives every later tier
+move; search returns it as a display fallback when no text excerpt is left.
+
 ## Retention
 
 | Variable | Default | Notes |
