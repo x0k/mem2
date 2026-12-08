@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  import { icons } from "./icons";
   import type {
     CaptureMode,
     LastCapture,
@@ -12,6 +13,28 @@
     StatusResponse,
   } from "./types";
 
+  const SettingsIcon = icons.settings;
+  const LinkIcon = icons.link;
+  const PreviewIcon = icons.preview;
+  const ShieldIcon = icons.privacy;
+  const ClockIcon = icons.clock;
+  const SaveIcon = icons.save;
+  const SelectionIcon = icons.selection;
+  const HighlightIcon = icons.highlight;
+  const RetryIcon = icons.reset;
+  const ExternalIcon = icons.external;
+  const CheckIcon = icons.check;
+  const FailedIcon = icons.failed;
+  const LoaderIcon = icons.loading;
+  const ChevronDownIcon = icons.down;
+  const ChevronUpIcon = icons.up;
+
+  interface PageBadge {
+    label: string;
+    tone?: "ok" | "warn";
+    title?: string;
+  }
+
   let tabId: number | null = $state(null);
   let serverUrl = $state("");
   let busy = $state(false);
@@ -19,6 +42,7 @@
   let queue = $state<QueueInfo | null>(null);
   let last = $state<LastCapture | null>(null);
   let showOpen = $state(false);
+  let previewOpen = $state(false);
 
   let statusText = $state("Connecting…");
   let statusKind = $state("");
@@ -35,8 +59,42 @@
   let showCallout = $derived(Boolean(page) && statusKind !== "err");
   let sizeDetail = $derived(page ? sizeLine(page) : "");
   let ruleText = $derived(page ? describeRule(page) : "");
+  let ruleNote = $derived(page ? ruleText.replace(`${page.rule.host}: `, "") : "");
   let previewText = $derived(page?.preview || "(no readable text)");
   let lastInfo = $derived(last ? lastLine(last) : { text: "", kind: "" });
+  let lastTone = $derived(last?.error ? "err" : last?.queued ? "queued" : "ok");
+  let siteMode = $derived(page?.rule?.allowedBy ? "allow" : page?.rule?.blockedBy ? "block" : "");
+  let badges = $derived.by((): PageBadge[] => {
+    if (!page) return [];
+    const items: PageBadge[] = [{ label: `${page.chars.toLocaleString()} chars` }];
+    if (page.quality) {
+      items.push({
+        label: page.quality.ok ? "Readable" : "Low quality",
+        tone: page.quality.ok ? "ok" : "warn",
+        title: page.quality.reason,
+      });
+    }
+    if (page.youtube) {
+      const language = page.youtube.language ? ` ${page.youtube.language}` : "";
+      const automatic = page.youtube.automatic ? " (auto)" : "";
+      items.push({
+        label: page.youtube.transcript ? `Transcript${language}${automatic}` : "No transcript",
+        tone: page.youtube.transcript ? "ok" : "warn",
+        title: page.youtube.error,
+      });
+    }
+    if (page.seen) {
+      items.push({ label: "Seen before", title: "This page was captured before" });
+    }
+    if (page.truncated) {
+      items.push({
+        label: "Truncated",
+        tone: "warn",
+        title: "The page is longer than the capture limit",
+      });
+    }
+    return items;
+  });
 
   function send<K extends keyof ResponseMap>(message: MessageOf<K>): Promise<ResponseMap[K]> {
     return new Promise((resolve, reject) => {
@@ -201,8 +259,10 @@
       text = `blocked by “${rule.blockedBy}”`;
     } else if (entry.policy && entry.policy.action === "manual") {
       text = `skipped by the “${entry.policy.registry}” site list`;
+    } else if (entry.auto.allowed) {
+      text = "no site rule — captured by default";
     } else {
-      text = "eligible for automatic capture";
+      text = "no site rule — not captured automatically";
     }
     return `${rule.host}: ${text}.`;
   }
@@ -421,13 +481,57 @@
   });
 </script>
 
-<header>
-  <strong>◈ mem2 Capture</strong>
-  <button class="link-button" type="button" onclick={openSettings}>Settings</button>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">m2</span>
+    <span class="brand-name">
+      <strong>mem2</strong>
+      <span>Capture</span>
+    </span>
+  </div>
+  <button
+    class="icon-button"
+    type="button"
+    onclick={openSettings}
+    title="Extension settings"
+    aria-label="Extension settings"
+  >
+    <SettingsIcon class="icon-sm" aria-hidden="true" />
+  </button>
 </header>
 
 <main>
-  <p class="connection {statusKind}">{statusText}</p>
+  <div class="connection {statusKind}" role="status">
+    {#if statusKind === "ok"}
+      <CheckIcon class="icon-sm" aria-hidden="true" />
+    {:else if statusKind === "err"}
+      <FailedIcon class="icon-sm" aria-hidden="true" />
+    {:else}
+      <LoaderIcon class="icon-sm spin" aria-hidden="true" />
+    {/if}
+    <span class="connection-text">{statusText}</span>
+    {#if statusKind === "err"}
+      <button class="connection-action" type="button" onclick={openSettings}>Settings</button>
+    {/if}
+  </div>
+
+  <section class="page">
+    <p class="eyebrow">Current page</p>
+    <h1>{titleText}</h1>
+    {#if page?.url}
+      <p class="url" title={page.url}>
+        <LinkIcon class="icon-sm" aria-hidden="true" />
+        <span>{page.url}</span>
+      </p>
+    {/if}
+    {#if badges.length > 0}
+      <div class="chips" title={sizeDetail}>
+        {#each badges as badge, index (index)}
+          <span class="chip {badge.tone ?? ''}" title={badge.title}>{badge.label}</span>
+        {/each}
+      </div>
+    {/if}
+  </section>
 
   {#if showCallout}
     <div class="callout {auto.kind}">
@@ -439,191 +543,502 @@
     </div>
   {/if}
 
-  <h1>{titleText}</h1>
-  <p class="url" title={page?.url || ""}>{page?.url || ""}</p>
-  <p class="meta">{sizeDetail}</p>
-  <pre class="preview">{previewText}</pre>
+  <section class="preview-block">
+    <button
+      class="preview-head"
+      type="button"
+      aria-expanded={previewOpen}
+      aria-controls="page-preview"
+      onclick={() => (previewOpen = !previewOpen)}
+    >
+      <span class="preview-title">
+        <PreviewIcon class="icon-sm" aria-hidden="true" />
+        Page preview
+      </span>
+      <span class="preview-toggle">
+        {previewOpen ? "Hide" : "Show"}
+        {#if previewOpen}
+          <ChevronUpIcon class="icon-sm" aria-hidden="true" />
+        {:else}
+          <ChevronDownIcon class="icon-sm" aria-hidden="true" />
+        {/if}
+      </span>
+    </button>
+    <div id="page-preview" class={{ "preview-body": true, open: previewOpen }}>
+      <pre>{previewText}</pre>
+    </div>
+  </section>
 
   {#if showSite}
     <section class="site">
-      <p class="meta">{ruleText}</p>
-      <div class="actions compact">
-        <button class="secondary" type="button" onclick={() => void setRule("allow")}
-          >Always allow</button
-        >
-        <button class="secondary" type="button" onclick={() => void setRule("block")}
-          >Never capture</button
-        >
+      <div class="site-head">
+        <span class="site-host" title={ruleText}>
+          <ShieldIcon class="icon-sm" aria-hidden="true" />
+          <strong>{page?.rule?.host}</strong>
+        </span>
+        <div class="segmented" role="group" aria-label="Automatic capture on this site">
+          <button
+            type="button"
+            class={{ active: siteMode === "allow" }}
+            aria-pressed={siteMode === "allow"}
+            onclick={() => void setRule("allow")}
+            title="Always capture this site automatically"
+          >
+            Allow
+          </button>
+          <button
+            type="button"
+            class={{ active: siteMode === "block" }}
+            aria-pressed={siteMode === "block"}
+            onclick={() => void setRule("block")}
+            title="Never capture this site automatically"
+          >
+            Block
+          </button>
+        </div>
       </div>
+      <p class="site-note">{ruleNote}</p>
     </section>
   {/if}
 
-  <section class="capture-actions">
-    <button class="primary" disabled={busy || pageChars === 0} onclick={() => void run("page")}>
-      Capture now
+  <section class="actions">
+    <button
+      class="primary-action"
+      disabled={busy || pageChars === 0}
+      onclick={() => void run("page")}
+    >
+      <SaveIcon class="icon-sm" aria-hidden="true" />
+      Capture page
     </button>
     <div class="action-row">
       <button
-        class="secondary"
+        class="secondary-action"
         disabled={busy || selectionChars === 0}
         onclick={() => void run("selection")}
         title={selectionChars
           ? "Save the selected text as a note"
           : "Select text on the page first"}
       >
-        {selectionChars ? `Save selection (${selectionChars.toLocaleString()})` : "Save selection"}
+        <SelectionIcon class="icon-sm" aria-hidden="true" />
+        <span
+          >{selectionChars
+            ? `Save selection (${selectionChars.toLocaleString()})`
+            : "Save selection"}</span
+        >
       </button>
       <button
-        class="secondary"
+        class="secondary-action"
         type="button"
         disabled={busy || pageChars === 0}
         onclick={() => void runHighlight()}
         title="Mark passages and save them as one note"
       >
-        Highlight page
+        <HighlightIcon class="icon-sm" aria-hidden="true" />
+        <span>Highlight</span>
       </button>
     </div>
   </section>
 
   {#if resultText}
-    <p class="status {resultKind}" role="status">{resultText}</p>
+    <div class="result {resultKind}" role="status" aria-live="polite">
+      {#if resultKind === "ok"}
+        <CheckIcon class="icon-sm" aria-hidden="true" />
+      {:else if resultKind === "err"}
+        <FailedIcon class="icon-sm" aria-hidden="true" />
+      {:else}
+        <LoaderIcon class="icon-sm spin" aria-hidden="true" />
+      {/if}
+      <span>{resultText}</span>
+    </div>
   {/if}
 
   {#if queue && queue.count > 0}
-    <div class="queue-row">
+    <div class="queue {queue.authBlocked ? 'err' : ''}">
+      <ClockIcon class="icon-sm" aria-hidden="true" />
       <span>{queueText(queue)}</span>
-      <button class="link-button" type="button" onclick={() => void drainOutbox()}>Retry now</button
-      >
+      <button class="inline-action" type="button" onclick={() => void drainOutbox()}>
+        <RetryIcon class="icon-sm" aria-hidden="true" />
+        Retry
+      </button>
     </div>
   {/if}
 
   {#if last}
-    <section class="last">
-      <h2>Last capture</h2>
-      <p class="meta {lastInfo.kind}">{lastInfo.text}</p>
+    <section class="activity">
+      <p class="activity-label">Last capture</p>
+      <div class="activity-row {lastTone}">
+        {#if lastTone === "err"}
+          <FailedIcon class="icon-sm" aria-hidden="true" />
+        {:else if lastTone === "queued"}
+          <ClockIcon class="icon-sm" aria-hidden="true" />
+        {:else}
+          <CheckIcon class="icon-sm" aria-hidden="true" />
+        {/if}
+        <span>{lastInfo.text}</span>
+      </div>
     </section>
   {/if}
 
   {#if showOpen}
-    <footer class="popup-footer">
-      <button class="link-button" type="button" onclick={openMem2}> Open mem2</button>
-      <button class="link-button" type="button" onclick={openWebSettings}> Account</button>
+    <footer>
+      <button class="footer-link" type="button" onclick={openMem2}>
+        <ExternalIcon class="icon-sm" aria-hidden="true" />
+        Open mem2
+      </button>
+      <button class="footer-link" type="button" onclick={openWebSettings}>Account</button>
     </footer>
   {/if}
 </main>
 
 <style>
-  header {
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 16px;
+    padding: 11px 16px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    backdrop-filter: blur(12px);
   }
 
-  header strong {
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border: 1px solid #343d4e;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #252b3a, #14171f);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+    color: var(--fg);
+    font:
+      700 11px/1 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
     letter-spacing: 0.02em;
   }
 
+  .brand-name {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.15;
+  }
+
+  .brand-name strong {
+    font-size: 13px;
+    letter-spacing: 0.01em;
+  }
+
+  .brand-name span {
+    color: var(--dim);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .icon-button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--dim);
+  }
+
+  .icon-button:not(:disabled):hover {
+    border-color: var(--line);
+    background: var(--panel-2);
+    color: var(--fg);
+    filter: none;
+  }
+
   main {
-    padding: 14px 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px 16px;
+  }
+
+  .connection {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  .connection-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .connection.ok {
+    border-color: color-mix(in srgb, var(--ok) 30%, var(--line));
+    background: color-mix(in srgb, var(--ok) 5%, var(--panel));
+    color: color-mix(in srgb, var(--ok) 70%, var(--dim));
+  }
+
+  .connection.err {
+    border-color: color-mix(in srgb, var(--err) 32%, var(--line));
+    background: color-mix(in srgb, var(--err) 5%, var(--panel));
+    color: var(--err);
+  }
+
+  .connection-action {
+    flex: none;
+    padding: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .connection-action:not(:disabled):hover {
+    background: none;
+    filter: none;
+    text-decoration: underline;
+  }
+
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .eyebrow {
+    margin: 0;
+    color: var(--dim);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .page h1 {
+    display: -webkit-box;
+    overflow: hidden;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    -webkit-box-orient: vertical;
+    line-clamp: 3;
+    -webkit-line-clamp: 3;
   }
 
   .url {
-    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    margin: 0;
     color: var(--dim);
-    font-size: 12px;
+    font-size: 11px;
+  }
+
+  .url span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .connection {
-    margin: 0 0 10px;
-    color: var(--dim);
-    font-size: 12px;
-    overflow-wrap: anywhere;
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
   }
 
-  .connection.err {
-    padding: 8px 10px;
-    border: 1px solid #5c2e2e;
-    border-radius: 7px;
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
     background: var(--panel);
-    color: var(--err);
+    color: var(--dim);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .chip.ok {
+    border-color: color-mix(in srgb, var(--ok) 26%, var(--line));
+    color: color-mix(in srgb, var(--ok) 78%, var(--dim));
+  }
+
+  .chip.warn {
+    border-color: color-mix(in srgb, var(--warn) 26%, var(--line));
+    color: var(--warn);
   }
 
   .callout {
     display: flex;
-    align-items: flex-start;
     gap: 9px;
-    margin: 0 0 12px;
     padding: 9px 10px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--panel);
-    color: var(--dim);
-    font-size: 12px;
   }
 
   .callout-dot {
     flex: none;
-    width: 8px;
-    height: 8px;
-    margin-top: 4px;
+    width: 7px;
+    height: 7px;
+    margin-top: 5px;
     border-radius: 50%;
     background: var(--dim);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--dim) 12%, transparent);
   }
 
   .callout.ok {
-    border-color: #2e5c37;
+    border-color: color-mix(in srgb, var(--ok) 26%, var(--line));
+    background: color-mix(in srgb, var(--ok) 5%, var(--panel));
   }
 
   .callout.ok .callout-dot {
     background: var(--ok);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 15%, transparent);
   }
 
-  .callout.ok strong {
+  .callout.ok .callout-copy strong {
     color: var(--ok);
   }
 
   .callout.skip {
-    border-color: #5c4a2e;
+    border-color: color-mix(in srgb, var(--warn) 26%, var(--line));
+    background: color-mix(in srgb, var(--warn) 4%, var(--panel));
   }
 
   .callout.skip .callout-dot {
-    background: #e0b45c;
+    background: var(--warn);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 15%, transparent);
+  }
+
+  .callout.skip .callout-copy strong {
+    color: var(--warn);
   }
 
   .callout-copy {
     display: grid;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
   }
 
   .callout-copy strong {
     color: var(--fg);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
   }
 
   .callout-copy span {
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.45;
     overflow-wrap: anywhere;
   }
 
-  .preview {
-    max-height: 190px;
-    overflow: auto;
-    margin: 10px 0 14px;
-    padding: 10px;
+  .preview-block {
+    overflow: hidden;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 9px;
     background: var(--panel);
+  }
+
+  .preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    background: transparent;
+    color: var(--dim);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .preview-head:not(:disabled):hover {
+    background: var(--panel-2);
+    filter: none;
+  }
+
+  .preview-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  .preview-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--accent);
+    font-size: 10.5px;
+  }
+
+  .preview-body {
+    position: relative;
+    max-height: 82px;
+    overflow: hidden;
+    transition: max-height 0.18s ease;
+  }
+
+  .preview-body.open {
+    max-height: 240px;
+    overflow: auto;
+    scrollbar-color: var(--line) transparent;
+    scrollbar-width: thin;
+  }
+
+  .preview-body::after {
+    position: absolute;
+    inset: auto 0 0;
+    height: 36px;
+    background: linear-gradient(transparent, var(--panel));
+    content: "";
+    pointer-events: none;
+  }
+
+  .preview-body.open::after {
+    display: none;
+  }
+
+  .preview-body pre {
+    margin: 0;
+    padding: 0 10px 10px;
     color: var(--dim);
     font:
-      12px/1.5 ui-monospace,
+      10.5px/1.55 ui-monospace,
       SFMono-Regular,
       Menlo,
       monospace;
@@ -631,147 +1046,272 @@
     overflow-wrap: anywhere;
   }
 
-  .actions {
+  .site {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel);
+  }
+
+  .site-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
   }
 
-  .actions.compact {
-    margin-top: 6px;
+  .site-host {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--dim);
+    font-size: 10.5px;
   }
 
-  .actions.compact button {
-    padding: 6px 10px;
-    font-size: 12px;
+  .site-host strong {
+    overflow: hidden;
+    color: var(--fg);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  /* Popup actions: one primary action, then two equal secondary buttons. The
-     full-width primary keeps the main action from being lost in a wrapped row. */
-  .capture-actions {
+  .segmented {
+    display: inline-flex;
+    flex: none;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+  }
+
+  .segmented button {
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--dim);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .segmented button:not(:disabled):hover {
+    background: var(--panel-2);
+    color: var(--fg);
+    filter: none;
+  }
+
+  .segmented button.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .site-note {
+    margin: 0;
+    color: var(--dim);
+    font-size: 10px;
+    line-height: 1.5;
+  }
+
+  .actions {
     display: grid;
-    gap: 8px;
-    margin-top: 14px;
+    gap: 7px;
   }
 
-  .capture-actions .primary {
+  .primary-action {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
     width: 100%;
     padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--accent);
+    box-shadow: 0 8px 20px -12px color-mix(in srgb, var(--accent) 80%, transparent);
+    color: #0d1117;
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  .primary-action:disabled {
+    box-shadow: none;
   }
 
   .action-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    gap: 7px;
   }
 
-  .action-row button {
+  .secondary-action {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     min-width: 0;
-    padding: 8px 10px;
-    font-size: 12px;
+    padding: 8px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .secondary-action:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: var(--panel-2);
+    filter: none;
+  }
+
+  .secondary-action span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .site {
-    margin: 10px 0 12px;
-    padding: 9px 10px;
+  .result {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 8px 10px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--panel);
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.5;
   }
 
-  .site .meta {
-    margin: 0;
-  }
-
-  .site .actions.compact {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .site .actions.compact button {
+  .result span {
     min-width: 0;
-    padding: 6px 8px;
-    font-size: 12px;
-  }
-
-  .status {
-    min-height: 0;
-    margin: 10px 0 0;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--panel);
-    font-size: 12px;
     overflow-wrap: anywhere;
   }
 
-  .status.ok {
-    border-color: #2e5c37;
+  .result.ok {
+    border-color: color-mix(in srgb, var(--ok) 30%, var(--line));
+    background: color-mix(in srgb, var(--ok) 5%, var(--panel));
+    color: color-mix(in srgb, var(--ok) 85%, var(--dim));
   }
 
-  .status.err {
-    border-color: #5c2e2e;
+  .result.err {
+    border-color: color-mix(in srgb, var(--err) 30%, var(--line));
+    background: color-mix(in srgb, var(--err) 5%, var(--panel));
+    color: var(--err);
   }
 
-  .queue-row {
+  .queue {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-    margin: 10px 0 0;
+    align-items: flex-start;
+    gap: 7px;
     padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--panel);
-    color: var(--dim);
-    font-size: 12px;
+    border: 1px solid color-mix(in srgb, var(--warn) 24%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warn) 4%, var(--panel));
+    color: var(--warn);
+    font-size: 11px;
+    line-height: 1.5;
   }
 
-  .queue-row span {
+  .queue.err {
+    border-color: color-mix(in srgb, var(--err) 30%, var(--line));
+    background: color-mix(in srgb, var(--err) 5%, var(--panel));
+    color: var(--err);
+  }
+
+  .queue span {
+    flex: 1;
     min-width: 0;
   }
 
-  .popup-footer {
+  .inline-action {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+    padding: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .inline-action:not(:disabled):hover {
+    background: none;
+    filter: none;
+    text-decoration: underline;
+  }
+
+  .activity {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .activity-label {
+    margin: 0;
+    color: var(--dim);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+  }
+
+  .activity-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  .activity-row span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .activity-row.ok {
+    color: color-mix(in srgb, var(--ok) 70%, var(--dim));
+  }
+
+  .activity-row.err {
+    color: var(--err);
+  }
+
+  .activity-row.queued {
+    color: var(--warn);
+  }
+
+  footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-top: 16px;
-    padding-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid var(--line);
   }
 
-  .popup-footer .link-button {
-    font-size: 12px;
+  .footer-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 500;
   }
 
-  .last {
-    margin-top: 14px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--panel);
-  }
-
-  .last h2 {
-    margin: 0 0 4px;
-    font-size: 12px;
-    color: var(--dim);
-    font-weight: 600;
-  }
-
-  .last .meta {
-    margin: 0;
-  }
-
-  .ok {
-    color: var(--ok);
-  }
-
-  .err {
-    color: var(--err);
+  .footer-link:not(:disabled):hover {
+    background: none;
+    filter: none;
+    text-decoration: underline;
   }
 </style>

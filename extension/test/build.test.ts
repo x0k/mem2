@@ -65,7 +65,7 @@ describe("built extension/dist", () => {
   it("extracts scoped component CSS into the popup stylesheet", async () => {
     const page = await text("popup.html");
     expect(page).toContain('href="popup.css"');
-    expect(await text("popup.css")).toContain("header");
+    expect(await text("popup.css")).toContain(".topbar");
   });
 
   it("ships the Svelte pages as self-contained bundles", async () => {
