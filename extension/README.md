@@ -29,17 +29,19 @@ anything in `extension/src/`. Release archives contain the same files; unzip
 publishes a signed `mem2-extension-X.Y.Z.crx` for managed installs; see
 [Releases](/releases/#signed-crx). For development,
 `pnpm --filter mem2-extension run verify` runs the `oxfmt` check, type-checks and
-lints the sources, builds the bundle and runs the Vitest suite. Node 26 or newer
-is required for the tests, which use the built-in `URLPattern`.
+lints the sources, builds the bundle and runs the Vitest suite. The build also
+compiles the shared `urlcanon` crate to WebAssembly, so it needs `cargo`, the
+`wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides them). Node
+26 or newer is required for the tests, which use the built-in `URLPattern`.
 
 ### Shared URL canonicalisation
 
 Page identity uses the `urlcanon` crate at the repository root, the same code the
-server uses for the `domain` filter. `urlcanon.wasm` is compiled from it and
-committed to `extension/src/`, so a normal build and `verify` need no Rust
-toolchain. After changing `urlcanon/`, rebuild it where `cargo`, the
-`wasm32-unknown-unknown` target and `lld` are available (the Nix dev shell
-provides them):
+server uses for the `domain` filter. `scripts/build.mjs` compiles it to
+`extension/src/urlcanon.wasm` before bundling; the module is generated and
+ignored by git, so a build always matches the crate. That needs `cargo`, the
+`wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides them). To
+rebuild the module without building the extension:
 
 ```sh
 pnpm --filter mem2-extension run urlcanon:build
@@ -57,7 +59,9 @@ pnpm --filter mem2-extension run dev   # or `mk extd` at the repository root
 ```
 
 It rebuilds `extension/dist/` when a TypeScript or Svelte file changes, and
-recopies the HTML, CSS, icons and manifest when those change. A watch build is
+recopies the HTML, CSS, icons and manifest when those change. It also recompiles
+`extension/src/urlcanon.wasm` when `urlcanon/`, `Cargo.toml` or `Cargo.lock`
+changes. A watch build is
 marked **`[dev] mem2 Capture`** in the manifest, the toolbar tooltip and the
 page titles, so it stays distinguishable from an installed release. Use
 `node scripts/build.mjs --dev` for a one-off development build with the same
@@ -69,8 +73,8 @@ changed:
   need a reload. Opening `chrome-extension://<id>/popup.html` or
   `chrome-extension://<id>/options.html` in a tab keeps DevTools open between
   reloads.
-- **Worker, manifest or icons** — click the reload icon for **mem2 Capture** on
-  `chrome://extensions`.
+- **Worker, manifest, icons or the wasm module** — click the reload icon for
+  **mem2 Capture** on `chrome://extensions`.
 - **Page-side code** — the extractors and highlighter are serialised from the
   worker by `chrome.scripting.executeScript`, so there is no content script to
   reinstall: the next capture or highlight uses the new worker. Reload the page

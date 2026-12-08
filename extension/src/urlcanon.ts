@@ -6,8 +6,9 @@
 // the server knows: there is one implementation, not a Rust one and a TypeScript
 // approximation of it.
 //
-// The module is inlined as base64 and compiled synchronously the first time
-// `canonicalize` runs. Vite's asynchronous wasm forms (a direct import or `?init`)
+// The module is generated from the crate by `scripts/build-urlcanon.mjs` and
+// inlined as base64, then compiled synchronously the first time `canonicalize`
+// runs. Vite's asynchronous wasm forms (a direct import or `?init`)
 // make the module graph async, and Chrome forbids top-level await in an extension
 // service worker. Inlining also keeps the worker self-contained: there is no
 // second request or extension asset to package. The trade-off is bundle size, so

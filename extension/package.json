@@ -12,7 +12,6 @@
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test": "pnpm run build && vitest run",
     "urlcanon:build": "node scripts/build-urlcanon.mjs",
-    "urlcanon:check": "node scripts/build-urlcanon.mjs --check",
     "verify": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

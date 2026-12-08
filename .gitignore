@@ -8,6 +8,8 @@ node_modules/
 .pnpm-store/
 web/dist/
 extension/dist/
+# Compiled from `urlcanon/` by `extension/scripts/build-urlcanon.mjs`.
+extension/src/urlcanon.wasm
 docs/dist/
 web/.svelte-kit/
 web/.vite/
