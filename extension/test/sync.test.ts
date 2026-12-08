@@ -24,6 +24,9 @@ const {
   SETTINGS_EXTERNAL_ID,
   pushSettingsBackup,
   pullSettingsBackup,
+  pullSettingsBackupIfPresent,
+  autoPushSettings,
+  readSyncedAt,
   registriesFromBackup,
   settingsBackup,
   settingsBackupFrom,
@@ -63,6 +66,11 @@ describe("settingsBackup", () => {
     const backup = settingsBackup(settings(), []);
     expect(backup.settings).not.toHaveProperty("apiKey");
     expect(JSON.stringify(backup)).not.toContain("mem2_secret");
+  });
+
+  it("keeps the local auto-sync switch out of the backup", () => {
+    const backup = settingsBackup({ ...settings(), autoSync: true }, []);
+    expect(backup.settings).not.toHaveProperty("autoSync");
   });
 
   it("accepts an older export with settings at the root", () => {
@@ -130,5 +138,63 @@ describe("server sync", () => {
     expect(calls[0]).toContain(`external_id=${encodeURIComponent(SETTINGS_EXTERNAL_ID)}`);
     expect(calls[1]).toBe("https://mem2.test/documents/doc-1");
     expect(settingsBackupFrom(data).settings.serverUrl).toBe("https://mem2.test");
+  });
+
+  it("returns null when the server has no settings document", async () => {
+    store["mem2.settings"] = settings();
+    vi.stubGlobal("fetch", async () => {
+      return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+    });
+
+    await expect(pullSettingsBackupIfPresent()).resolves.toBeNull();
+  });
+
+  it("records the revision written to the server", async () => {
+    store["mem2.settings"] = settings();
+    let body: any;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ status: "created" }), { status: 201 });
+    });
+
+    await pushSettingsBackup();
+
+    expect(await readSyncedAt()).toBe(JSON.parse(body.body).exportedAt);
+  });
+});
+
+describe("automatic sync", () => {
+  it("does nothing while the switch is off", async () => {
+    store["mem2.settings"] = { ...settings(), autoSync: false };
+    let called = false;
+    vi.stubGlobal("fetch", async () => {
+      called = true;
+      return new Response("{}", { status: 201 });
+    });
+
+    await expect(autoPushSettings()).resolves.toBe(false);
+    expect(called).toBe(false);
+  });
+
+  it("does nothing without an API key", async () => {
+    store["mem2.settings"] = { ...settings(), autoSync: true, apiKey: "" };
+    let called = false;
+    vi.stubGlobal("fetch", async () => {
+      called = true;
+      return new Response("{}", { status: 201 });
+    });
+
+    await expect(autoPushSettings()).resolves.toBe(false);
+    expect(called).toBe(false);
+  });
+
+  it("uploads after a local change when enabled", async () => {
+    store["mem2.settings"] = { ...settings(), autoSync: true };
+    vi.stubGlobal("fetch", async () => {
+      return new Response(JSON.stringify({ status: "created" }), { status: 201 });
+    });
+
+    await expect(autoPushSettings()).resolves.toBe(true);
+    expect(await readSyncedAt()).toBeTruthy();
   });
 });

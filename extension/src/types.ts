@@ -108,6 +108,8 @@ export interface Settings {
   autoCapture: boolean;
   delaySeconds: number;
   recaptureMinutes: number;
+  /** Keep the server-side settings backup in sync automatically. Local only. */
+  autoSync: boolean;
   pipeline: Pipeline;
 }
 

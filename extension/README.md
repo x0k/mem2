@@ -104,9 +104,11 @@ server.
 **Backup** exports the capture pipeline, connection settings and uploaded site
 registries as JSON and imports them into another profile. It can also store the
 same payload on the mem2 server as one `verbatim` document under the client key
-`mem2-extension/settings`, and restore it from there. The API key is never
-included in an export or a server backup, and an import keeps the key already
-configured. An imported graph is validated before it replaces the current one.
+`mem2-extension/settings`, and restore it from there. **Sync automatically**,
+off by default, uploads after every save and adopts the server copy when the
+Settings page opens if it is newer. The API key is never included in an export
+or a server backup, and an import keeps the key already configured. An imported
+graph is validated before it replaces the current one.
 
 ## Capture pipeline
 

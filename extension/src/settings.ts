@@ -205,6 +205,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // Do not auto-capture the same URL again within this window. 0 means once per
   // browser session; the server also dedupes unchanged content.
   recaptureMinutes: 60,
+  // Settings stay local until the person turns on the Backup tab's sync switch.
+  autoSync: false,
   pipeline: defaultPipeline(),
 };
 
@@ -876,6 +878,7 @@ export async function getSettings(): Promise<Settings> {
     autoCapture: raw.autoCapture === undefined ? true : Boolean(raw.autoCapture),
     delaySeconds: clampInt(raw.delaySeconds, DEFAULT_SETTINGS.delaySeconds, 0, 15),
     recaptureMinutes: clampInt(raw.recaptureMinutes, DEFAULT_SETTINGS.recaptureMinutes, 0, 10_080),
+    autoSync: raw.autoSync === undefined ? false : Boolean(raw.autoSync),
     pipeline,
   };
 }

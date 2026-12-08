@@ -55,6 +55,7 @@ import {
   skippedStatus,
   type ActionState,
 } from "./status";
+import { autoPushSettings } from "./sync";
 import type {
   CaptureMessageResponse,
   CapturePayload,
@@ -725,6 +726,10 @@ async function setSiteRule(tabId: number, action: "allow" | "block"): Promise<Si
   const settings = await getSettings();
   settings.pipeline = applySiteRule(settings.pipeline, action, rules);
   await saveSettings(settings);
+  // Quick rules rewrite the pipeline, so automatic sync should upload them too.
+  void autoPushSettings().catch((error) => {
+    console.warn("Settings sync failed", error);
+  });
 
   const registries = await getCompiledRegistries();
   const verdict = await autoVerdict(settings, url, registries);
