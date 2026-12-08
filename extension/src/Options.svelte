@@ -49,7 +49,6 @@
     { id: "about", label: "About", icon: icons.about },
   ];
 
-  const BrandIcon = icons.capture;
   const ExternalIcon = icons.external;
 
   function tabFromHash(): TabId {
@@ -602,9 +601,7 @@
 <header class="app-header">
   <div class="app-header-inner">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <BrandIcon class="brand-icon" />
-      </span>
+      <img class="brand-mark" src="icons/base-128.png" alt="" width="36" height="36" />
       <div class="brand-copy">
         <strong>mem2 Capture</strong>
         <span class="meta">Settings · v{version}</span>
@@ -737,19 +734,10 @@
   }
 
   .brand-mark {
-    display: grid;
-    place-items: center;
+    flex: none;
     width: 36px;
     height: 36px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
     border-radius: 10px;
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--accent);
-  }
-
-  :global(.brand-icon) {
-    width: 20px;
-    height: 20px;
   }
 
   .brand-copy {
