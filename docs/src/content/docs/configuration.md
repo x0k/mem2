@@ -101,10 +101,24 @@ scores would no longer mean anything. Re-embedding means a fresh `MEM2_DB`.
 | `MEM2_DECIDE_TIMEOUT_SECS` | `8` | Capture-decision budget; a timeout falls back to local gates. |
 
 Kind slugs and variant labels are lowercased and restricted to letters, digits,
-`-` and `_` because labels are used as `?tag=` filter values. `MEM2_TOPICS` is only
+`-` and `_` because labels are used as `?tags=` filter values. `MEM2_TOPICS` is only
 a seed: a user who has edited their taxonomy keeps it across restarts. Capture
 decisions see only the URL path, title, source type and readability numbers, never
 page text.
+
+## Retention
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `MEM2_RETENTION_INTERVAL_SECS` | `3600` | How often the background worker applies age-based rules. A manual `POST /api/retention/apply` runs the same pass immediately. |
+
+Retention only moves documents between storage tiers (`full`, `archived`,
+`semantic`, `stub`); it never deletes rows. Rules are configured per user through
+the web UI or `/api/retention`. A new account starts with one enabled policy for
+documents tagged `ephemeral`: archived after 7 days, semantic after 365, stub
+after 730. Clearing the policy is respected; it is not re-seeded on the next
+login. The worker is cheap when no rule exists: it only asks for users with an
+enabled rule, and an empty rule list is one indexed query.
 
 ## Logging and origins
 

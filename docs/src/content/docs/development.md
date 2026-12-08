@@ -48,8 +48,9 @@ The SPA keeps the session in an `HttpOnly; Secure` cookie, so open the dev
 server at `http://localhost:5173` (localhost is treated as a secure context).
 A plain-HTTP LAN address will not store the cookie; use a TLS proxy there.
 
-In static-token mode the dev server signs the browser in automatically: on the
-first page load it exchanges `MEM2_TOKEN` from `.env` for a session cookie, so
+In static-token mode the dev server signs the browser in automatically: on a
+page load it checks for a live session cookie, and exchanges `MEM2_TOKEN` from
+`.env` for a fresh one when there is none or the old one has expired, so
 `/account` starts authenticated. The token stays in the dev server. Signing out
 affects the current page only; reloading signs in again.
 

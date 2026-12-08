@@ -24,15 +24,16 @@ function devSignIn(token: string): Plugin {
     apply: "serve",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (
-          req.method !== "GET" ||
-          !req.headers.accept?.includes("text/html") ||
-          hasSessionCookie(req.headers.cookie)
-        ) {
+        if (req.method !== "GET" || !req.headers.accept?.includes("text/html")) {
           next();
           return;
         }
-        signIn(token)
+        // A cookie can outlive the session it names: the server deletes expired
+        // rows, and changing the token or auth mode invalidates the session on
+        // the next request. Checking the cookie rather than assuming it works
+        // keeps a stale one from turning every API call into "missing
+        // Authorization header" until the browser is cleared by hand.
+        withSession(token, req.headers.cookie)
           .then((cookie) => {
             if (cookie) res.setHeader("Set-Cookie", cookie);
           })
@@ -47,6 +48,18 @@ function devSignIn(token: string): Plugin {
 
 function hasSessionCookie(header: string | undefined): boolean {
   return header?.split(";").some((pair) => pair.trim().startsWith(`${SESSION_COOKIE}=`)) ?? false;
+}
+
+/** A fresh cookie when the browser has none, or when the one it has is dead. */
+async function withSession(token: string, header: string | undefined): Promise<string | null> {
+  if (await hasLiveSession(header)) return null;
+  return signIn(token);
+}
+
+async function hasLiveSession(header: string | undefined): Promise<boolean> {
+  if (!hasSessionCookie(header)) return false;
+  const response = await fetch(`${API}/api/me`, { headers: { cookie: header ?? "" } });
+  return response.ok;
 }
 
 async function signIn(token: string): Promise<string | null> {

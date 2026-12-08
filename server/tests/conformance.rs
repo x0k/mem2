@@ -13,11 +13,13 @@ use mem2::capture::{self, Request};
 use mem2::config::Config;
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
+use mem2::retention;
 use mem2::schema::Expect;
-use mem2::search::{Filters, SearchQuery, SearchRequest};
+use mem2::search::{FilterQuery, Filters, SearchQuery, SearchRequest, TagList, TagMode};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{MatchedBy, Tag};
+use mem2::store::{MatchedBy, RetentionRuleDraft, Tag};
 use mem2::taxonomy::{self, TagVariant};
+use mem2::tier::StorageTier;
 use mem2::vec;
 
 const MODEL: &str = "test-model";
@@ -507,7 +509,7 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         .get_document(alice.id, verbatim.result.id.clone())
         .await?
         .expect("the verbatim document is stored");
-    assert_eq!(stored.body, settings_body);
+    assert_eq!(stored.body.as_deref(), Some(settings_body));
     assert_eq!(stored.external_id.as_deref(), Some("conformance/settings"));
     assert_eq!(stored.domain, None);
 
@@ -553,9 +555,431 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         .get_document(alice.id, verbatim.result.id)
         .await?
         .expect("the refreshed verbatim document is stored");
-    assert_eq!(stored.body, changed);
+    assert_eq!(stored.body.as_deref(), Some(changed));
+
+    tier_conformance(store.clone(), alice.id, cfg.clone()).await?;
+    tag_filter_conformance(store.clone(), alice.id, cfg.clone()).await?;
+    retention_conformance(store, alice.id, cfg).await?;
 
     Ok(())
+}
+
+/// The storage ladder: what each tier keeps, what search sees, and which moves
+/// are refused.
+async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>) -> Result<()> {
+    use mem2::tier::{StorageTier, TierError};
+
+    let body = "A unique quartz oscillator keeps the clock stable across temperature.";
+    let captured = store
+        .capture(
+            cfg.clone(),
+            user_id,
+            prepared(body, "https://example.test/tier", Some("page:tier"), None),
+        )
+        .await?;
+    let seq = captured.result.seq;
+    let id = captured.result.id.clone();
+
+    // Embed every chunk so the document is allowed to leave `full`.
+    let vector = vec::quantize(&[1.0, 0.0, 0.0, 0.0]);
+    let mine: Vec<_> = store
+        .claim_chunks(10_000)
+        .await?
+        .into_iter()
+        .filter(|chunk| chunk.document_id == id)
+        .collect();
+    assert!(!mine.is_empty(), "a prose capture must produce chunks");
+    for chunk in &mine {
+        store.mark_running(vec![chunk.clone()]).await?;
+        assert!(
+            store.finish_chunk(chunk.clone(), vector.clone()).await?,
+            "finishing a claimed chunk must store its vector"
+        );
+    }
+
+    assert!(text_has(store.as_ref(), user_id, seq, "quartz").await?);
+    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
+
+    // archived: the body is still readable, the text index is gone, the vector
+    // still answers.
+    assert_eq!(
+        store
+            .set_tier(user_id, id.clone(), StorageTier::Archived)
+            .await?,
+        Some(StorageTier::Archived)
+    );
+    let archived = store.get_document(user_id, id.clone()).await?.unwrap();
+    assert_eq!(archived.storage_tier, StorageTier::Archived);
+    assert_eq!(archived.body.as_deref(), Some(body));
+    assert!(!text_has(store.as_ref(), user_id, seq, "quartz").await?);
+    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
+
+    // archived -> full is the reversible step: body, chunk text and FTS row all
+    // come back without re-embedding.
+    assert_eq!(
+        store
+            .set_tier(user_id, id.clone(), StorageTier::Full)
+            .await?,
+        Some(StorageTier::Full)
+    );
+    let restored = store.get_document(user_id, id.clone()).await?.unwrap();
+    assert_eq!(restored.storage_tier, StorageTier::Full);
+    assert_eq!(restored.body.as_deref(), Some(body));
+    assert!(text_has(store.as_ref(), user_id, seq, "quartz").await?);
+    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
+
+    // semantic: text gone, vector kept.
+    assert_eq!(
+        store
+            .set_tier(user_id, id.clone(), StorageTier::Semantic)
+            .await?,
+        Some(StorageTier::Semantic)
+    );
+    let semantic = store.get_document(user_id, id.clone()).await?.unwrap();
+    assert_eq!(semantic.storage_tier, StorageTier::Semantic);
+    assert_eq!(semantic.body, None);
+    assert!(!text_has(store.as_ref(), user_id, seq, "quartz").await?);
+    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
+
+    // stub: the row and its tags survive, the vectors do not.
+    assert_eq!(
+        store
+            .set_tier(user_id, id.clone(), StorageTier::Stub)
+            .await?,
+        Some(StorageTier::Stub)
+    );
+    let stub = store.get_document(user_id, id.clone()).await?.unwrap();
+    assert_eq!(stub.storage_tier, StorageTier::Stub);
+    assert_eq!(stub.body, None);
+    assert!(!vector_has(store.as_ref(), user_id, seq, &vector).await?);
+
+    // The ladder only moves forward once the text is gone.
+    let refused = store
+        .set_tier(user_id, id.clone(), StorageTier::Full)
+        .await
+        .expect_err("a stub cannot be restored");
+    assert!(
+        refused.downcast_ref::<TierError>().is_some(),
+        "expected a TierError, got {refused:#}"
+    );
+
+    // A document whose chunks are not all embedded may not drop its text index:
+    // it would become invisible to both legs.
+    let unembedded = store
+        .capture(
+            cfg.clone(),
+            user_id,
+            prepared(
+                "A second memory mentioning tourmaline but not yet embedded.",
+                "https://example.test/unembedded",
+                Some("page:unembedded"),
+                None,
+            ),
+        )
+        .await?;
+    let refused = store
+        .set_tier(user_id, unembedded.result.id.clone(), StorageTier::Archived)
+        .await
+        .expect_err("an unembedded document must not be archived");
+    assert!(
+        matches!(
+            refused.downcast_ref::<TierError>(),
+            Some(TierError::NotEmbedded { .. })
+        ),
+        "expected NotEmbedded, got {refused:#}"
+    );
+    assert_eq!(
+        store
+            .get_document(user_id, unembedded.result.id)
+            .await?
+            .unwrap()
+            .storage_tier,
+        StorageTier::Full
+    );
+
+    // A verbatim document has no chunks and no FTS row. Archiving keeps the
+    // bytes; restoring them must not make it text-searchable, and there is no
+    // semantic leg to fall back on.
+    let verbatim = store
+        .capture(
+            cfg,
+            user_id,
+            prepared_verbatim(
+                "zirconium settings payload",
+                "conformance/verbatim-tier",
+                "chrome-extension://abc/tier.json",
+            ),
+        )
+        .await?;
+    let verbatim_seq = verbatim.result.seq;
+    assert!(!text_has(store.as_ref(), user_id, verbatim_seq, "zirconium").await?);
+    assert_eq!(
+        store
+            .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Archived)
+            .await?,
+        Some(StorageTier::Archived)
+    );
+    let archived = store
+        .get_document(user_id, verbatim.result.id.clone())
+        .await?
+        .unwrap();
+    assert_eq!(
+        archived.body.as_deref(),
+        Some("zirconium settings payload"),
+        "archiving a verbatim body must keep the exact bytes"
+    );
+    assert_eq!(
+        store
+            .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Full)
+            .await?,
+        Some(StorageTier::Full)
+    );
+    assert!(
+        !text_has(store.as_ref(), user_id, verbatim_seq, "zirconium").await?,
+        "restoring a verbatim body must not create an FTS row"
+    );
+    let refused = store
+        .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Semantic)
+        .await
+        .expect_err("a chunkless document has no semantic leg");
+    assert!(
+        matches!(
+            refused.downcast_ref::<TierError>(),
+            Some(TierError::NoChunks)
+        ),
+        "expected NoChunks, got {refused:#}"
+    );
+
+    Ok(())
+}
+
+/// Tag filters on `/documents`: one label still works, several work with either
+/// `any` or `all`, and an empty match is empty rather than unfiltered.
+async fn tag_filter_conformance(
+    store: Arc<dyn Store>,
+    user_id: i64,
+    cfg: Arc<Config>,
+) -> Result<()> {
+    let one = store
+        .capture(
+            cfg.clone(),
+            user_id,
+            prepared(
+                "Alpha beta notes for the tag filter.",
+                "https://example.test/tags/one",
+                Some("page:tags-one"),
+                None,
+            ),
+        )
+        .await?;
+    let two = store
+        .capture(
+            cfg,
+            user_id,
+            prepared(
+                "Alpha only notes for the tag filter.",
+                "https://example.test/tags/two",
+                Some("page:tags-two"),
+                None,
+            ),
+        )
+        .await?;
+    let ours = [one.result.id.clone(), two.result.id.clone()];
+
+    // Tag the two fixtures through the normal queue, and release any other
+    // pending documents this test happened to claim.
+    for claim in store.claim_tags(100).await? {
+        let Some(index) = ours.iter().position(|id| id == &claim.document_id) else {
+            continue;
+        };
+        let tags = if index == 0 {
+            vec![
+                Tag {
+                    kind: "topic".into(),
+                    label: "alpha".into(),
+                },
+                Tag {
+                    kind: "topic".into(),
+                    label: "beta".into(),
+                },
+            ]
+        } else {
+            vec![Tag {
+                kind: "topic".into(),
+                label: "alpha".into(),
+            }]
+        };
+        assert!(
+            store
+                .finish_tags(claim.document_id, claim.body_hash, tags)
+                .await?
+        );
+    }
+    store.reset_running_tags().await?;
+
+    let ids = |filters: Filters| {
+        let store = store.clone();
+        let ours = ours.clone();
+        async move {
+            let docs = store.list_documents(user_id, 100, 0, filters).await?;
+            let mut ids: Vec<String> = docs
+                .into_iter()
+                .map(|doc| doc.id)
+                .filter(|id| ours.contains(id))
+                .collect();
+            ids.sort();
+            Ok::<_, anyhow::Error>(ids)
+        }
+    };
+
+    let mut expected = ours.clone();
+    expected.sort();
+    assert_eq!(
+        ids(Filters {
+            tags: vec!["alpha".into()],
+            ..Default::default()
+        })
+        .await?,
+        expected,
+        "a single label matches both fixtures"
+    );
+
+    let any = ids(Filters {
+        tags: vec!["alpha".into(), "beta".into()],
+        tag_mode: TagMode::Any,
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(any, expected, "any matches both fixtures");
+
+    let all = ids(Filters {
+        tags: vec!["alpha".into(), "beta".into()],
+        tag_mode: TagMode::All,
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(all, vec![one.result.id.clone()], "all needs every label");
+
+    let none = ids(Filters {
+        tags: vec!["alpha".into(), "gamma".into()],
+        tag_mode: TagMode::All,
+        ..Default::default()
+    })
+    .await?;
+    assert!(none.is_empty(), "a missing label must not match");
+
+    // The wire form is normalised the same way for one label as for many.
+    let parsed = Filters::parse(&FilterQuery {
+        tags: TagList::One("ALPHA".into()),
+        ..FilterQuery::default()
+    })?;
+    assert_eq!(
+        ids(parsed).await?,
+        expected,
+        "a single label is matched case-insensitively"
+    );
+
+    Ok(())
+}
+
+/// Retention rules: stored, listed, applied once, and idempotent afterwards.
+async fn retention_conformance(
+    store: Arc<dyn Store>,
+    user_id: i64,
+    cfg: Arc<Config>,
+) -> Result<()> {
+    let captured = store
+        .capture(
+            cfg,
+            user_id,
+            prepared(
+                "A note about a retired soldering station.",
+                "https://example.test/retention",
+                Some("page:retention"),
+                None,
+            ),
+        )
+        .await?;
+    let id = captured.result.id;
+
+    let rules = store
+        .replace_retention_rules(
+            user_id,
+            vec![RetentionRuleDraft {
+                id: None,
+                name: "forget the cold stuff".into(),
+                after_days: 0,
+                target_tier: StorageTier::Stub,
+                filters: FilterQuery::default(),
+                enabled: true,
+            }],
+        )
+        .await?;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].target_tier, StorageTier::Stub);
+    assert_eq!(rules[0].after_days, 0);
+    assert!(rules[0].enabled);
+    let owners = store.retention_users().await?;
+    assert!(
+        owners.contains(&user_id),
+        "the worker should visit a user with an enabled rule"
+    );
+
+    let dry = retention::apply(store.as_ref(), user_id, true).await?;
+    assert!(dry.dry_run);
+    assert!(dry.moved >= 1, "the dry run should count the move");
+    assert_eq!(
+        store
+            .get_document(user_id, id.clone())
+            .await?
+            .unwrap()
+            .storage_tier,
+        StorageTier::Full,
+        "a dry run must not write"
+    );
+
+    let first = retention::apply(store.as_ref(), user_id, false).await?;
+    assert!(!first.dry_run);
+    assert!(first.moved >= 1);
+    assert_eq!(
+        store
+            .get_document(user_id, id.clone())
+            .await?
+            .unwrap()
+            .storage_tier,
+        StorageTier::Stub
+    );
+
+    // Every candidate is already at the target, so a second pass is a no-op.
+    let second = retention::apply(store.as_ref(), user_id, false).await?;
+    assert_eq!(second.matched, 0);
+    assert_eq!(second.moved, 0);
+
+    // Replacing the list replaces it completely.
+    let emptied = store.replace_retention_rules(user_id, Vec::new()).await?;
+    assert!(emptied.is_empty());
+    let owners = store.retention_users().await?;
+    assert!(
+        !owners.contains(&user_id),
+        "a user with no rules should drop out of the worker set"
+    );
+
+    Ok(())
+}
+
+async fn text_has(store: &dyn Store, user_id: i64, seq: i64, term: &str) -> Result<bool> {
+    let rows = store
+        .text_search(user_id, request(term))
+        .await?
+        .unwrap_or_default();
+    Ok(rows.iter().any(|row| row.seq == seq))
+}
+
+async fn vector_has(store: &dyn Store, user_id: i64, seq: i64, vector: &[i8]) -> Result<bool> {
+    let hits = store
+        .vector_search(user_id, vector.to_vec(), 100, None)
+        .await?;
+    Ok(hits.iter().any(|hit| hit.document_seq == seq))
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -580,7 +1004,8 @@ async fn postgres_satisfies_the_store_contract() {
     // Leave the migrations, `meta`, the default user and the `sequence` row in
     // place; only the document data is disposable.
     sqlx::query(
-        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document
+        "TRUNCATE retention_rule, document_tag, chunk_vec, chunk, idempotency, api_key,
+                  web_session, document
          RESTART IDENTITY CASCADE",
     )
     .execute(store.pool())

@@ -23,10 +23,11 @@ use crate::schema::{
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag, Session,
-    Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingTag,
+    RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
 };
 use crate::taxonomy::{self, TagKind, TagVariant};
+use crate::tier::{self, StorageTier, TierError};
 use crate::vec::Match as VectorMatch;
 
 /// A Postgres-backed [`Store`].
@@ -48,6 +49,65 @@ impl PostgresStore {
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
+}
+
+/// Claims the one-time default policy for a user and inserts it. The claim is a
+/// single conditional update, so two concurrent first requests cannot both seed.
+/// A failed insert releases the claim so the next request can retry.
+async fn seed_retention_if_needed(pool: &PgPool, user_id: i64) -> Result<()> {
+    let claimed: Option<i64> = sqlx::query_scalar(
+        "UPDATE \"user\" SET retention_seeded = true
+         WHERE id = $1 AND retention_seeded = false
+         RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .context("claim retention seed")?;
+    if claimed.is_none() {
+        return Ok(());
+    }
+    // An upgraded archive may already have hand-written rules. Keep them: the
+    // starter policy is for users who never configured retention, not a reset.
+    let has_rules: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM retention_rule WHERE user_id = $1)")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .context("check retention rules before seeding")?;
+    if has_rules {
+        return Ok(());
+    }
+
+    let now = crate::time::now_iso();
+    for draft in crate::retention::default_rules() {
+        let filters =
+            serde_json::to_string(&draft.filters).context("serialize default rule filters")?;
+        let result = sqlx::query(
+            "INSERT INTO retention_rule
+               (id, user_id, name, after_days, target_tier, filters, enabled, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(user_id)
+        .bind(&draft.name)
+        .bind(draft.after_days)
+        .bind(draft.target_tier.as_str())
+        .bind(filters)
+        .bind(draft.enabled)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .with_context(|| format!("insert default retention rule {}", draft.name));
+        if let Err(error) = result {
+            let _ = sqlx::query("UPDATE \"user\" SET retention_seeded = false WHERE id = $1")
+                .bind(user_id)
+                .execute(pool)
+                .await;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Connects, migrates and validates a Postgres database.
@@ -90,7 +150,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -335,6 +395,47 @@ async fn apply_migration(
             .execute(&mut **tx)
             .await
             .context("add document.external_id")?;
+        }
+        5 => {
+            // Storage tiers. `body` stays NOT NULL with an empty string for a
+            // discarded body; `body_z` holds the gzipped body of an `archived`
+            // document.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN storage_tier text NOT NULL DEFAULT 'full';
+                 ALTER TABLE document ADD COLUMN body_z bytea;
+                 CREATE INDEX document_tier
+                   ON document (user_id, storage_tier, captured_at);",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add document.storage_tier")?;
+        }
+        6 => {
+            sqlx::raw_sql(
+                "CREATE TABLE retention_rule (
+                   id          text   NOT NULL PRIMARY KEY,
+                   user_id     bigint NOT NULL REFERENCES \"user\" (id) ON DELETE CASCADE,
+                   name        text   NOT NULL,
+                   after_days  bigint NOT NULL,
+                   target_tier text   NOT NULL,
+                   filters     text   NOT NULL DEFAULT '{}',
+                   enabled     boolean NOT NULL DEFAULT true,
+                   created_at  text   NOT NULL
+                 );
+                 CREATE INDEX retention_rule_user ON retention_rule (user_id, enabled);",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("create retention_rule")?;
+        }
+        7 => {
+            sqlx::raw_sql(
+                "ALTER TABLE \"user\"
+                   ADD COLUMN retention_seeded boolean NOT NULL DEFAULT false;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add retention seed marker")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -738,7 +839,7 @@ impl Store for PostgresStore {
             "INSERT INTO \"user\" (issuer, subject, display_name, created_at)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (issuer, subject) DO UPDATE SET display_name = EXCLUDED.display_name
-             RETURNING id, display_name",
+             RETURNING id, display_name, retention_seeded",
         )
         .bind(&issuer)
         .bind(&subject)
@@ -747,8 +848,14 @@ impl Store for PostgresStore {
         .fetch_one(&self.pool)
         .await
         .context("ensure user")?;
+        let id: i64 = row.try_get("id")?;
+        // A first login materialises the starter retention policy too, so the
+        // archive begins maintaining itself without a visit to the retention page.
+        if !row.try_get::<bool, _>("retention_seeded")? {
+            seed_retention_if_needed(&self.pool, id).await?;
+        }
         Ok(User {
-            id: row.try_get("id")?,
+            id,
             issuer,
             subject,
             display_name: row.try_get("display_name")?,
@@ -1084,28 +1191,38 @@ impl Store for PostgresStore {
         offset: i64,
         filters: Filters,
     ) -> Result<Vec<Doc>> {
+        let tags = (!filters.tags.is_empty()).then(|| filters.tags.clone());
+        let all_tags = filters.tag_mode == crate::search::TagMode::All;
         let rows = sqlx::query(
             "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
-                    d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count
+                    d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
+                    d.storage_tier
              FROM document d
              WHERE d.user_id = $1
                AND ($2::text IS NULL OR d.domain = $2)
                AND ($3::text IS NULL OR lower(d.source_type) = $3)
                AND ($4::text IS NULL OR d.captured_at >= $4)
                AND ($5::text IS NULL OR d.captured_at <= $5)
-               AND ($6::text IS NULL OR EXISTS (
-                     SELECT 1 FROM document_tag t
-                     WHERE t.document_id = d.id AND lower(t.label) = $6))
-               AND ($7::text IS NULL OR d.external_id = $7)
-               AND ($8::text IS NULL OR d.url = $8)
-             ORDER BY d.seq DESC LIMIT $9 OFFSET $10",
+               AND ($6::text[] IS NULL OR
+                    CASE WHEN $7::boolean THEN
+                      (SELECT count(DISTINCT lower(t.label)) FROM document_tag t
+                       WHERE t.document_id = d.id AND lower(t.label) = ANY($6))
+                        = cardinality($6)
+                    ELSE
+                      EXISTS (SELECT 1 FROM document_tag t
+                              WHERE t.document_id = d.id AND lower(t.label) = ANY($6))
+                    END)
+               AND ($8::text IS NULL OR d.external_id = $8)
+               AND ($9::text IS NULL OR d.url = $9)
+             ORDER BY d.seq DESC LIMIT $10 OFFSET $11",
         )
         .bind(user_id)
         .bind(filters.domain)
         .bind(filters.source_type)
         .bind(filters.since)
         .bind(filters.until)
-        .bind(filters.tag)
+        .bind(tags)
+        .bind(all_tags)
         .bind(filters.external_id)
         .bind(filters.url)
         .bind(limit)
@@ -1127,8 +1244,8 @@ impl Store for PostgresStore {
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
         let row = sqlx::query(
-            "SELECT id, seq, body, title, url, external_id, domain, source_type, captured_at,
-                    updated_at, word_count, chunk_count, embedded_count
+            "SELECT id, seq, body, body_z, storage_tier, title, url, external_id, domain,
+                    source_type, captured_at, updated_at, word_count, chunk_count, embedded_count
              FROM document WHERE id = $1 AND user_id = $2",
         )
         .bind(&id)
@@ -1143,6 +1260,148 @@ impl Store for PostgresStore {
         let mut tags = tags_for(&self.pool, user_id, std::slice::from_ref(&id)).await?;
         doc_body.tags = tags.remove(&id).unwrap_or_default();
         Ok(Some(doc_body))
+    }
+
+    async fn set_tier(
+        &self,
+        user_id: i64,
+        id: String,
+        target: StorageTier,
+    ) -> Result<Option<StorageTier>> {
+        let mut tx = self.pool.begin().await.context("begin tier change")?;
+        // Lock the row for the whole move: a concurrent capture (which also
+        // updates `document`) or a second tier change must not interleave with
+        // the coverage check and make the stored tier disagree with its rows.
+        let row = sqlx::query(
+            "SELECT seq, body, body_z, storage_tier FROM document
+             WHERE id = $1 AND user_id = $2
+             FOR UPDATE",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("read document for tier change")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let seq: i64 = row.try_get("seq")?;
+        let body: String = row.try_get("body")?;
+        let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
+        let raw_tier: String = row.try_get("storage_tier")?;
+        let from = StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full);
+        if from == target {
+            return Ok(Some(from));
+        }
+        if !tier::can_move(from, target) {
+            return Err(TierError::Irreversible { from, to: target }.into());
+        }
+
+        if target == StorageTier::Archived || target == StorageTier::Semantic {
+            let chunks: i64 =
+                sqlx::query_scalar("SELECT count(*)::bigint FROM chunk WHERE document_id = $1")
+                    .bind(&id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .context("count chunks")?;
+            if target == StorageTier::Semantic && chunks == 0 {
+                return Err(TierError::NoChunks.into());
+            }
+            if chunks > 0 {
+                let embedded: i64 = sqlx::query_scalar(
+                    "SELECT count(*)::bigint FROM chunk_vec WHERE document_seq = $1",
+                )
+                .bind(seq)
+                .fetch_one(&mut *tx)
+                .await
+                .context("count embedded chunks")?;
+                if embedded < chunks {
+                    return Err(TierError::NotEmbedded { embedded, chunks }.into());
+                }
+            }
+        }
+
+        let body = tier::visible_body(&body, body_z.as_deref())?;
+        match target {
+            StorageTier::Full => {
+                let body = body.context("archived document has no body to restore")?;
+                sqlx::query(
+                    "UPDATE document SET body = $2, body_z = NULL, storage_tier = 'full'
+                     WHERE id = $1 AND user_id = $3",
+                )
+                .bind(&id)
+                .bind(&body)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .context("restore document body")?;
+                sqlx::query(
+                    "UPDATE chunk SET text = substr($2, start + 1, length)
+                     WHERE document_id = $1",
+                )
+                .bind(&id)
+                .bind(&body)
+                .execute(&mut *tx)
+                .await
+                .context("restore chunk text")?;
+            }
+            StorageTier::Archived => {
+                let body = body.context("document has no body to archive")?;
+                let compressed = tier::compress(&body)?;
+                sqlx::query(
+                    "UPDATE document SET body = '', body_z = $2, storage_tier = 'archived'
+                     WHERE id = $1 AND user_id = $3",
+                )
+                .bind(&id)
+                .bind(compressed)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .context("archive document body")?;
+                sqlx::query("UPDATE chunk SET text = '' WHERE document_id = $1")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .context("blank chunk text")?;
+            }
+            StorageTier::Semantic => {
+                sqlx::query(
+                    "UPDATE document SET body = '', body_z = NULL, storage_tier = 'semantic'
+                     WHERE id = $1 AND user_id = $2",
+                )
+                .bind(&id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .context("discard document body")?;
+                sqlx::query("UPDATE chunk SET text = '' WHERE document_id = $1")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .context("blank chunk text")?;
+            }
+            StorageTier::Stub => {
+                // The chunks are gone, so the counts describe nothing.
+                sqlx::query(
+                    "UPDATE document SET body = '', body_z = NULL, storage_tier = 'stub',
+                                         chunk_count = 0, embedded_count = 0
+                     WHERE id = $1 AND user_id = $2",
+                )
+                .bind(&id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .context("discard document body")?;
+                // `chunk_vec` cascades from the chunk rows.
+                sqlx::query("DELETE FROM chunk WHERE document_id = $1")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .context("delete chunk rows")?;
+            }
+        }
+        tx.commit().await.context("commit tier change")?;
+        Ok(Some(target))
     }
 
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
@@ -1198,7 +1457,8 @@ impl Store for PostgresStore {
         let n = sqlx::query(
             "UPDATE chunk SET status = 'pending', next_attempt = NULL, attempts = 0, error = NULL
              WHERE status <> 'pending'
-               AND document_id IN (SELECT id FROM document WHERE user_id = $1)",
+               AND document_id IN (
+                     SELECT id FROM document WHERE user_id = $1 AND storage_tier = 'full')",
         )
         .bind(user_id)
         .execute(&mut *tx)
@@ -1207,17 +1467,102 @@ impl Store for PostgresStore {
         sqlx::query(
             "DELETE FROM chunk_vec WHERE chunk_id IN (
                  SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id
-                 WHERE d.user_id = $1)",
+                 WHERE d.user_id = $1 AND d.storage_tier = 'full')",
         )
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE document SET embedded_count = 0 WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE document SET embedded_count = 0
+             WHERE user_id = $1 AND storage_tier = 'full'",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await.context("commit requeue")?;
         Ok(n)
+    }
+
+    async fn retention_users(&self) -> Result<Vec<i64>> {
+        sqlx::query_scalar("SELECT DISTINCT user_id FROM retention_rule WHERE enabled")
+            .fetch_all(&self.pool)
+            .await
+            .context("read retention owners")
+    }
+
+    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>> {
+        let rows = sqlx::query(
+            "SELECT id, name, after_days, target_tier, filters, enabled
+             FROM retention_rule WHERE user_id = $1
+             ORDER BY after_days, name",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("list retention rules")?;
+        rows.into_iter()
+            .map(|row| {
+                let raw_tier: String = row.try_get("target_tier")?;
+                let raw_filters: String = row.try_get("filters")?;
+                Ok(RetentionRule {
+                    id: row.try_get("id")?,
+                    name: row.try_get("name")?,
+                    after_days: row.try_get("after_days")?,
+                    target_tier: StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full),
+                    filters: serde_json::from_str(&raw_filters).unwrap_or_default(),
+                    enabled: row.try_get("enabled")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn replace_retention_rules(
+        &self,
+        user_id: i64,
+        drafts: Vec<RetentionRuleDraft>,
+    ) -> Result<Vec<RetentionRule>> {
+        let mut tx = self.pool.begin().await.context("begin retention replace")?;
+        // Only an id this user already owns may survive the replacement.
+        let existing: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM retention_rule WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_all(&mut *tx)
+                .await
+                .context("read existing rule ids")?;
+        sqlx::query("DELETE FROM retention_rule WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("clear retention rules")?;
+        let now = crate::time::now_iso();
+        // A repeated id would hit the primary key; treat it as a new rule.
+        let mut kept = std::collections::HashSet::new();
+        for draft in drafts {
+            let id = draft
+                .id
+                .filter(|id| existing.contains(id) && kept.insert(id.clone()))
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+            let filters =
+                serde_json::to_string(&draft.filters).context("serialize rule filters")?;
+            sqlx::query(
+                "INSERT INTO retention_rule
+                   (id, user_id, name, after_days, target_tier, filters, enabled, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(id)
+            .bind(user_id)
+            .bind(&draft.name)
+            .bind(draft.after_days)
+            .bind(draft.target_tier.as_str())
+            .bind(filters)
+            .bind(draft.enabled)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("insert retention rule {}", draft.name))?;
+        }
+        tx.commit().await.context("commit retention replace")?;
+        self.list_retention_rules(user_id).await
     }
 
     async fn counts(&self) -> Result<Counts> {
@@ -1332,6 +1677,7 @@ impl Store for PostgresStore {
         let rows = sqlx::query(
             "SELECT id, user_id, body, body_hash, title, url, tag_attempts FROM document
              WHERE tag_state IN ('pending', 'failed')
+               AND storage_tier = 'full'
                AND (tag_after IS NULL OR tag_after <= $1)
              ORDER BY seq DESC LIMIT $2
              FOR UPDATE SKIP LOCKED",
@@ -1461,8 +1807,9 @@ impl Store for PostgresStore {
         let rows = sqlx::query(
             "SELECT c.id, c.document_id, c.document_seq, c.ordinal, c.text, c.attempts, d.user_id
              FROM chunk c JOIN document d ON d.id = c.document_id
-             WHERE (c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= $2))
-                OR (c.status = 'failed' AND c.next_attempt <= $2)
+             WHERE d.storage_tier = 'full'
+               AND ((c.status = 'pending' AND (c.next_attempt IS NULL OR c.next_attempt <= $2))
+                    OR (c.status = 'failed' AND c.next_attempt <= $2))
              ORDER BY c.document_seq, c.ordinal
              LIMIT $1
              FOR UPDATE OF c SKIP LOCKED",
@@ -1643,19 +1990,45 @@ impl Store for PostgresStore {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows =
-            sqlx::query("SELECT id, document_seq, ordinal, text FROM chunk WHERE id = ANY($1)")
-                .bind(&ids)
-                .fetch_all(&self.pool)
-                .await?;
+        // An archived document blanked its chunk text but kept the body
+        // (compressed) and the chunk offsets, so the snippet can be rebuilt here.
+        let rows = sqlx::query(
+            "SELECT c.document_seq, c.ordinal, c.text, c.start, c.length,
+                    d.body, d.body_z
+             FROM chunk c JOIN document d ON d.id = c.document_id
+             WHERE c.id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut bodies: HashMap<i64, Option<String>> = HashMap::new();
         let mut out = HashMap::new();
         for row in rows {
             let seq: i64 = row.try_get("document_seq")?;
+            let text: String = row.try_get("text")?;
+            let text = if text.is_empty() {
+                let body: String = row.try_get("body")?;
+                let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
+                let body = bodies
+                    .entry(seq)
+                    .or_insert_with(|| tier::visible_body(&body, body_z.as_deref()).ok().flatten());
+                body.as_deref()
+                    .map(|body| {
+                        tier::slice_chars(
+                            body,
+                            row.try_get::<i32, _>("start").unwrap_or(0) as i64,
+                            row.try_get::<i32, _>("length").unwrap_or(0) as i64,
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                text
+            };
             out.insert(
                 seq,
                 ChunkMatch {
                     ordinal: row.try_get::<i32, _>("ordinal")? as i64,
-                    text: row.try_get("text")?,
+                    text,
                 },
             );
         }
@@ -1740,14 +2113,15 @@ async fn insert_rows(
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id, domain,
-                               source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, tag_state)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, $14)
+        "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
+                               domain, source_type, captured_at, updated_at, word_count,
+                               chunk_count, embedded_count, storage_tier, tag_state)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full', $14)
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
            body           = EXCLUDED.body,
+           body_z         = NULL,
            body_hash      = EXCLUDED.body_hash,
            title          = EXCLUDED.title,
            url            = EXCLUDED.url,
@@ -1758,6 +2132,7 @@ async fn insert_rows(
            word_count     = EXCLUDED.word_count,
            chunk_count    = EXCLUDED.chunk_count,
            embedded_count = 0,
+           storage_tier   = 'full',
            tag_state      = EXCLUDED.tag_state,
            tag_attempts   = 0,
            tag_after      = NULL,
@@ -2017,6 +2392,7 @@ async fn refresh_embedded_count(
 fn doc_from_row(row: PgRow) -> Result<Doc> {
     let chunk_count: i64 = row.try_get("chunk_count")?;
     let embedded_count: i64 = row.try_get("embedded_count")?;
+    let tier: String = row.try_get("storage_tier")?;
     Ok(Doc {
         id: row.try_get("id")?,
         seq: row.try_get("seq")?,
@@ -2031,6 +2407,7 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         chunk_count,
         embedded_count,
         embedded: embedded_count == chunk_count,
+        storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         tags: Vec::new(),
     })
 }
@@ -2038,10 +2415,13 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
 fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
     let chunk_count: i64 = row.try_get("chunk_count")?;
     let embedded_count: i64 = row.try_get("embedded_count")?;
+    let tier: String = row.try_get("storage_tier")?;
+    let body: String = row.try_get("body")?;
+    let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
     Ok(DocBody {
         id: row.try_get("id")?,
         seq: row.try_get("seq")?,
-        body: row.try_get("body")?,
+        body: crate::tier::visible_body(&body, body_z.as_deref())?,
         title: row.try_get("title")?,
         url: row.try_get("url")?,
         external_id: row.try_get("external_id")?,
@@ -2053,6 +2433,7 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         chunk_count,
         embedded_count,
         embedded: embedded_count == chunk_count,
+        storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         tags: Vec::new(),
     })
 }

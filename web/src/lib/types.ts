@@ -70,10 +70,72 @@ export interface SearchResponse {
   notes: string[];
 }
 
+/**
+ * How much of a memory is still stored. The ladder only moves forward, except
+ * `archived -> full`, which restores the compressed body.
+ */
+export type StorageTier = "full" | "archived" | "semantic" | "stub";
+
+/** A tier a retention rule may target; `full` is the starting point. */
+export type RetentionTier = Exclude<StorageTier, "full">;
+
+/** Whether a document needs one of the selected labels or all of them. */
+export type TagMode = "any" | "all";
+
+/** The filter vocabulary shared by `/search`, `/documents` and retention rules. */
+export interface DocumentFilters {
+  /** One label, a comma-separated list from a query string, or a JSON array. */
+  tags?: string | string[];
+  tag_mode?: TagMode;
+  domain?: string;
+  source_type?: string;
+  since?: string;
+  until?: string;
+  external_id?: string;
+  url?: string;
+}
+
+export interface RetentionRule {
+  id: string;
+  name: string;
+  after_days: number;
+  target_tier: RetentionTier;
+  filters: DocumentFilters;
+  enabled: boolean;
+}
+
+export interface RetentionRuleDraft {
+  id?: string;
+  name: string;
+  after_days: number;
+  target_tier: RetentionTier;
+  filters: DocumentFilters;
+  enabled: boolean;
+}
+
+export interface RetentionRuleReport {
+  id: string;
+  name: string;
+  target_tier: RetentionTier | null;
+  matched: number;
+  moved: number;
+  skipped: number;
+  errors: string[];
+}
+
+export interface RetentionReport {
+  dry_run: boolean;
+  matched: number;
+  moved: number;
+  skipped: number;
+  rules: RetentionRuleReport[];
+}
+
 export interface DocumentBody {
   id: string;
   seq: number;
-  body: string;
+  body: string | null;
+  storage_tier: StorageTier;
   title: string | null;
   url: string | null;
   external_id: string | null;
@@ -102,6 +164,7 @@ export interface DocumentSummary {
   chunk_count: number;
   embedded_count: number;
   embedded: boolean;
+  storage_tier: StorageTier;
   tags: Tag[];
 }
 

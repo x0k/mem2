@@ -83,6 +83,23 @@ Rough scaling for planning: **24 KiB per document**, so 100 000 documents is ~2.
 of file and ~250 MB of vectors. `bench --estimate` predicts the chunk count (and thus
 the vector bytes) without touching SQLite.
 
+### What the storage tiers buy
+
+The same measurements explain why the tier ladder
+([architecture](/architecture/#storage-tiers)) is ordered this way. The FTS trigram
+index is roughly half the file, so dropping it at `archived` is most of the saving;
+the body is only ~16% and vectors ~6%. Approximate per-document cost after each move:
+
+| tier | keeps | ~KiB/doc | saving |
+| --- | --- | ---: | ---: |
+| `full` | body, FTS, chunk geometry, vectors | 24.2 | — |
+| `archived` | gzipped body, chunk geometry, vectors | ~6.0 | ~75% |
+| `semantic` | chunk geometry, vectors | ~4.8 | ~80% |
+| `stub` | row, tags, hashes | ~3.2 | ~87% |
+
+The `full` tier could save another ~17% by not storing `chunk.text` (it is a copy of
+`body[start..start+length]`), but that is a corpus-wide change, not a tier.
+
 ## The capture-latency fix
 
 The first 20 000-document run, on schema v2, looked like this:

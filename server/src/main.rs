@@ -15,6 +15,7 @@ use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
+use mem2::retention::Worker as RetentionWorker;
 use mem2::sqlite::{self, SqliteStore};
 use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
@@ -172,6 +173,16 @@ async fn main() -> Result<()> {
     } else {
         tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
     }
+
+    // Retention is cheap when there are no rules (one indexed query per tick) and
+    // independent of the embedding key: it only moves documents between tiers.
+    let retention_worker =
+        RetentionWorker::new(store.clone(), cfg.retention_interval, shutdown_rx.clone());
+    tokio::spawn(retention_worker.run());
+    tracing::info!(
+        interval_secs = cfg.retention_interval.as_secs(),
+        "retention worker started"
+    );
 
     let mut state =
         AppState::new(store.clone(), cfg.clone(), embedder, wake).with_discover(discover);

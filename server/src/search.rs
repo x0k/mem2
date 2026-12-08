@@ -83,27 +83,78 @@ impl Mode {
     }
 }
 
+/// How a list of tag labels is matched: any label satisfies the filter, or the
+/// document must carry every label.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TagMode {
+    #[default]
+    Any,
+    All,
+}
+
+impl TagMode {
+    fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+}
+
+/// One or more tag labels. JSON accepts a string or an array; a query string
+/// carries one value, with commas separating labels, because `serde_urlencoded`
+/// cannot collect repeated keys into this field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TagList {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Default for TagList {
+    fn default() -> Self {
+        Self::Many(Vec::new())
+    }
+}
+
+impl TagList {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::One(label) => label.trim().is_empty(),
+            Self::Many(labels) => labels.iter().all(|label| label.trim().is_empty()),
+        }
+    }
+
+    fn labels(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Self::One(label) => Box::new(std::iter::once(label.as_str())),
+            Self::Many(labels) => Box::new(labels.iter().map(String::as_str)),
+        }
+    }
+}
+
 /// The wire form of the filter fields, shared by `/search` and `/documents` so
 /// both accept the same `?domain=`, `?since=`, … names.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FilterQuery {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// Restrict to documents carrying this tag label.
-    #[serde(default)]
-    pub tag: Option<String>,
+    /// Labels a document must carry, interpreted by [`Self::tag_mode`].
+    #[serde(default, skip_serializing_if = "TagList::is_empty")]
+    pub tags: TagList,
+    /// `any` (the default) or `all`.
+    #[serde(default, skip_serializing_if = "TagMode::is_any")]
+    pub tag_mode: TagMode,
     /// Exact client-chosen identity. Lets a client look up what it stored.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_id: Option<String>,
     /// Exact provenance URL. Not canonicalised: the stored string is what the
     /// client sent, so match it verbatim.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
 
@@ -131,15 +182,19 @@ pub struct Filters {
     pub domain: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
-    /// Matched against any tag label, case-insensitively. Tags are produced from a
-    /// closed label set, but lowercasing here costs nothing and keeps `?tag=Tech`
-    /// from silently returning nothing.
-    pub tag: Option<String>,
+    /// Matched case-insensitively against document tag labels. Lowercasing here
+    /// costs nothing and keeps `?tags=Tech` from silently returning nothing.
+    pub tags: Vec<String>,
+    pub tag_mode: TagMode,
     /// Exact, case-sensitive client identity.
     pub external_id: Option<String>,
     /// Exact, case-sensitive provenance URL.
     pub url: Option<String>,
 }
+
+/// A filter can name a handful of labels, but not an unbounded list: every rule
+/// is evaluated against every candidate row.
+const MAX_FILTER_TAGS: usize = 64;
 
 impl Filters {
     /// The vector leg cannot filter in SQL: `vec0` only supports metadata equality
@@ -167,12 +222,21 @@ impl Filters {
                 return false;
             }
         }
-        if let Some(want) = &self.tag {
-            if !doc
+        if !self.tags.is_empty() {
+            let found = self
                 .tags
                 .iter()
-                .any(|tag| tag.label.eq_ignore_ascii_case(want))
-            {
+                .filter(|want| {
+                    doc.tags
+                        .iter()
+                        .any(|tag| tag.label.eq_ignore_ascii_case(want))
+                })
+                .count();
+            let passed = match self.tag_mode {
+                TagMode::Any => found > 0,
+                TagMode::All => found == self.tags.len(),
+            };
+            if !passed {
                 return false;
             }
         }
@@ -192,6 +256,22 @@ impl Filters {
     /// Validates the filter fields shared by `/search` and `/documents`, so both
     /// listings narrow the archive the same way. `q` and `mode` are ignored.
     pub fn parse(query: &FilterQuery) -> Result<Self, SearchError> {
+        let mut tags: Vec<String> = Vec::new();
+        // A query string carries the list as one comma-separated value, while
+        // JSON sends an array; both arrive here and are cleaned the same way.
+        for raw in query.tags.labels().flat_map(|label| label.split(',')) {
+            let label = raw.trim().to_ascii_lowercase();
+            if label.is_empty() || tags.contains(&label) {
+                continue;
+            }
+            tags.push(label);
+        }
+        if tags.len() > MAX_FILTER_TAGS {
+            return Err(SearchError::Invalid(format!(
+                "at most {MAX_FILTER_TAGS} tag labels may be filtered at once"
+            )));
+        }
+
         Ok(Filters {
             source_type: query
                 .source_type
@@ -235,12 +315,8 @@ impl Filters {
                     Ok(time::fmt(end))
                 })
                 .transpose()?,
-            tag: query
-                .tag
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_ascii_lowercase()),
+            tags,
+            tag_mode: query.tag_mode,
             external_id: query
                 .external_id
                 .as_deref()
@@ -482,9 +558,12 @@ pub async fn run(
             captured_at: doc.captured_at.clone(),
             score,
             matched,
+            // A semantic-only hit on a tier without text has no chunk excerpt;
+            // its title is the only human-readable thing left to show.
             snippet: candidate
                 .snippet
-                .or_else(|| chunk.map(|c| preview(&c.text)))
+                .or_else(|| chunk.map(|c| preview(&c.text)).filter(|s| !s.is_empty()))
+                .or_else(|| doc.title.clone())
                 .unwrap_or_default(),
             distance: candidate.distance,
             chunk_ordinal: chunk.map(|c| c.ordinal),
@@ -838,8 +917,15 @@ pub(crate) fn chunks_by_id(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64
         .map(|(i, _)| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql =
-        format!("SELECT id, document_seq, ordinal, text FROM chunk WHERE id IN ({placeholders})");
+    // An archived document has its chunk text blanked. Its body (compressed) and
+    // the chunk's character offsets are still there, so the snippet can be rebuilt
+    // without re-embedding anything. Decompress at most once per document.
+    let sql = format!(
+        "SELECT c.id, c.document_seq, c.ordinal, c.text, c.start, c.length,
+                d.body, d.body_z, d.storage_tier
+         FROM chunk c JOIN document d ON d.id = c.document_id
+         WHERE c.id IN ({placeholders})"
+    );
     let mut stmt = conn.prepare(&sql).context("prepare chunk lookup")?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(ids.iter()), |r| {
@@ -848,28 +934,33 @@ pub(crate) fn chunks_by_id(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<Vec<u8>>>(7)?,
+                r.get::<_, String>(8)?,
             ))
         })
         .context("read chunk rows")?;
 
-    let by_id: HashMap<i64, (i64, i64, String)> = rows
-        .collect::<Result<Vec<_>, _>>()
-        .context("collect chunk rows")?
-        .into_iter()
-        .map(|(id, seq, ordinal, text)| (id, (seq, ordinal, text)))
-        .collect();
-
+    let mut bodies: HashMap<i64, Option<String>> = HashMap::new();
     let mut out = HashMap::new();
-    for id in ids {
-        if let Some((seq, ordinal, text)) = by_id.get(id) {
-            out.insert(
-                *seq,
-                ChunkMatch {
-                    ordinal: *ordinal,
-                    text: text.clone(),
-                },
-            );
-        }
+    for row in rows {
+        let (_, seq, ordinal, text, start, length, body, body_z, _tier) =
+            row.context("read chunk")?;
+        let text = if text.is_empty() {
+            let body = bodies.entry(seq).or_insert_with(|| {
+                crate::tier::visible_body(&body, body_z.as_deref())
+                    .ok()
+                    .flatten()
+            });
+            body.as_deref()
+                .map(|body| crate::tier::slice_chars(body, start, length))
+                .unwrap_or_default()
+        } else {
+            text
+        };
+        out.insert(seq, ChunkMatch { ordinal, text });
     }
     Ok(out)
 }
@@ -1202,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_filter_matches_any_kind_and_is_case_insensitive() {
+    fn tag_filters_match_one_or_many_labels_with_any_or_all() {
         let conn = db();
         add(
             &conn,
@@ -1224,18 +1315,93 @@ mod tests {
         );
         conn.lock()
             .unwrap()
-            .execute(
-                "INSERT INTO document_tag (document_id, kind, label, created_at)
-             VALUES ('doc-1', 'topic', 'technology', '2026-11-01T00:00:00.000Z')",
-                [],
+            .execute_batch(
+                "INSERT INTO document_tag (document_id, kind, label, created_at) VALUES
+                   ('doc-1', 'topic', 'technology', '2026-11-01T00:00:00.000Z'),
+                   ('doc-1', 'topic', 'rust',       '2026-11-01T00:00:00.000Z'),
+                   ('doc-2', 'topic', 'cooking',    '2026-11-02T00:00:00.000Z')",
             )
             .unwrap();
 
+        let seqs = |filter: FilterQuery| {
+            let request = SearchRequest::parse(
+                SearchQuery {
+                    q: "shared phrase".into(),
+                    filters: filter,
+                    ..SearchQuery::default()
+                },
+                MAX_QUERY_CHARS,
+            )
+            .unwrap();
+            let mut seqs: Vec<i64> = search(&conn, DEFAULT_USER_ID, &request, None)
+                .unwrap()
+                .results
+                .into_iter()
+                .map(|hit| hit.seq)
+                .collect();
+            seqs.sort_unstable();
+            seqs
+        };
+
+        // One label matches across any tag kind, case-insensitively.
+        assert_eq!(
+            seqs(FilterQuery {
+                tags: TagList::One("TECHNOLOGY".into()),
+                ..FilterQuery::default()
+            }),
+            vec![1]
+        );
+        assert_eq!(
+            seqs(FilterQuery {
+                tags: TagList::One("science".into()),
+                ..FilterQuery::default()
+            }),
+            Vec::<i64>::new()
+        );
+
+        // A list from a query string (`?tags=technology,rust`) is split and
+        // lowercased before either mode is applied.
+        let parsed = Filters::parse(&FilterQuery {
+            tags: TagList::One("TECHNOLOGY, rust".into()),
+            tag_mode: TagMode::All,
+            ..FilterQuery::default()
+        })
+        .unwrap();
+        assert_eq!(parsed.tags, vec!["technology", "rust"]);
+        assert_eq!(parsed.tag_mode, TagMode::All);
+
+        // any: a document needs one of the labels.
+        assert_eq!(
+            seqs(FilterQuery {
+                tags: TagList::Many(vec!["technology".into(), "cooking".into()]),
+                ..FilterQuery::default()
+            }),
+            vec![1, 2]
+        );
+        // all: a document needs every label.
+        assert_eq!(
+            seqs(FilterQuery {
+                tags: TagList::Many(vec!["technology".into(), "rust".into()]),
+                tag_mode: TagMode::All,
+                ..FilterQuery::default()
+            }),
+            vec![1]
+        );
+        assert!(
+            seqs(FilterQuery {
+                tags: TagList::Many(vec!["technology".into(), "cooking".into()]),
+                tag_mode: TagMode::All,
+                ..FilterQuery::default()
+            })
+            .is_empty()
+        );
+
+        // The tags on a hit are still returned in full.
         let request = SearchRequest::parse(
             SearchQuery {
                 q: "shared phrase".into(),
                 filters: FilterQuery {
-                    tag: Some("TECHNOLOGY".into()),
+                    tags: TagList::One("technology".into()),
                     ..FilterQuery::default()
                 },
                 ..SearchQuery::default()
@@ -1244,30 +1410,7 @@ mod tests {
         )
         .unwrap();
         let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
-        assert_eq!(out.total, 1);
-        assert_eq!(out.results[0].seq, 1);
-        assert_eq!(out.results[0].tags.len(), 1);
-        assert_eq!(out.results[0].tags[0].kind, "topic");
-        assert_eq!(out.results[0].tags[0].label, "technology");
-
-        let request = SearchRequest::parse(
-            SearchQuery {
-                q: "shared phrase".into(),
-                filters: FilterQuery {
-                    tag: Some("science".into()),
-                    ..FilterQuery::default()
-                },
-                ..SearchQuery::default()
-            },
-            MAX_QUERY_CHARS,
-        )
-        .unwrap();
-        assert_eq!(
-            search(&conn, DEFAULT_USER_ID, &request, None)
-                .unwrap()
-                .total,
-            0
-        );
+        assert_eq!(out.results[0].tags.len(), 2);
     }
 
     #[test]

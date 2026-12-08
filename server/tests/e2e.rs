@@ -525,7 +525,8 @@ async fn prepare_postgres(url: &str, expect: &Expect) -> Result<()> {
         .await
         .context("connect to MEM2_E2E_DATABASE_URL")?;
     sqlx::query(
-        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document
+        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document,
+                  retention_rule
          RESTART IDENTITY CASCADE",
     )
     .execute(store.pool())
@@ -535,6 +536,10 @@ async fn prepare_postgres(url: &str, expect: &Expect) -> Result<()> {
         .execute(store.pool())
         .await
         .context("remove e2e users")?;
+    sqlx::query("UPDATE \"user\" SET retention_seeded = false")
+        .execute(store.pool())
+        .await
+        .context("reset the starter retention policy")?;
     sqlx::query(
         "INSERT INTO \"sequence\" (name, value) VALUES ('doc', 0)
          ON CONFLICT (name) DO UPDATE SET value = 0",
@@ -1119,6 +1124,18 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         listed[0]["id"]
     );
 
+    // A query string carries tag lists as a comma-separated value; the mode is a
+    // separate field. Parsing must succeed even when nothing matches.
+    let reply = service
+        .get("/documents?limit=10&tags=alpha,beta&tag_mode=all")
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK,
+        "GET /documents with tags returned {}: {}",
+        reply.status,
+        reply.body
+    );
+
     let reply = service.get(&format!("/documents/{id}")).await?;
     ensure!(
         reply.status == StatusCode::OK,
@@ -1177,6 +1194,203 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
     eprintln!("admin: requeued {} chunks", reply.body["requeued_chunks"]);
+
+    // ---- storage tiers ----------------------------------------------------
+    let reply = service
+        .post(
+            "/documents",
+            json!({
+                "title": "Tier check",
+                "url": "https://example.com/tier-check",
+                "source_type": "web",
+                "body": "A quickly forgotten note about a replaced bicycle chain.",
+            }),
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::CREATED,
+        "the tier fixture returned {}, expected 201: {}",
+        reply.status,
+        reply.body
+    );
+    let tier_id = reply.body["id"]
+        .as_str()
+        .context("the tier fixture returned no id")?
+        .to_string();
+    let tier_path = format!("/documents/{tier_id}/tier");
+
+    let reply = service
+        .call(
+            Method::POST,
+            &tier_path,
+            Some(&json!({"tier": "stub"})),
+            None,
+            true,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK && reply.body["storage_tier"] == "stub",
+        "moving to stub returned {}: {}",
+        reply.status,
+        reply.body
+    );
+    let reply = service.get(&format!("/documents/{tier_id}")).await?;
+    ensure!(
+        reply.status == StatusCode::OK
+            && reply.body["storage_tier"] == "stub"
+            && reply.body["body"].is_null(),
+        "a stub document still exposes its body: {}",
+        reply.body
+    );
+
+    let reply = service
+        .call(
+            Method::POST,
+            &tier_path,
+            Some(&json!({"tier": "full"})),
+            None,
+            true,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::BAD_REQUEST,
+        "restoring a stub returned {}, expected 400",
+        reply.status
+    );
+    let reply = service
+        .call(
+            Method::POST,
+            &tier_path,
+            Some(&json!({"tier": "warm"})),
+            None,
+            true,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::BAD_REQUEST,
+        "an unknown tier returned {}, expected 400",
+        reply.status
+    );
+    eprintln!("tiers: ladder moves and refusals enforced");
+
+    // ---- retention rules --------------------------------------------------
+    // Session-only, like key management: a leaked collector key must not be able
+    // to rewrite archive-wide retention.
+    let reply = service
+        .call_with(
+            Method::GET,
+            "/api/retention",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK
+            && reply.body["rules"]
+                .as_array()
+                .is_some_and(|rules| rules.len() == 3),
+        "a new account should start with the ephemeral policy, got {}: {}",
+        reply.status,
+        reply.body
+    );
+    ensure!(
+        reply.body["rules"][0]["filters"]["tags"] == json!(["ephemeral"]),
+        "the default policy should match the ephemeral tag: {}",
+        reply.body
+    );
+    let rules = json!({
+        "rules": [{
+            "name": "a year of reference",
+            "after_days": 365,
+            "target_tier": "archived",
+            "filters": {"tags": ["reference", "manual"], "tag_mode": "all"},
+            "enabled": true
+        }]
+    });
+    let reply = service
+        .call_with(
+            Method::PUT,
+            "/api/retention",
+            Some(&rules),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK,
+        "PUT /api/retention returned {}: {}",
+        reply.status,
+        reply.body
+    );
+    ensure!(
+        reply.body["rules"][0]["target_tier"] == "archived"
+            && reply.body["rules"][0]["filters"]["tags"] == json!(["reference", "manual"])
+            && reply.body["rules"][0]["filters"]["tag_mode"] == "all",
+        "the stored rule does not round-trip: {}",
+        reply.body
+    );
+    let reply = service
+        .call_with(
+            Method::GET,
+            "/api/retention",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK
+            && reply.body["rules"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty()),
+        "GET /api/retention returned {}: {}",
+        reply.status,
+        reply.body
+    );
+    let reply = service
+        .call_with(
+            Method::POST,
+            "/api/retention/apply?dry_run=1",
+            Some(&json!({})),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK && reply.body["dry_run"] == true,
+        "a dry run returned {}: {}",
+        reply.status,
+        reply.body
+    );
+    let reply = service
+        .call_with(
+            Method::PUT,
+            "/api/retention",
+            Some(&json!({"rules": []})),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        reply.status == StatusCode::OK
+            && reply.body["rules"].as_array().is_some_and(|r| r.is_empty()),
+        "clearing the rule list returned {}: {}",
+        reply.status,
+        reply.body
+    );
+    eprintln!("retention: rules round-trip and a dry run leaves the archive alone");
 
     // ---- the UI -----------------------------------------------------------
     let index = service.get_text("/").await?;

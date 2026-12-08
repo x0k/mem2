@@ -59,9 +59,11 @@ server and without a network.
 | `config` | every environment variable, its default and its bounds; `Debug` redacts secrets |
 | `schema` | the schema version and embedding contract shared by both backends |
 | `sqlite` | SQLite migrations, `PRAGMA` setup, vec0 extension registration, the shared connection, and `SqliteStore` |
-| `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping |
+| `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping, tier changes and retention rules |
 | `persistence` | the `Store`, `TextIndex` and `VectorIndex` ports every backend implements |
 | `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
+| `tier` | the storage ladder: tier order, allowed moves, gzip helpers |
+| `retention` | age-based rules, the apply pass and its background worker |
 | `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
 | `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
@@ -77,7 +79,7 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 4`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 6`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -85,6 +87,8 @@ current build creates; it is not a record of every historical iteration. The
 growing with corpus size (see [benchmark](/benchmark/)). Migration 4 adds
 `document.external_id` and a unique partial index on `(user_id, external_id)`,
 backfilling only the newest row per URL so pre-dedupe duplicates cannot collide.
+Migration 5 adds the storage tiers (see below); migration 6 adds
+`retention_rule`.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -107,9 +111,15 @@ recapture are identical on both backends.
   index on `(user_id, external_id)` makes a client key one document. The tag columns
   (`tag_state`, `tag_attempts`, `tag_after`, `tag_error`) live here too: tagging is
   one queue row per document, and `(tag_state, tag_after)` is its index.
+  `storage_tier` names how much is kept; `body_z` holds the gzipped body of an
+  `archived` document, so `body` can be empty without losing the text.
+- `retention_rule` — one row per user rule: a name, `after_days`, a target tier,
+  a JSON `filters` object in the same shape as `/search`, and an `enabled` flag.
+  `(user_id, enabled)` is indexed because the worker only asks for users that have
+  a rule to run.
 - `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
   `kind` names one of the owner's configured kinds; `label` is the filter value,
-  indexed with `document_id` for `?tag=`. Labels are a closed set (the owner's
+  indexed with `document_id` for `?tags=`. Labels are a closed set (the owner's
   variants), so the model cannot invent filter values.
 - `user_tag_kind` — `(user_id, kind)` primary key with a title, instructions, a
   `required` flag and a `position` for display order. It is the question the
@@ -133,6 +143,47 @@ recapture are identical on both backends.
   payload, so a query filters and projects with no join.
 - `chunk_vec` — sqlite-vec `vec0`: `chunk_id INTEGER PRIMARY KEY`,
   `document_seq integer`, `embedding int8[1024] distance_metric=cosine`.
+
+### Storage tiers
+
+Disk use is dominated by the trigram FTS index, so keeping every memory fully
+indexed forever is the expensive default. A document moves along a monotone
+ladder; each step only removes data, and the first step is where most of the
+saving is.
+
+| tier | body | FTS | chunk geometry | vectors |
+| --- | --- | --- | --- | --- |
+| `full` | plain | yes | yes | yes |
+| `archived` | gzip (`body_z`) | no | yes | yes |
+| `semantic` | gone | no | yes | yes |
+| `stub` | gone | no | no | no |
+
+- `archived` still answers the semantic leg. Its chunk text is blank, but the
+  character offsets survive, so a search hit or a read rebuilds the excerpt from
+  the decompressed body. `archived -> full` is local CPU only: decompress,
+  refill `chunk.text` with `substr(body, start + 1, length)`, reinsert the FTS
+  row. No embedding call is needed because the boundaries did not move.
+- `semantic` and `stub` discard the body; only a fresh capture brings it back.
+  `semantic -> stub` is the one move out of `semantic`.
+- Keeping the chunk rows (with empty text) through `semantic` keeps `chunk.id`
+  stable, so `chunk_vec` cannot attach a stale vector to a reused rowid.
+- A document may only drop its text index when every chunk already has a vector;
+  otherwise it would have no searchable surface left. `set_tier` checks coverage
+  and refuses with `NotEmbedded`. `stub` is exempt because it is the explicit
+  "forget" move. A chunkless (verbatim) document can be archived or stubbed but
+  never made semantic, because there is no vector leg to find it.
+- The embedding and tagging workers only claim `full` documents. A recapture
+  resets the row to `full` and clears `body_z`, since it writes a new body and a
+  new `seq`.
+
+`POST /documents/{id}/tier` moves one document. Age-based rules are stored in
+`retention_rule` and applied by a worker every
+`MEM2_RETENTION_INTERVAL_SECS` (default one hour). A new account is created with
+one enabled rule ladder for `ephemeral` documents (`7d` archived, `365d`
+semantic, `730d` stub); clearing it is not re-seeded. Rules are applied
+most-aggressive-first and only move forward, so running them repeatedly is
+idempotent. The same pass is available on demand through
+`POST /api/retention/apply`, with `dry_run=1` to count without writing.
 
 ### Two virtual-table rules that cost real debugging time
 
@@ -204,8 +255,8 @@ capture got, so a retry is indistinguishable from the request it retries). Body:
 `chunk_count: 0` is the verbatim case (0 of 0 chunks embedded).
 
 `GET /documents` (newest first, `limit` ≤ 200, narrowed by the same
-`source_type`, `domain`, `since`, `until`, `tag`, `external_id` and `url` filters
-as `/search`),
+`source_type`, `domain`, `since`, `until`, `tags`/`tag_mode`, `external_id`
+and `url` filters as `/search`),
 `GET /documents/{id}` (with the body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
 `store::delete_chunk_rows`, the FTS row, the idempotency records, the document row)
 and `POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
@@ -215,7 +266,7 @@ dimension change is refused at startup (`verify_vec`) and needs a fresh `MEM2_DB
 
 ## Search path
 
-`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=&tag=&external_id=&url=`
+`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=&tags=a,b&tag_mode=any|all&external_id=&url=`
 — and the same fields as JSON via `POST /search`.
 
 Three legs, one answer:
@@ -248,9 +299,10 @@ search answers 503, hybrid answers from full text with `degraded: true` and a
 
 Filters are applied in SQL where possible and re-checked in Rust after KNN
 (`vec0` can only filter by metadata equality), so `source_type`/`domain`/`since`/
-`until` mean the same thing in every mode. `tag` is always a post-filter: it lives
-in `document_tag`, which neither leg joins, and matching it in Rust keeps all three
-modes identical.
+`until` mean the same thing in every mode. Tag filters are always a post-filter:
+they live in `document_tag`, which neither leg joins, and matching them in Rust
+keeps all three modes identical. `tags` with `tag_mode=any` needs one of the
+labels; `all` needs every one of them.
 
 ### Timestamps
 
@@ -322,8 +374,9 @@ the taxonomy is the only user-managed vocabulary. At startup
 
 Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
 `MEM2_TAGGING=0`, the worker is simply not started; `GET /tags` still answers, with
-an empty list. The `?tag=` search filter matches a label in any kind and is applied
+an empty list. The `?tags=` search filter matches a label in any kind and is applied
 after the candidate legs, so it behaves the same in text, semantic and hybrid mode.
+`tag_mode=any|all` chooses whether one label or every label must match.
 
 ## Capture decisions
 
@@ -360,7 +413,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
 | `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
 | `POST /documents` | auth | store a document |
-| `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tag` |
+| `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tags` |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
 | `GET /tags` | auth | tag labels and document counts |

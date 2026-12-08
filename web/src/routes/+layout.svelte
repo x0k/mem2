@@ -15,6 +15,7 @@
     { href: "/discover", label: "Discover" },
     { href: "/topics", label: "Topics" },
     { href: "/labels", label: "Tags" },
+    { href: "/retention", label: "Retention" },
     { href: "/account", label: "Settings" },
   ] as const;
 
@@ -51,11 +52,6 @@
       {/each}
     </nav>
   </header>
-
-  <p class="text-muted mb-6 text-sm">
-    Capture what you read, find it again by exact words or by meaning, or discover something new on
-    the web.
-  </p>
 
   <main id="main" class="space-y-4">
     {@render children()}

@@ -3,6 +3,7 @@
   import Alert from "#lib/components/Alert.svelte";
   import Button from "#lib/components/Button.svelte";
   import Panel from "#lib/components/Panel.svelte";
+  import RemoveButton from "#lib/components/RemoveButton.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import type { TagCount } from "#lib/types.ts";
@@ -166,9 +167,7 @@
               <td>
                 <div class="flex flex-wrap justify-end gap-2">
                   <Button size="sm" onclick={() => startRename(tag)} disabled={busy}>Rename</Button>
-                  <Button size="sm" variant="danger" onclick={() => remove(tag)} disabled={busy}>
-                    Remove
-                  </Button>
+                  <RemoveButton onclick={() => remove(tag)} disabled={busy} />
                 </div>
               </td>
             </tr>

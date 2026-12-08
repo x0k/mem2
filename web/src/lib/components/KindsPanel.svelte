@@ -5,6 +5,7 @@
   import Alert from "./Alert.svelte";
   import Button from "./Button.svelte";
   import Panel from "./Panel.svelte";
+  import RemoveButton from "./RemoveButton.svelte";
 
   const MAX_KINDS = 8;
   const MIN_VARIANTS = 2;
@@ -213,14 +214,12 @@
               <input type="checkbox" bind:checked={kind.required} />
               Required
             </label>
-            <Button
-              size="sm"
-              variant="danger"
+            <RemoveButton
+              align="field"
+              label="Remove kind"
               onclick={() => removeKind(index)}
               disabled={draft.length <= 1}
-            >
-              Remove kind
-            </Button>
+            />
           </div>
 
           <label class="mt-3 block text-sm">
@@ -235,7 +234,7 @@
 
           <div class="mt-3 space-y-2">
             {#each kind.variants as variant, variantIndex (variantIndex)}
-              <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+              <div class="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
                 <input
                   class="field"
                   placeholder="label"
@@ -248,14 +247,11 @@
                   aria-label={`kind ${index + 1} variant ${variantIndex + 1} description`}
                   bind:value={variant.description}
                 />
-                <Button
-                  size="sm"
-                  variant="danger"
+                <RemoveButton
+                  align="field"
                   onclick={() => removeVariant(kind, variantIndex)}
                   disabled={kind.variants.length <= MIN_VARIANTS}
-                >
-                  Remove
-                </Button>
+                />
               </div>
             {/each}
           </div>
