@@ -644,7 +644,7 @@ async fn spa_or_not_found<E: EmbedSource>(
 ) -> Response {
     let path = uri.path();
     let read = method == Method::GET || method == Method::HEAD;
-    // Static files live at their real paths (`/_app/immutable/…`, `/favicon.png`)
+    // Static files live at their real paths (`/_app/immutable/…`, `/favicon.svg`)
     // because SvelteKit's adapter-static writes them there. Serving them here as
     // well as through the explicit route keeps any future top-level asset working
     // without a new route.
