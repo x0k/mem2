@@ -5,9 +5,11 @@ bundled with the extension** and are not loaded automatically: add a **Site
 list** node to the capture pipeline and upload them in that node's settings panel.
 
 - `en.json` — English-language and global services: webmail, social, search,
-  streaming, shopping, travel, banking, jobs and app dashboards.
+  streaming, shopping, travel, banking, jobs, app dashboards, AI assistants and
+  online tools.
 - `ru.json` — Russian services: portals, mail, social, marketplaces, banks,
-  government, streaming, jobs, travel, telecom and news home pages.
+  government, streaming, jobs, travel, telecom, AI assistants, online tools and
+  news home pages.
 
 Upload both for full coverage, or only the one you need. A registry only removes
 pages from **automatic** capture; the popup, context menu and keyboard shortcuts
