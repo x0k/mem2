@@ -389,8 +389,8 @@
             </p>
           {:else if selectedNode.kind === "seen"}
             <p class="hint">
-              Fails pages captured within the recapture window. The skip is silent and is not
-              written to the skip log.
+              Groups visits to the same page into one encounter. Only the first visit captures;
+              later visits inside the gap are a silent skip and are not written to the skip log.
             </p>
           {:else if selectedNode.kind === "entry"}
             <p class="hint">

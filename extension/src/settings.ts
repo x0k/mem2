@@ -98,9 +98,9 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
 
 /**
  * The initial graph. The blocklist comes first so a blocked page never touches
- * the recapture window. Everything else passes the window and then the
- * allowlist: a match captures at once, and the rest runs YouTube, readability,
- * and the decision model.
+ * the visit bucket. Everything else passes the bucket and then the allowlist: a
+ * match captures at once, and the rest runs YouTube, readability, and the
+ * decision model.
  */
 export function defaultPipeline(): Pipeline {
   const nodes: PipelineNode[] = [
@@ -128,7 +128,7 @@ export function defaultPipeline(): Pipeline {
       id: "seen",
       kind: "seen",
       position: { x: 560, y: 240 },
-      label: "Recapture window",
+      label: "Visit bucket",
     },
     {
       id: "youtube",
@@ -202,8 +202,9 @@ export const DEFAULT_SETTINGS: Settings = {
   autoCapture: true,
   // Give client-rendered pages a moment to settle before extracting.
   delaySeconds: 2,
-  // Do not auto-capture the same URL again within this window. 0 means once per
-  // browser session; the server also dedupes unchanged content.
+  // Visits to the same URL closer together than this are one encounter bucket:
+  // only the first one captures. 0 means once per browser session; the server
+  // also dedupes unchanged content.
   recaptureMinutes: 60,
   // Settings stay local until the person turns on the Backup tab's sync switch.
   autoSync: false,
@@ -581,8 +582,8 @@ function migrateLegacyNodes(
  * Re-adds the two global list matchers to a graph that lost them. They are
  * ordinary URL matcher nodes with fixed ids: a blocklist match skips at once, an
  * allowlist match captures at once, and everything else continues. When the
- * graph already starts with a recapture window, it is kept between the lists, so
- * a blocklisted page skips before the window and an allowlist capture still
+ * graph already starts with a visit bucket, it is kept between the lists, so a
+ * blocklisted page skips before the bucket and an allowlist capture still
  * respects it.
  */
 export function ensureGlobalLists(pipeline: Pipeline): Pipeline {
@@ -636,8 +637,8 @@ export function ensureGlobalLists(pipeline: Pipeline): Pipeline {
   edges = edges.filter((edge) => edge !== outEdge);
   const head = outEdge?.target;
 
-  // Keep a recapture window that already follows the entry between the lists:
-  // a blocklisted page skips before the window, and an allowlist capture still
+  // Keep a visit bucket that already follows the entry between the lists: a
+  // blocklisted page skips before the bucket, and an allowlist capture still
   // respects it.
   const seen =
     head !== undefined ? nodes.find((node) => node.id === head && node.kind === "seen") : undefined;
@@ -1070,26 +1071,49 @@ async function writeSeen(seen: Record<string, number>): Promise<void> {
   for (const [key, value] of Object.entries(seen)) memorySeen.set(key, value);
 }
 
-export async function seenRecently(url: string, minutes: number): Promise<boolean> {
-  if (!url) return false;
+async function touchSeen(keys: string[]): Promise<void> {
+  if (!keys.length) return;
   const seen = await readSeen();
-  const at = seen[url];
-  if (!at) return false;
-  if (minutes <= 0) return true;
-  return Date.now() - at < minutes * 60_000;
-}
-
-export async function markSeen(url: string): Promise<void> {
-  if (!url) return;
-  const seen = await readSeen();
-  seen[url] = Date.now();
+  const now = Date.now();
+  for (const key of keys) seen[key] = now;
   const pruned = Object.fromEntries(
     Object.entries(seen)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 500),
   );
   await writeSeen(pruned);
-  await clearSkipped(url);
+}
+
+/**
+ * Groups visits into encounter buckets. A bucket is a run of visits separated by
+ * less than `minutes`: the first visit is `new`, every visit inside the bucket
+ * is `same`. `refresh` extends an existing bucket, so a page left open or
+ * reloaded repeatedly does not drift into a new encounter. It never creates a
+ * bucket: a new visit is recorded by `markSeen` only after the capture succeeds,
+ * so a page that was skipped by another rule can try again on its next visit.
+ * Previews read without refreshing.
+ */
+export async function visitBucket(
+  urls: string | string[],
+  minutes: number,
+  refresh = false,
+): Promise<"new" | "same"> {
+  const keys = (Array.isArray(urls) ? urls : [urls]).map(normalizedUrl).filter(Boolean);
+  if (!keys.length) return "new";
+  const seen = await readSeen();
+  const last = Math.max(0, ...keys.map((key) => seen[key] || 0));
+  const same = last > 0 && (minutes <= 0 || Date.now() - last < minutes * 60_000);
+  if (refresh && same) await touchSeen(keys);
+  return same ? "same" : "new";
+}
+
+/// Records a visit without consulting the bucket. Used after a capture and after
+/// a permanent rejection, both of which should keep the page quiet for a while.
+export async function markSeen(urls: string | string[]): Promise<void> {
+  const keys = (Array.isArray(urls) ? urls : [urls]).map(normalizedUrl).filter(Boolean);
+  if (!keys.length) return;
+  await touchSeen(keys);
+  for (const key of keys) await clearSkipped(key);
 }
 
 // The last automatic skip, per URL, so the popup can explain a page that looks

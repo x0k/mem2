@@ -196,7 +196,7 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    fn doc(&self, user_id: i64) -> store::NewDoc<'_> {
+    fn doc<'a>(&'a self, user_id: i64, consolidate_after: Option<&'a str>) -> store::NewDoc<'a> {
         store::NewDoc {
             user_id,
             body: &self.body,
@@ -207,6 +207,7 @@ impl Prepared {
             source_type: &self.source_type,
             external_id: self.external_id.as_deref(),
             processing: self.processing,
+            consolidate_after,
         }
     }
 
@@ -255,6 +256,10 @@ pub fn capture(
     prepared: &Prepared,
 ) -> Result<CaptureOutcome> {
     let tx = db.transaction().context("begin capture transaction")?;
+    // Every real encounter opens a staging window. A duplicate or refresh below
+    // re-opens it; an idempotent replay does not, because a retried POST is one
+    // encounter, not two.
+    let consolidate_after = crate::time::in_secs(cfg.staging.as_secs() as i64);
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not
     //    depend on whether the content also happens to match something else.
@@ -282,6 +287,7 @@ pub fn capture(
         if let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
         {
             if stored_hash == prepared.body_hash {
+                store::mark_seen(&tx, &id, &consolidate_after)?;
                 let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
                 finish_idempotency(&tx, user_id, prepared, &result)?;
                 tx.commit().context("commit keyed duplicate")?;
@@ -299,7 +305,13 @@ pub fn capture(
             // does not need to run: it counts `chunk` rows, all of which are gone.
             store::delete_document_rows(&tx, &id, seq)?;
             let new_seq = store::next_seq(&tx)?;
-            store::insert_rows(&tx, &id, new_seq, &prepared.doc(user_id), &chunks)?;
+            store::insert_rows(
+                &tx,
+                &id,
+                new_seq,
+                &prepared.doc(user_id, Some(&consolidate_after)),
+                &chunks,
+            )?;
 
             let result = CaptureResult {
                 id: id.clone(),
@@ -322,6 +334,7 @@ pub fn capture(
     //    unkeyed captures, so it cannot collide with a keyed document.
     if prepared.external_id.is_none() {
         if let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
+            store::mark_seen(&tx, &id, &consolidate_after)?;
             let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
             finish_idempotency(&tx, user_id, prepared, &result)?;
             tx.commit().context("commit duplicate capture")?;
@@ -336,7 +349,13 @@ pub fn capture(
     let chunks = prepared.chunks(cfg)?;
     let id = uuid::Uuid::now_v7().to_string();
     let seq = store::next_seq(&tx)?;
-    store::insert_rows(&tx, &id, seq, &prepared.doc(user_id), &chunks)?;
+    store::insert_rows(
+        &tx,
+        &id,
+        seq,
+        &prepared.doc(user_id, Some(&consolidate_after)),
+        &chunks,
+    )?;
 
     let result = CaptureResult {
         id: id.clone(),
@@ -678,15 +697,6 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0, "verbatim must not be embedded");
-        let job_status: String = conn
-            .query_row(
-                "SELECT status FROM document_job
-                 WHERE document_id = ?1 AND kind = 'tag'",
-                [&result.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(job_status, "skipped");
         let summary_state: String = conn
             .query_row(
                 "SELECT status FROM document_job
@@ -696,12 +706,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(summary_state, "skipped");
-        assert!(
-            store::claim_jobs(&conn, store::JOB_TAG, 10)
-                .unwrap()
-                .is_empty(),
-            "the tag worker must leave verbatim documents alone"
-        );
     }
 
     #[test]
@@ -736,15 +740,6 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0);
-        let job_status: String = conn
-            .query_row(
-                "SELECT status FROM document_job
-                 WHERE document_id = ?1 AND kind = 'tag'",
-                [&verbatim.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(job_status, "skipped");
         let summary_state: String = conn
             .query_row(
                 "SELECT status FROM document_job
@@ -1179,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn two_users_with_the_same_url_hash_and_tags_stay_isolated() {
+    fn two_users_with_the_same_url_hash_and_body_stay_isolated() {
         let mut conn = db();
         let alice = store::ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
         let bob = store::ensure_user(&conn, "forward-auth", "bob", "Bob").unwrap();
@@ -1240,22 +1235,119 @@ mod tests {
             store::get_document(&conn, bob.id, &b.id).unwrap().is_some(),
             "a cross-user delete must not remove the owner's document"
         );
+    }
+}
 
-        // Tags are attached to a document, so a label shared by both users is
-        // still listed separately for each of them.
-        for (id, label) in [(&a.id, "alice-only"), (&b.id, "bob-only")] {
-            conn.execute(
-                "INSERT INTO document_tag (document_id, kind, label, created_at)
-                 VALUES (?1, 'topic', ?2, '2026-01-01T00:00:00.000Z')",
-                rusqlite::params![id, label],
+#[cfg(test)]
+mod encounter_tests {
+    use super::*;
+    use crate::schema::Expect;
+    use crate::sqlite::open_in_memory;
+    use crate::store::DEFAULT_USER_ID;
+
+    fn db() -> Connection {
+        open_in_memory(&Expect::new("bge-m3", 4)).unwrap()
+    }
+
+    fn cfg() -> Config {
+        Config::from_lookup(|k| (k == "MEM2_TOKEN").then(|| "test-token-value-1234".to_string()))
+            .unwrap()
+    }
+
+    fn capture_one(conn: &mut Connection, req: &Request) -> CaptureResult {
+        let cfg = cfg();
+        let prepared = prepare(&cfg, req).unwrap();
+        capture(conn, &cfg, DEFAULT_USER_ID, &prepared)
+            .unwrap()
+            .result
+    }
+
+    fn req(body: &str, url: &str) -> Request {
+        Request {
+            body: body.into(),
+            title: Some("Encounter".into()),
+            url: Some(url.into()),
+            source_type: Some("web".into()),
+            external_id: Some(url.into()),
+            processing: None,
+            idempotency_key: None,
+        }
+    }
+
+    #[test]
+    fn a_repeat_capture_is_a_re_encounter_not_a_new_memory() {
+        let mut conn = db();
+        let first = capture_one(&mut conn, &req("the same page", "https://example.org/a"));
+        let again = capture_one(&mut conn, &req("the same page", "https://example.org/a"));
+        assert_eq!(first.id, again.id);
+
+        let (seen, last, staging): (i64, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT seen_count, last_seen_at, consolidate_after FROM document WHERE id = ?1",
+                [&first.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        }
-        let alice_tags = store::list_tags(&conn, alice.id).unwrap();
-        assert_eq!(alice_tags.len(), 1);
-        assert_eq!(alice_tags[0].label, "alice-only");
-        let bob_tags = store::list_tags(&conn, bob.id).unwrap();
-        assert_eq!(bob_tags.len(), 1);
-        assert_eq!(bob_tags[0].label, "bob-only");
+        assert_eq!(seen, 2, "the second capture is the same source seen twice");
+        assert!(last.is_some());
+        assert!(
+            staging.is_some(),
+            "a re-encounter opens a fresh staging window"
+        );
+    }
+
+    #[test]
+    fn an_idempotent_replay_is_not_a_second_encounter() {
+        let mut conn = db();
+        let cfg = cfg();
+        let mut request = req("retried once", "https://example.org/retry");
+        request.idempotency_key = Some("key-1".into());
+        let prepared = prepare(&cfg, &request).unwrap();
+        let first = capture(&mut conn, &cfg, DEFAULT_USER_ID, &prepared)
+            .unwrap()
+            .result;
+        // Same key: replay. The body is irrelevant.
+        request.body = "a retry that lost its body".into();
+        let prepared = prepare(&cfg, &request).unwrap();
+        capture(&mut conn, &cfg, DEFAULT_USER_ID, &prepared).unwrap();
+
+        let seen: i64 = conn
+            .query_row(
+                "SELECT seen_count FROM document WHERE id = ?1",
+                [&first.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(seen, 1, "a retry is one encounter");
+    }
+
+    #[test]
+    fn a_capture_opens_a_staging_window_that_settles() {
+        let mut conn = db();
+        let captured = capture_one(&mut conn, &req("staged page", "https://example.org/staged"));
+
+        // A new capture opens a future window, so the row is not claimable yet.
+        let now = crate::time::now_iso();
+        assert!(
+            store::claim_consolidation(&conn, 10, &now)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Forcing the deadline into the past makes it due, with its encounter
+        // count intact.
+        store::schedule_consolidation(&conn, &captured.id, Some(&crate::time::in_secs(-1)))
+            .unwrap();
+        let staged = store::claim_consolidation(&conn, 10, &now).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].seen_count, 1);
+
+        // Settling closes the window for good.
+        store::schedule_consolidation(&conn, &captured.id, None).unwrap();
+        assert!(
+            store::claim_consolidation(&conn, 10, &crate::time::in_secs(1_000_000))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

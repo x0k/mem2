@@ -47,8 +47,8 @@ const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
     { id: "else", label: "Not matched" },
   ],
   seen: [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Seen" },
+    { id: "pass", label: "New encounter" },
+    { id: "fail", label: "Same visit" },
   ],
   quality: [
     { id: "pass", label: "Pass" },
@@ -76,7 +76,7 @@ export function kindLabel(kind: PipelineNodeKind): string {
     case "url":
       return "URL matcher";
     case "seen":
-      return "Recapture window";
+      return "Visit bucket";
     case "quality":
       return "Readability";
     case "decision":
@@ -106,7 +106,7 @@ export function nodeSummary(node: PipelineNode): string {
       return count ? `${count} pattern${plural}` : "no patterns";
     }
     case "seen":
-      return "skip recent captures";
+      return "group visits into one encounter";
     case "quality": {
       const parts: string[] = [];
       if (node.minChars > 0) parts.push(`≥ ${node.minChars} chars`);

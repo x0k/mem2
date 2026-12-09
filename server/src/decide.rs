@@ -3,8 +3,8 @@
 //! Automatic capture is a policy question, not a search question. The extension
 //! applies the user's site registries and a readability gate in the browser; pages
 //! that survive both but are still ambiguous can be sent here. The model answers
-//! one closed question (`capture`) through the same `/decisions` proxy the tagging
-//! worker uses, so it cannot invent an action.
+//! one closed question (`capture`) through the same `/decisions` proxy used for
+//! summaries and other model calls, so it cannot invent an action.
 //!
 //! Two properties matter more than the model itself:
 //!
@@ -17,10 +17,115 @@
 //!   service that is down must not silently stop the collector.
 
 use crate::config::{CaptureDecisions, Config};
-use crate::tag::{Answers, DecisionSource};
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+/// Provider answers after parsing: question name → chosen label.
+pub type Answers = HashMap<String, String>;
+
+/// The decisions source, so tests can drive callers without a network. The boxed
+/// future keeps the trait object usable behind `Arc`.
+pub trait DecisionSource: Send + Sync + 'static {
+    fn decide<'a>(
+        &'a self,
+        state: Value,
+        questions: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Answers>> + Send + 'a>>;
+}
+
+#[derive(Debug, Deserialize)]
+struct DecisionsResponse {
+    #[serde(default)]
+    answers: HashMap<String, Answer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Answer {
+    #[serde(default)]
+    choice: Option<String>,
+}
+
+/// HTTP client for `{base}/decisions`.
+#[derive(Clone)]
+pub struct DecisionsClient {
+    http: reqwest::Client,
+    url: String,
+    api_key: Option<String>,
+    model: Option<String>,
+}
+
+impl DecisionsClient {
+    /// Builds a client with an explicit request budget. Capture decisions use a
+    /// short timeout because the collector is waiting.
+    pub fn with_timeout(cfg: &Config, timeout: Duration) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| anyhow!("build decisions HTTP client: {e}"))?;
+        Ok(Self {
+            http,
+            url: cfg.decisions_url(),
+            api_key: cfg.openai_key().map(str::to_string),
+            model: cfg.decisions_model.clone(),
+        })
+    }
+
+    async fn decide_raw(&self, state: Value, questions: Value) -> Result<Answers> {
+        let key = self
+            .api_key
+            .as_deref()
+            .ok_or_else(|| anyhow!("no OPENAI_API_KEY is configured"))?;
+
+        let mut body = json!({
+            "state": state,
+            "questions": questions,
+        });
+        if let Some(model) = &self.model {
+            body["model"] = Value::String(model.clone());
+        }
+
+        let response = self
+            .http
+            .post(&self.url)
+            .bearer_auth(key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("call decisions endpoint: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            // The body can echo the state (and therefore the document); keep it out
+            // of the error and out of the log.
+            bail!("decisions endpoint returned {status}");
+        }
+
+        let parsed: DecisionsResponse = response
+            .json()
+            .await
+            .map_err(|e| anyhow!("parse decisions response: {e}"))?;
+        Ok(parsed
+            .answers
+            .into_iter()
+            .filter_map(|(name, answer)| answer.choice.map(|choice| (name, choice)))
+            .collect())
+    }
+}
+
+impl DecisionSource for DecisionsClient {
+    fn decide<'a>(
+        &'a self,
+        state: Value,
+        questions: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Answers>> + Send + 'a>> {
+        Box::pin(self.decide_raw(state, questions))
+    }
+}
 
 /// Answers accepted for the `capture` question.
 pub const DECISIONS: [&str; 3] = ["keep", "skip", "unsure"];

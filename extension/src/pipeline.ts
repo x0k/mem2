@@ -16,7 +16,7 @@ import {
   isPrivateHost,
   matchingPattern,
   parseUrl,
-  seenRecently,
+  visitBucket,
 } from "./settings";
 import type {
   CaptureDecision,
@@ -48,6 +48,11 @@ export interface PipelineContext {
   loadPage?: () => Promise<PipelinePage | null>;
   /** Injected in the worker; previews treat the decision node as "keep". */
   decide?: (page: PageDocument, text: string, prompt?: string) => Promise<Decision>;
+  /**
+   * Refreshes the visit bucket when the seen node runs. The real auto-capture
+   * path sets this; previews and URL-only verdicts leave it off.
+   */
+  trackVisits?: boolean;
 }
 
 export interface PipelineStep {
@@ -61,7 +66,7 @@ export interface PipelineOutcome {
   action: "capture" | "skip";
   reason: string;
   policy?: PolicyVerdict;
-  /** A recapture-window skip is expected and should not be recorded as a skip. */
+  /** A same-bucket visit is expected and should not be recorded as a skip. */
   silent?: boolean;
   /** The graph reached a page-dependent node and no page was loaded. */
   pendingPage?: boolean;
@@ -130,13 +135,16 @@ async function evaluateNode(node: PipelineNode, context: PipelineContext): Promi
     case "seen": {
       const videoId = youtubeVideoId(context.url);
       const canonical = videoId ? canonicalWatchUrl(videoId) : "";
-      if (
-        (await seenRecently(context.url, context.settings.recaptureMinutes)) ||
-        (canonical && (await seenRecently(canonical, context.settings.recaptureMinutes)))
-      ) {
+      const keys = canonical ? [context.url, canonical] : [context.url];
+      const bucket = await visitBucket(
+        keys,
+        context.settings.recaptureMinutes,
+        context.trackVisits === true,
+      );
+      if (bucket === "same") {
         return {
           handle: "fail",
-          reason: "already captured in the current recapture window",
+          reason: "already captured in the current visit bucket",
           silent: true,
         };
       }

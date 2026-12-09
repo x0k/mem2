@@ -11,7 +11,6 @@
   import Badge from "./Badge.svelte";
   import Button from "./Button.svelte";
   import Highlight from "./Highlight.svelte";
-  import TagChips from "./TagChips.svelte";
 
   interface Props {
     /// Identity of the request behind the list: a change restarts it at page 0.
@@ -160,7 +159,6 @@
         <Badge>{item.matched}</Badge>
       {/if}
       <Badge>{item.source_type}</Badge>
-      <TagChips tags={item.tags} />
       {#if item.domain}
         <Badge>{item.domain}</Badge>
       {/if}

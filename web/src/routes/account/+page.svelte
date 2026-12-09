@@ -76,7 +76,7 @@
 
   async function deleteAll(): Promise<void> {
     const confirmed = await askConfirm(
-      "Delete every memory you captured? This removes all documents, chunks, embeddings and tags from this account. It cannot be undone.",
+      "Delete every memory you captured? This removes all documents, chunks and embeddings from this account. It cannot be undone.",
       {
         title: "Delete all memories",
         confirmLabel: "Delete everything",
@@ -201,8 +201,8 @@
 
 <Panel title="Danger zone">
   <p class="text-muted text-sm leading-6">
-    Remove every memory captured by this account: documents, chunks, embeddings, tags and capture
-    history. Other users and your API keys are not affected. This cannot be undone.
+    Remove every memory captured by this account: documents, chunks, embeddings and capture history.
+    Other users and your API keys are not affected. This cannot be undone.
   </p>
   <div class="mt-3 flex flex-wrap items-center gap-2">
     <Button variant="danger" onclick={deleteAll} disabled={deletingAll}>

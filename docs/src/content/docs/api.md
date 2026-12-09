@@ -31,30 +31,20 @@ OIDC and forward-auth sessions have no comparable shared secret.
 `/api/keys` is session-only: a leaked client key cannot mint or revoke other
 keys. Scripts and the browser extension keep using `Authorization` directly.
 
-The SPA is served at `/`; client-side routes (`/document/{id}`, `/topics`,
-`/labels`, `/account`, `/auth/callback`) fall back to the same shell, so a deep
-link or a reload works. `/keys` redirects to `/account`. Unknown API and asset
-paths still answer `404`.
+The SPA is served at `/`; client-side routes (`/document/{id}`, `/account`,
+`/auth/callback`) fall back to the same shell, so a deep link or a reload works.
+`/keys` redirects to `/account`. Unknown API and asset paths still answer `404`.
 
 | Route | Purpose |
 | --- | --- |
 | `POST /documents` | Store a document. `201` created, `200` updated or duplicate. Supports `Idempotency-Key`. |
-| `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `tags`, `tag_mode=any\|all`, `external_id`, `url`. |
+| `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `external_id`, `url`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
-| `GET /tags` | Tag labels and document counts. |
-| `POST /tags/rename` | `{"kind", "from", "to"}`: rename a label on every document. |
-| `DELETE /tags?kind=…&label=…` | Remove one label from every document. |
-| `GET /taxonomy` | The caller's tag kinds and variants, seeded from `MEM2_TOPICS` on first use. |
-| `PUT /taxonomy` | `{"kinds": [{"kind", "title", "instructions", "required", "variants": [{"label", "description"}]}]}`: replace the caller's taxonomy. |
-| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `tags`, `tag_mode`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
-| `GET /documents/{id}` | One document, with body (when still stored), `storage_tier` and tags. |
-| `POST /documents/{id}/tier` | `{"tier": "full\|archived\|semantic\|stub"}`: move one document along the storage ladder. |
-| `DELETE /documents/{id}` | Remove it from documents, chunks, vectors, FTS and tags. |
+| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
+| `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
+| `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
 | `DELETE /documents` | Delete every document owned by the caller, with their derived rows; returns `{"deleted": n}`. |
-| `GET /api/retention` | The caller's age-based rules; session-only. |
-| `PUT /api/retention` | Replace the caller's rules with `{"rules": […]}`; session-only. |
-| `POST /api/retention/apply` | Apply the rules now; `?dry_run=1` only counts. Session-only. |
 | `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |
 | `GET /api/session` | Rotate and return the CSRF token for an existing session. |
 | `DELETE /api/session` | Delete the server-side session and clear the cookie. |
@@ -86,9 +76,9 @@ lands; clients that want page identity send the captured URL, canonicalised, as
 
 `processing: "prose"` (the default) normalises whitespace and derives the full-text
 index, chunks and embeddings. `processing: "verbatim"` stores the body byte for
-byte and derives no indexes at all: no FTS row, no chunks, `word_count = 0`, and
-the tag worker leaves it at `skipped`. Verbatim requires a non-empty `external_id`,
-because it has no content-hash fallback.
+byte and derives no indexes at all: no FTS row, no chunks and `word_count = 0`.
+Verbatim requires a non-empty `external_id`, because it has no content-hash
+fallback.
 
 Response: `201` when storage created a document, `200` when it did not (a
 duplicate, an in-place refresh, or an idempotent replay). `matched_by` is one of
@@ -119,84 +109,40 @@ curl -H "authorization: Bearer $MEM2_TOKEN" \
 The server never fetches `url`; it is provenance only. Extraction happens in
 the client, before the request.
 
+## Encounter counting
+
+Every capture is an encounter. A duplicate or in-place refresh of a source
+increments `seen_count`, updates `last_seen_at` and pushes the consolidation
+deadline forward, so a page still in use cannot be reduced while it is open. A
+document captured twice keeps its full text when the staging window expires; a
+one-off capture becomes a pointer with its summary and vectors intact.
+
+The count is internal: document responses do not expose `seen_count` or
+`last_seen_at`, and there is no client-reported attention endpoint.
+
 ## Storage tiers
 
-Every document has a `storage_tier`, and the ladder is monotone:
+Every document has a `storage_tier`, and the ladder only moves forward:
+`full -> semantic -> stub`.
 
 | tier | keeps |
 | --- | --- |
 | `full` | plain body, FTS row, chunk geometry, vectors |
-| `archived` | gzipped body, chunk geometry, vectors; no FTS row |
-| `semantic` | chunk geometry and vectors; no body and no FTS row |
-| `stub` | the document row, tags and hashes only |
+| `semantic` | gist, chunk geometry and vectors; no body and no FTS row |
+| `stub` | the document row, title, URL, hashes and gist only |
 
-`archived` is reversible: the body is only compressed, so the text and FTS row
-come back without re-embedding. `archived -> semantic`, `archived -> stub`,
-`semantic -> stub` and any move out of `stub` discard data for good. A document
-may only leave `full` once every chunk has a vector; otherwise the move is
-`400` and the document stays searchable. A chunkless (`verbatim`) document can
-be archived or stubbed but not made `semantic`.
+A document may only leave `full` once every chunk has a vector; otherwise
+consolidation defers it and retries later. A chunkless (`verbatim`) document
+stays at `full`, because dropping its text would leave nothing searchable.
+`GET /documents/{id}` returns `"body": null` once the text is gone;
+`storage_tier` says which case applies.
 
-`GET /documents/{id}` decompresses an archived body transparently and returns
-`"body": null` once the text is gone. `storage_tier` says which case applies.
-
-```sh
-# Compress the text and drop the FTS row, keeping semantic recall.
-curl -X POST http://127.0.0.1:8799/documents/$ID/tier \
-  -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
-  -d '{"tier":"archived"}'
-
-# Restore it (local CPU only).
-curl -X POST http://127.0.0.1:8799/documents/$ID/tier \
-  -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
-  -d '{"tier":"full"}'
-```
-
-### Age-based retention
-
-Retention rules let the archive age itself. A rule has a name, an `after_days`
-threshold, a `target_tier` (`archived`, `semantic` or `stub`) and the same
-filter fields as `/search`/`/documents` (`tags`, `tag_mode`, `domain`,
-`source_type`, `since`, `until`, `external_id`, `url`). A document moves when it
-matches the filter and its `captured_at` is older than the threshold.
-
-`tags` takes one label, a JSON array, or a comma-separated list in a query
-string; `tag_mode` is `any` (default) or `all`. A rule may name at most 64
-labels.
-
-A new account starts with one enabled `ephemeral` policy: `7` days to
-`archived`, `365` to `semantic`, and `730` to `stub`. Those are ordinary rules,
-so `PUT` can replace or clear them; clearing is not undone on the next login.
-
-```sh
-curl -X PUT http://127.0.0.1:8799/api/retention \
-  -H "cookie: $MEM2_SESSION" -H "x-mem2-csrf: $CSRF" \
-  -H 'content-type: application/json' \
-  -d '{"rules":[
-        {"name":"old reference","after_days":365,"target_tier":"archived",
-         "filters":{"tags":["reference","manual"],"tag_mode":"any"},"enabled":true},
-        {"name":"forget two-year notes","after_days":730,"target_tier":"stub",
-         "filters":{"source_type":"note"},"enabled":true}
-      ]}'
-
-# Count what would move; nothing is written.
-curl -X POST 'http://127.0.0.1:8799/api/retention/apply?dry_run=1' \
-  -H "cookie: $MEM2_SESSION" -H "x-mem2-csrf: $CSRF"
-```
-
-`PUT` replaces the whole list atomically (`{"rules": []}` clears it). At most
-100 rules are allowed, names must be unique, and `after_days` must be between
-0 and 36500. A dry run counts every match without checking embedding coverage;
-a real pass may still skip a match, which is what the `skipped` count reports. The background worker runs the rules every
-`MEM2_RETENTION_INTERVAL_SECS`; `apply` is the same pass on demand. Rules are
-applied most-aggressive-first and only move forward, so a second run is a no-op
-for documents already at their target. The response counts `matched`, `moved`
-and `skipped`; `skipped` means the move was unsafe (incomplete embeddings, or a
-chunkless document asked to become `semantic`), so the document was left as it
-was.
-
-Retention is session-only, like key management: a leaked collector key cannot
-rewrite archive-wide policy.
+Consolidation settles an unengaged encounter at `semantic`: its gist (written
+while the text was available), title, URL, chunks and vectors survive, so the
+source can still be found and recognised; only the body is dropped. A document
+without a gist or with incomplete vectors is left alone rather than made
+invisible to search. No route moves a document by hand; deletion is the only
+explicit control.
 
 ## Search
 
@@ -210,7 +156,7 @@ rewrite archive-wide policy.
 If the embedding endpoint is unavailable, semantic search answers `503`, while
 hybrid falls back to full text with `degraded: true` and an explanatory note.
 
-## Keys and topics
+## Keys
 
 `POST /api/keys` returns `{"secret": "mem2_…", "key": {…}}`. The secret is the
 only copy: the database stores a SHA-256 hash and a short prefix for display.
@@ -218,14 +164,6 @@ A key authenticates as a bearer credential in every auth mode and is checked on
 each request, so `DELETE /api/keys/{id}` takes effect immediately rather than at
 the next login. Managing keys requires a browser session; an API key cannot list,
 mint or revoke keys.
-
-Tags written by the tagging worker are derived from the document body and are
-replaced whenever it is captured again. The worker asks every kind in the
-document owner's taxonomy and accepts only the configured variants, so
-`PUT /taxonomy` changes what future captures can become; it does not relabel
-existing documents. The taxonomy starts from `MEM2_TOPICS` (the `topic` kind)
-plus built-in durability and language kinds the first time a user reads or edits
-it.
 
 ## Discover and decisions
 

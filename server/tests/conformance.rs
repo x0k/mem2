@@ -13,13 +13,10 @@ use mem2::capture::{self, Request};
 use mem2::config::Config;
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
-use mem2::retention;
 use mem2::schema::Expect;
-use mem2::search::{FilterQuery, Filters, SearchQuery, SearchRequest, TagList, TagMode};
+use mem2::search::{Filters, SearchQuery, SearchRequest};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{JOB_SUMMARY, JOB_TAG, MatchedBy, RetentionRuleDraft, Tag};
-use mem2::taxonomy::{self, TagVariant};
-use mem2::tier::StorageTier;
+use mem2::store::{JOB_SUMMARY, MatchedBy};
 use mem2::vec;
 
 const MODEL: &str = "test-model";
@@ -215,52 +212,6 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(counts.embedded as usize, claimed.len());
     assert_eq!(counts.pending, 0);
 
-    // Tags: the body-hash guard rejects a write for a document that changed
-    // underneath the worker, and a requeue lets the next attempt succeed.
-    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
-    let pending = tag_claim.first().expect("one untagged document");
-    assert!(
-        !store
-            .finish_tags(
-                pending.document_id.clone(),
-                "not-the-claimed-hash".into(),
-                vec![Tag {
-                    kind: "topic".into(),
-                    label: "technology".into(),
-                }],
-            )
-            .await?
-    );
-    store.reset_running_jobs().await?;
-    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
-    let pending = tag_claim.first().expect("the failed claim is retried");
-    assert!(
-        store
-            .finish_tags(
-                pending.document_id.clone(),
-                pending.body_hash.clone(),
-                vec![Tag {
-                    kind: "topic".into(),
-                    label: "technology".into(),
-                }],
-            )
-            .await?
-    );
-    let tags = store
-        .tags_for(alice.id, vec![first.result.id.clone()])
-        .await?;
-    assert_eq!(
-        tags.get(&first.result.id).map(Vec::as_slice),
-        Some(
-            [Tag {
-                kind: "topic".into(),
-                label: "technology".into()
-            }]
-            .as_slice()
-        )
-    );
-    assert_eq!(store.list_tags(alice.id).await?.len(), 1);
-
     // Summaries use the same queue under their own kind, with the same body-hash
     // guard, and the accepted answer lands on the document row.
     let summary_claim = store.claim_jobs(JOB_SUMMARY.to_string(), 1).await?;
@@ -295,40 +246,6 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         Some("A note about sensorless motor control.")
     );
 
-    // The taxonomy is per user: both start from the configured defaults, and
-    // one user's edits do not leak into the other's list.
-    let defaults = taxonomy::default_tag_kinds(&cfg.topics);
-    let alice_kinds = store.list_tag_kinds(alice.id, defaults.clone()).await?;
-    assert!(alice_kinds.len() >= 2);
-    let bob_kinds = store.list_tag_kinds(bob.id, defaults.clone()).await?;
-    assert_eq!(alice_kinds, bob_kinds);
-    let mut custom = defaults.clone();
-    custom[0].variants = vec![
-        TagVariant {
-            label: "rust".into(),
-            description: "systems".into(),
-        },
-        TagVariant {
-            label: "cooking".into(),
-            description: "food".into(),
-        },
-    ];
-    let replaced = store.replace_tag_kinds(alice.id, custom).await?;
-    assert_eq!(replaced[0].variants[0].label, "rust");
-    let bob_kinds = store.list_tag_kinds(bob.id, defaults).await?;
-    assert!(
-        bob_kinds[0]
-            .variants
-            .iter()
-            .any(|variant| variant.label == "technology")
-    );
-    assert!(
-        !bob_kinds[0]
-            .variants
-            .iter()
-            .any(|variant| variant.label == "rust")
-    );
-
     // A keyed refresh replaces the body and allocates a new `seq`.
     let refreshed = store
         .capture(
@@ -346,13 +263,6 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(refreshed.result.status, "updated");
     assert_eq!(refreshed.result.matched_by, MatchedBy::ExternalId);
     assert!(refreshed.result.seq > first.result.seq);
-    assert!(
-        !store
-            .tags_for(alice.id, vec![first.result.id.clone()])
-            .await?
-            .contains_key(&first.result.id),
-        "a recapture clears every label from the old body"
-    );
     assert_eq!(
         store
             .get_document(alice.id, first.result.id.clone())
@@ -361,36 +271,6 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .summary,
         None,
         "a recapture clears the summary of the old body"
-    );
-
-    // The next tagging pass writes the new labels.
-    let tag_claim = store.claim_jobs(JOB_TAG.to_string(), 1).await?;
-    let pending = tag_claim
-        .first()
-        .expect("the refreshed document needs tags");
-    assert!(
-        store
-            .finish_tags(
-                pending.document_id.clone(),
-                pending.body_hash.clone(),
-                vec![Tag {
-                    kind: "topic".into(),
-                    label: "engineering".into(),
-                }],
-            )
-            .await?
-    );
-    let tags = store
-        .tags_for(alice.id, vec![first.result.id.clone()])
-        .await?
-        .remove(&first.result.id)
-        .expect("the document still has tags");
-    assert_eq!(
-        tags,
-        vec![Tag {
-            kind: "topic".into(),
-            label: "engineering".into()
-        }]
     );
 
     let old = store.text_search(alice.id, request("brushless")).await?;
@@ -601,8 +481,6 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(stored.body.as_deref(), Some(changed));
 
     tier_conformance(store.clone(), alice.id, cfg.clone()).await?;
-    tag_filter_conformance(store.clone(), alice.id, cfg.clone()).await?;
-    retention_conformance(store, alice.id, cfg).await?;
 
     Ok(())
 }
@@ -643,34 +521,6 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     assert!(text_has(store.as_ref(), user_id, seq, "quartz").await?);
     assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
 
-    // archived: the body is still readable, the text index is gone, the vector
-    // still answers.
-    assert_eq!(
-        store
-            .set_tier(user_id, id.clone(), StorageTier::Archived)
-            .await?,
-        Some(StorageTier::Archived)
-    );
-    let archived = store.get_document(user_id, id.clone()).await?.unwrap();
-    assert_eq!(archived.storage_tier, StorageTier::Archived);
-    assert_eq!(archived.body.as_deref(), Some(body));
-    assert!(!text_has(store.as_ref(), user_id, seq, "quartz").await?);
-    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
-
-    // archived -> full is the reversible step: body, chunk text and FTS row all
-    // come back without re-embedding.
-    assert_eq!(
-        store
-            .set_tier(user_id, id.clone(), StorageTier::Full)
-            .await?,
-        Some(StorageTier::Full)
-    );
-    let restored = store.get_document(user_id, id.clone()).await?.unwrap();
-    assert_eq!(restored.storage_tier, StorageTier::Full);
-    assert_eq!(restored.body.as_deref(), Some(body));
-    assert!(text_has(store.as_ref(), user_id, seq, "quartz").await?);
-    assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
-
     // semantic: text gone, vector kept.
     assert_eq!(
         store
@@ -684,7 +534,7 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     assert!(!text_has(store.as_ref(), user_id, seq, "quartz").await?);
     assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
 
-    // stub: the row and its tags survive, the vectors do not.
+    // stub: the row and its gist survive, the vectors do not.
     assert_eq!(
         store
             .set_tier(user_id, id.clone(), StorageTier::Stub)
@@ -721,9 +571,9 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
         )
         .await?;
     let refused = store
-        .set_tier(user_id, unembedded.result.id.clone(), StorageTier::Archived)
+        .set_tier(user_id, unembedded.result.id.clone(), StorageTier::Semantic)
         .await
-        .expect_err("an unembedded document must not be archived");
+        .expect_err("an unembedded document must not drop its text index");
     assert!(
         matches!(
             refused.downcast_ref::<TierError>(),
@@ -740,9 +590,8 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
         StorageTier::Full
     );
 
-    // A verbatim document has no chunks and no FTS row. Archiving keeps the
-    // bytes; restoring them must not make it text-searchable, and there is no
-    // semantic leg to fall back on.
+    // A verbatim document has no chunks and no FTS row. There is no semantic
+    // leg to fall back on, so a tier that drops the text is refused.
     let verbatim = store
         .capture(
             cfg,
@@ -756,31 +605,6 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
         .await?;
     let verbatim_seq = verbatim.result.seq;
     assert!(!text_has(store.as_ref(), user_id, verbatim_seq, "zirconium").await?);
-    assert_eq!(
-        store
-            .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Archived)
-            .await?,
-        Some(StorageTier::Archived)
-    );
-    let archived = store
-        .get_document(user_id, verbatim.result.id.clone())
-        .await?
-        .unwrap();
-    assert_eq!(
-        archived.body.as_deref(),
-        Some("zirconium settings payload"),
-        "archiving a verbatim body must keep the exact bytes"
-    );
-    assert_eq!(
-        store
-            .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Full)
-            .await?,
-        Some(StorageTier::Full)
-    );
-    assert!(
-        !text_has(store.as_ref(), user_id, verbatim_seq, "zirconium").await?,
-        "restoring a verbatim body must not create an FTS row"
-    );
     let refused = store
         .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Semantic)
         .await
@@ -791,220 +615,6 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
             Some(TierError::NoChunks)
         ),
         "expected NoChunks, got {refused:#}"
-    );
-
-    Ok(())
-}
-
-/// Tag filters on `/documents`: one label still works, several work with either
-/// `any` or `all`, and an empty match is empty rather than unfiltered.
-async fn tag_filter_conformance(
-    store: Arc<dyn Store>,
-    user_id: i64,
-    cfg: Arc<Config>,
-) -> Result<()> {
-    let one = store
-        .capture(
-            cfg.clone(),
-            user_id,
-            prepared(
-                "Alpha beta notes for the tag filter.",
-                "https://example.test/tags/one",
-                Some("page:tags-one"),
-                None,
-            ),
-        )
-        .await?;
-    let two = store
-        .capture(
-            cfg,
-            user_id,
-            prepared(
-                "Alpha only notes for the tag filter.",
-                "https://example.test/tags/two",
-                Some("page:tags-two"),
-                None,
-            ),
-        )
-        .await?;
-    let ours = [one.result.id.clone(), two.result.id.clone()];
-
-    // Tag the two fixtures through the normal queue, and release any other
-    // pending documents this test happened to claim.
-    for claim in store.claim_jobs(JOB_TAG.to_string(), 100).await? {
-        let Some(index) = ours.iter().position(|id| id == &claim.document_id) else {
-            continue;
-        };
-        let tags = if index == 0 {
-            vec![
-                Tag {
-                    kind: "topic".into(),
-                    label: "alpha".into(),
-                },
-                Tag {
-                    kind: "topic".into(),
-                    label: "beta".into(),
-                },
-            ]
-        } else {
-            vec![Tag {
-                kind: "topic".into(),
-                label: "alpha".into(),
-            }]
-        };
-        assert!(
-            store
-                .finish_tags(claim.document_id, claim.body_hash, tags)
-                .await?
-        );
-    }
-    store.reset_running_jobs().await?;
-
-    let ids = |filters: Filters| {
-        let store = store.clone();
-        let ours = ours.clone();
-        async move {
-            let docs = store.list_documents(user_id, 100, 0, filters).await?;
-            let mut ids: Vec<String> = docs
-                .into_iter()
-                .map(|doc| doc.id)
-                .filter(|id| ours.contains(id))
-                .collect();
-            ids.sort();
-            Ok::<_, anyhow::Error>(ids)
-        }
-    };
-
-    let mut expected = ours.clone();
-    expected.sort();
-    assert_eq!(
-        ids(Filters {
-            tags: vec!["alpha".into()],
-            ..Default::default()
-        })
-        .await?,
-        expected,
-        "a single label matches both fixtures"
-    );
-
-    let any = ids(Filters {
-        tags: vec!["alpha".into(), "beta".into()],
-        tag_mode: TagMode::Any,
-        ..Default::default()
-    })
-    .await?;
-    assert_eq!(any, expected, "any matches both fixtures");
-
-    let all = ids(Filters {
-        tags: vec!["alpha".into(), "beta".into()],
-        tag_mode: TagMode::All,
-        ..Default::default()
-    })
-    .await?;
-    assert_eq!(all, vec![one.result.id.clone()], "all needs every label");
-
-    let none = ids(Filters {
-        tags: vec!["alpha".into(), "gamma".into()],
-        tag_mode: TagMode::All,
-        ..Default::default()
-    })
-    .await?;
-    assert!(none.is_empty(), "a missing label must not match");
-
-    // The wire form is normalised the same way for one label as for many.
-    let parsed = Filters::parse(&FilterQuery {
-        tags: TagList::One("ALPHA".into()),
-        ..FilterQuery::default()
-    })?;
-    assert_eq!(
-        ids(parsed).await?,
-        expected,
-        "a single label is matched case-insensitively"
-    );
-
-    Ok(())
-}
-
-/// Retention rules: stored, listed, applied once, and idempotent afterwards.
-async fn retention_conformance(
-    store: Arc<dyn Store>,
-    user_id: i64,
-    cfg: Arc<Config>,
-) -> Result<()> {
-    let captured = store
-        .capture(
-            cfg,
-            user_id,
-            prepared(
-                "A note about a retired soldering station.",
-                "https://example.test/retention",
-                Some("page:retention"),
-                None,
-            ),
-        )
-        .await?;
-    let id = captured.result.id;
-
-    let rules = store
-        .replace_retention_rules(
-            user_id,
-            vec![RetentionRuleDraft {
-                id: None,
-                name: "forget the cold stuff".into(),
-                after_days: 0,
-                target_tier: StorageTier::Stub,
-                filters: FilterQuery::default(),
-                enabled: true,
-            }],
-        )
-        .await?;
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].target_tier, StorageTier::Stub);
-    assert_eq!(rules[0].after_days, 0);
-    assert!(rules[0].enabled);
-    let owners = store.retention_users().await?;
-    assert!(
-        owners.contains(&user_id),
-        "the worker should visit a user with an enabled rule"
-    );
-
-    let dry = retention::apply(store.as_ref(), user_id, true).await?;
-    assert!(dry.dry_run);
-    assert!(dry.moved >= 1, "the dry run should count the move");
-    assert_eq!(
-        store
-            .get_document(user_id, id.clone())
-            .await?
-            .unwrap()
-            .storage_tier,
-        StorageTier::Full,
-        "a dry run must not write"
-    );
-
-    let first = retention::apply(store.as_ref(), user_id, false).await?;
-    assert!(!first.dry_run);
-    assert!(first.moved >= 1);
-    assert_eq!(
-        store
-            .get_document(user_id, id.clone())
-            .await?
-            .unwrap()
-            .storage_tier,
-        StorageTier::Stub
-    );
-
-    // Every candidate is already at the target, so a second pass is a no-op.
-    let second = retention::apply(store.as_ref(), user_id, false).await?;
-    assert_eq!(second.matched, 0);
-    assert_eq!(second.moved, 0);
-
-    // Replacing the list replaces it completely.
-    let emptied = store.replace_retention_rules(user_id, Vec::new()).await?;
-    assert!(emptied.is_empty());
-    let owners = store.retention_users().await?;
-    assert!(
-        !owners.contains(&user_id),
-        "a user with no rules should drop out of the worker set"
     );
 
     Ok(())
@@ -1047,7 +657,7 @@ async fn postgres_satisfies_the_store_contract() {
     // Leave the migrations, `meta`, the default user and the `sequence` row in
     // place; only the document data is disposable.
     sqlx::query(
-        "TRUNCATE retention_rule, document_tag, chunk_vec, chunk, idempotency, api_key,
+        "TRUNCATE chunk_vec, chunk, idempotency, api_key,
                   web_session, document
          RESTART IDENTITY CASCADE",
     )

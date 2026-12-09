@@ -10,15 +10,15 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use mem2::Shared;
 use mem2::config::{CaptureDecisions, Config, DbBackend};
+use mem2::consolidate::Worker as ConsolidationWorker;
+use mem2::decide::{DecisionSource, DecisionsClient};
 use mem2::discover::{self, HttpSearch, SearchSource};
 use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
-use mem2::retention::Worker as RetentionWorker;
 use mem2::sqlite::{self, SqliteStore};
 use mem2::summary::{ChatClient, Worker as SummaryWorker};
-use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
 
 mod health;
@@ -155,29 +155,9 @@ async fn main() -> Result<()> {
         None
     };
 
-    // Tagging shares the embeddings key: without one, the decisions endpoint could
-    // not be called either. `MEM2_TAGGING=0` is the explicit opt-out.
-    if cfg.tagging && cfg.embeddings_available() {
-        match DecisionsClient::new(&cfg) {
-            Ok(decisions) => {
-                let worker =
-                    TagWorker::new(decisions, store.clone(), cfg.clone(), shutdown_rx.clone());
-                tokio::spawn(worker.run());
-                tracing::info!(topics = cfg.topics.len(), "tagging worker started");
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "could not build the decisions client; tagging is disabled");
-            }
-        }
-    } else if !cfg.tagging {
-        tracing::info!("tagging disabled by MEM2_TAGGING");
-    } else {
-        tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
-    }
-
     // Summaries share the key and go through the proxy's chat-completions
-    // endpoint. Like tagging they are a convenience: without a key the service
-    // still captures and searches, and the summary jobs stay pending.
+    // endpoint. They are a convenience: without a key the service still captures
+    // and searches, and the summary jobs stay pending.
     if cfg.summary && cfg.embeddings_available() {
         match ChatClient::new(&cfg) {
             Ok(source) => {
@@ -196,15 +176,25 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: summaries are disabled");
     }
 
-    // Retention is cheap when there are no rules (one indexed query per tick) and
-    // independent of the embedding key: it only moves documents between tiers.
-    let retention_worker =
-        RetentionWorker::new(store.clone(), cfg.retention_interval, shutdown_rx.clone());
-    tokio::spawn(retention_worker.run());
-    tracing::info!(
-        interval_secs = cfg.retention_interval.as_secs(),
-        "retention worker started"
-    );
+    // Consolidation is the staging decision: keep the text or reduce the row to
+    // a pointer. It is independent of the key because it only reads capture
+    // counts and moves tiers; a missing summary simply defers the move.
+    if cfg.consolidation {
+        let worker = ConsolidationWorker::new(
+            store.clone(),
+            cfg.consolidate_interval,
+            cfg.consolidate_retry,
+            shutdown_rx.clone(),
+        );
+        tokio::spawn(worker.run());
+        tracing::info!(
+            staging_secs = cfg.staging.as_secs(),
+            interval_secs = cfg.consolidate_interval.as_secs(),
+            "consolidation worker started"
+        );
+    } else {
+        tracing::info!("consolidation disabled by MEM2_CONSOLIDATION");
+    }
 
     let mut state =
         AppState::new(store.clone(), cfg.clone(), embedder, wake).with_discover(discover);

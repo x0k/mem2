@@ -33,9 +33,6 @@
     { href: "/", label: "Search" },
     { href: "/capture", label: "Capture" },
     { href: "/discover", label: "Discover" },
-    { href: "/topics", label: "Topics" },
-    { href: "/labels", label: "Tags" },
-    { href: "/retention", label: "Retention" },
     { href: "/account", label: "Settings" },
   ] as const;
 

@@ -6,8 +6,8 @@
 //! never indexed: search finds documents by text or vectors, and the summary is
 //! only what the result list shows.
 //!
-//! The request is the OpenAI-compatible `/chat/completions` shape. Like tagging,
-//! the worker claims one document at a time and the write carries the claimed
+//! The request is the OpenAI-compatible `/chat/completions` shape. The worker
+//! claims one document at a time and the write carries the claimed
 //! `body_hash`, so a capture that refreshed the body while the call was in flight
 //! discards the stale summary instead of attaching it to the new text.
 
@@ -188,8 +188,8 @@ pub fn normalize(raw: &str) -> Result<String> {
     Ok(out)
 }
 
-/// The summary worker. One document per tick, like tagging: the call is a second
-/// long and serialising it keeps memory flat on a 1 GB host.
+/// The summary worker. One document per tick: the call is a second long and
+/// serialising it keeps memory flat on a 1 GB host.
 pub struct Worker<S: SummarySource> {
     source: S,
     store: Arc<dyn Store>,

@@ -24,10 +24,9 @@ use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::Config;
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, RetentionRule,
-    RetentionRuleDraft, Session, Tag, TagCount, User,
+    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, Session, Staged,
+    User,
 };
-use crate::taxonomy::TagKind;
 use crate::vec::Match as VectorMatch;
 
 /// Full-text search over one user's documents.
@@ -111,46 +110,27 @@ pub trait Store: TextIndex + VectorIndex {
         target: crate::tier::StorageTier,
     ) -> Result<Option<crate::tier::StorageTier>>;
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>>;
-    /// Deletes every document owned by `user_id`, with their chunks, vectors,
-    /// tags and idempotency records. Returns the number of documents removed.
+    /// Deletes every document owned by `user_id`, with their chunks, vectors
+    /// and idempotency records. Returns the number of documents removed.
     async fn delete_all_documents(&self, user_id: i64) -> Result<u64>;
     async fn requeue_user(&self, user_id: i64) -> Result<usize>;
     async fn counts(&self) -> Result<Counts>;
 
-    // ---- retention -------------------------------------------------------------
+    // ---- encounters ------------------------------------------------------------
 
-    /// Users with at least one enabled retention rule.
-    async fn retention_users(&self) -> Result<Vec<i64>>;
-    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>>;
-    /// Replaces the caller's rule list atomically and returns the stored rows.
-    async fn replace_retention_rules(
+    /// Documents whose staging window has expired, with their encounter evidence.
+    async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>>;
+    /// Sets the staging deadline: `None` settles, `Some(until)` postpones.
+    async fn schedule_consolidation(
         &self,
-        user_id: i64,
-        rules: Vec<RetentionRuleDraft>,
-    ) -> Result<Vec<RetentionRule>>;
-
-    // ---- tags ------------------------------------------------------------------
-
-    async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>>;
-    async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>>;
-    /// The caller's tag kinds. `defaults` seeds a taxonomy that was never edited.
-    async fn list_tag_kinds(&self, user_id: i64, defaults: Vec<TagKind>) -> Result<Vec<TagKind>>;
-    async fn replace_tag_kinds(&self, user_id: i64, kinds: Vec<TagKind>) -> Result<Vec<TagKind>>;
-    async fn rename_tag(&self, user_id: i64, kind: String, from: String, to: String)
-    -> Result<u64>;
-    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64>;
+        document_id: String,
+        until: Option<String>,
+    ) -> Result<()>;
 
     // ---- document job queue ----------------------------------------------------
 
     /// Claims up to `limit` due jobs of one kind and snapshots their body hash.
     async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>>;
-    /// Finishes a `tag` job and replaces the document's labels in one transaction.
-    async fn finish_tags(
-        &self,
-        document_id: String,
-        body_hash: String,
-        tags: Vec<Tag>,
-    ) -> Result<bool>;
     /// Finishes a `summary` job and stores the preview on the document.
     async fn finish_summary(
         &self,

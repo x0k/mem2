@@ -42,8 +42,8 @@ import {
   readSkipped,
   recordLast,
   saveSettings,
-  seenRecently,
   SETTINGS_KEY,
+  visitBucket,
 } from "./settings";
 import {
   actionIcon,
@@ -69,7 +69,7 @@ import type {
   SiteRuleResult,
   Verdict,
 } from "./types";
-import { youtubeVideoId } from "./youtube";
+import { canonicalWatchUrl, youtubeVideoId } from "./youtube";
 
 // Leave room for the JSON envelope under the server's 1 MiB default body limit.
 const MAX_CAPTURE_BYTES = 900_000;
@@ -523,6 +523,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
       settings,
       url: key,
       registries,
+      trackVisits: true,
       loadPage: async () => {
         // A history.pushState event gives no "complete" signal, so SPA
         // navigations get a small settle delay on top of the configured one.
@@ -571,7 +572,8 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
       });
     } catch (error) {
       // A permanent rejection (too large, bad URL, wrong token) would otherwise
-      // be retried on every reload. Remember it and stop for the recapture window.
+      // be retried on every reload. Remember it and keep the page quiet for the
+      // rest of the current visit bucket.
       if (error instanceof CaptureRequestError && error.status) {
         // markSeen clears any old skip, so record the reason afterwards.
         await markSeen(key);
@@ -852,7 +854,10 @@ async function preview(tabId: number): Promise<Preview> {
     : { allowed: false, reason: "auto-capture is off" };
   const policy = outcome.policy || policyFor(page.url, registries);
   const quality = assessQuality(pipelineQuality(settings.pipeline), page, text);
-  const seen = await seenRecently(normalizedUrl(page.url), settings.recaptureMinutes);
+  const pageUrl = normalizedUrl(page.url);
+  const videoId = youtubeVideoId(pageUrl);
+  const seenUrls = videoId ? [pageUrl, canonicalWatchUrl(videoId)] : [pageUrl];
+  const seen = (await visitBucket(seenUrls, settings.recaptureMinutes)) === "same";
   const skip = await readSkipped(normalizedUrl(page.url));
   const rule = {
     host: siteHostFor(page.url),

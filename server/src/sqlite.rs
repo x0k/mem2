@@ -16,17 +16,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::capture::{CaptureOutcome, Prepared};
-use crate::config::{Config, Topic};
+use crate::config::Config;
 use crate::persistence::{Store, TextIndex, VectorIndex};
 use crate::schema::{
     Expect, KEY_EMBEDDING_DIM, KEY_EMBEDDING_MODEL, KEY_SCHEMA_VERSION, SCHEMA_VERSION,
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob,
-    RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, Session,
+    Staged, User,
 };
-use crate::taxonomy::TagKind;
 use crate::vec;
 use crate::vec::Match as VectorMatch;
 
@@ -195,6 +194,9 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (7, migration_7),
     (8, migration_8),
     (9, migration_9),
+    (10, migration_10),
+    (11, migration_11),
+    (12, migration_12),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -205,6 +207,47 @@ fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
     set_meta(conn, KEY_EMBEDDING_DIM, &expect.dim.to_string())?;
     Ok(())
 }
+
+/// Historical migration helper: normalises a former manual tag into a topic
+/// label. The live topic machinery is gone; this remains so schema-2 databases
+/// still upgrade correctly.
+fn migrate_label(raw: &str) -> Option<String> {
+    let mut label = String::new();
+    for c in raw.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        let c = if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '-'
+        };
+        if label.len() == 32 {
+            break;
+        }
+        label.push(c);
+    }
+    let label = label.trim_matches('-');
+    (!label.is_empty()).then(|| label.to_string())
+}
+
+const MIGRATE_MAX_TOPICS: i64 = 12;
+
+const MIGRATE_DURABILITIES: &[(&str, &str)] = &[
+    ("evergreen", "reference material worth keeping indefinitely"),
+    (
+        "ephemeral",
+        "news, an announcement, a sale, or a temporary update",
+    ),
+];
+
+const MIGRATE_LANGUAGES: &[(&str, &str)] = &[
+    ("english", "English"),
+    ("german", "German"),
+    ("french", "French"),
+    ("spanish", "Spanish"),
+    ("russian", "Russian"),
+    ("chinese", "Chinese"),
+    ("other", "any other language"),
+];
 
 /// Per-user topic lists. `MEM2_TOPICS` is only the seed for a user who has not
 /// chosen a list yet; the tag worker reads the owner's rows, not the config.
@@ -249,7 +292,7 @@ fn migration_2(conn: &Connection, _expect: &Expect) -> Result<()> {
 
     let mut positions: HashMap<i64, i64> = HashMap::new();
     for (user_id, document_id, raw, created_at) in manual {
-        let Some(label) = crate::config::normalize_topic_label(&raw) else {
+        let Some(label) = migrate_label(&raw) else {
             continue;
         };
         conn.execute(
@@ -259,7 +302,7 @@ fn migration_2(conn: &Connection, _expect: &Expect) -> Result<()> {
         )
         .context("convert manual tag")?;
         let next = positions.entry(user_id).or_insert(0);
-        if *next >= crate::config::MAX_TOPICS as i64 {
+        if *next >= MIGRATE_MAX_TOPICS {
             continue;
         }
         let added = conn
@@ -323,7 +366,7 @@ fn migration_3(conn: &Connection, _expect: &Expect) -> Result<()> {
     };
 
     for user_id in users {
-        let topics: Vec<Topic> = {
+        let topics: Vec<(String, String)> = {
             let mut stmt = conn
                 .prepare(
                     "SELECT label, description FROM user_topic
@@ -331,47 +374,68 @@ fn migration_3(conn: &Connection, _expect: &Expect) -> Result<()> {
                 )
                 .context("prepare topic migration")?;
             let rows = stmt
-                .query_map([user_id], |r| {
-                    Ok(Topic {
-                        label: r.get(0)?,
-                        description: r.get(1)?,
-                    })
-                })
+                .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .context("read topics to migrate")?;
             rows.collect::<Result<Vec<_>, _>>()
                 .context("collect topics to migrate")?
         };
 
-        let kinds = crate::taxonomy::default_tag_kinds(&topics);
-        for (position, kind) in kinds.iter().enumerate() {
+        let topic_instructions = if topics.iter().any(|(label, _)| label == "other") {
+            "Choose the single main topic of this captured text. Pick the closest label; use `other` only when none of the topics fit."
+        } else {
+            "Choose the single main topic of this captured text. Pick the closest label."
+        };
+        // The tuple is (kind, title, instructions, required, variants); a named
+        // struct would not make the migration clearer.
+        #[allow(clippy::type_complexity)]
+        let kinds: Vec<(&str, &str, &str, bool, Vec<(String, String)>)> = vec![
+            ("topic", "Topic", topic_instructions, true, topics.clone()),
+            (
+                "durability",
+                "Durability",
+                "Is this timeless reference material, or a passing update that will be stale soon?",
+                false,
+                MIGRATE_DURABILITIES
+                    .iter()
+                    .map(|(l, d)| (l.to_string(), d.to_string()))
+                    .collect(),
+            ),
+            (
+                "language",
+                "Language",
+                "Which language is the text mainly written in?",
+                false,
+                MIGRATE_LANGUAGES
+                    .iter()
+                    .map(|(l, d)| (l.to_string(), d.to_string()))
+                    .collect(),
+            ),
+        ];
+
+        for (position, (kind, title, instructions, required, variants)) in kinds.iter().enumerate()
+        {
             conn.execute(
                 "INSERT INTO user_tag_kind
                    (user_id, kind, title, instructions, required, position)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 rusqlite::params![
                     user_id,
-                    kind.kind,
-                    kind.title,
-                    kind.instructions,
-                    kind.required,
+                    kind,
+                    title,
+                    instructions,
+                    required,
                     position as i64
                 ],
             )
-            .with_context(|| format!("migrate kind {}", kind.kind))?;
-            for (variant_position, variant) in kind.variants.iter().enumerate() {
+            .with_context(|| format!("migrate kind {kind}"))?;
+            for (variant_position, (label, description)) in variants.iter().enumerate() {
                 conn.execute(
                     "INSERT INTO user_tag_variant
                        (user_id, kind, label, description, position)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        user_id,
-                        kind.kind,
-                        variant.label,
-                        variant.description,
-                        variant_position as i64
-                    ],
+                    rusqlite::params![user_id, kind, label, description, variant_position as i64],
                 )
-                .with_context(|| format!("migrate variant {}", variant.label))?;
+                .with_context(|| format!("migrate variant {label}"))?;
             }
         }
     }
@@ -503,6 +567,116 @@ fn migration_9(conn: &Connection, _expect: &Expect) -> Result<()> {
            FROM document;",
     )
     .context("add document summaries")?;
+    Ok(())
+}
+
+/// Encounter staging: the small amount of state that turns a capture stream into
+/// a memory of what was seen.
+///
+/// `seen_count`/`last_seen_at` are the familiarity signal (a page captured again
+/// is a re-encounter, not a new memory). `consolidate_after` is the staging
+/// deadline: a new capture opens a window, another capture re-opens it, and the
+/// consolidation worker settles the row when it expires. `NULL` means "already
+/// decided", so the worker's scan is a partial index over open windows only.
+fn migration_10(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN seen_count INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE document ADD COLUMN last_seen_at TEXT;
+         UPDATE document SET last_seen_at = captured_at;
+         ALTER TABLE document ADD COLUMN consolidate_after TEXT;
+         CREATE INDEX document_consolidate ON document (consolidate_after)
+           WHERE consolidate_after IS NOT NULL;
+         CREATE TABLE document_event (
+           document_id TEXT NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+           kind        TEXT NOT NULL,
+           PRIMARY KEY (document_id, kind)
+         );",
+    )
+    .context("add encounter staging")?;
+    Ok(())
+}
+
+/// Retires the tagging, taxonomy and retention machinery.
+///
+/// The `archived` tier is gone, so rows that still hold a gzipped body are
+/// restored to `full`: the body, the chunk text and the FTS row are all put
+/// back, keeping the document searchable before the compression column drops.
+/// The tag and retention tables and their seed markers are then removed.
+fn migration_11(conn: &Connection, _expect: &Expect) -> Result<()> {
+    let archived = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, seq, body_z, title, domain, source_type, captured_at, chunk_count
+                 FROM document WHERE storage_tier = 'archived'",
+            )
+            .context("prepare archived read")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            })
+            .context("read archived documents")?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .context("collect archived documents")?
+    };
+
+    for (id, seq, body_z, title, domain, source_type, captured_at, chunk_count) in archived {
+        let body = match body_z.as_deref() {
+            Some(bytes) => crate::tier::decompress(bytes)?,
+            None => String::new(),
+        };
+        conn.execute(
+            "UPDATE document SET body = ?2, storage_tier = 'full' WHERE id = ?1",
+            rusqlite::params![id, body],
+        )
+        .context("restore archived document")?;
+        conn.execute(
+            "UPDATE chunk SET text = substr(?2, start + 1, length) WHERE document_id = ?1",
+            rusqlite::params![id, body],
+        )
+        .context("restore archived chunk text")?;
+        conn.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
+            .context("clear archived fts row")?;
+        if chunk_count > 0 {
+            conn.execute(
+                "INSERT INTO document_fts (rowid, body, title, document_id, domain, source_type, captured_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![seq, body, title, id, domain, source_type, captured_at],
+            )
+            .context("restore archived fts row")?;
+        }
+    }
+
+    conn.execute_batch(
+        "DELETE FROM document_job WHERE kind = 'tag';
+         DROP TABLE IF EXISTS document_tag;
+         DROP TABLE IF EXISTS user_tag_variant;
+         DROP TABLE IF EXISTS user_tag_kind;
+         DROP TABLE IF EXISTS user_topic;
+         DROP TABLE IF EXISTS retention_rule;
+         DROP INDEX IF EXISTS document_tier;
+         ALTER TABLE document DROP COLUMN body_z;
+         ALTER TABLE user DROP COLUMN retention_seeded;
+         ALTER TABLE user DROP COLUMN taxonomy_seeded;
+         ALTER TABLE user DROP COLUMN topics_seeded;",
+    )
+    .context("drop tagging and retention structures")?;
+    Ok(())
+}
+
+/// Retires the client-reported attention table. Consolidation now counts only
+/// encounters the server can observe for itself: captures.
+fn migration_12(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch("DROP TABLE IF EXISTS document_event;")
+        .context("drop attention events")?;
     Ok(())
 }
 
@@ -980,78 +1154,27 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::requeue_user(conn, user_id)).await
     }
 
-    async fn retention_users(&self) -> Result<Vec<i64>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| store::retention_users(conn)).await
-    }
-
-    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| store::list_retention_rules(conn, user_id)).await
-    }
-
-    async fn replace_retention_rules(
-        &self,
-        user_id: i64,
-        drafts: Vec<RetentionRuleDraft>,
-    ) -> Result<Vec<RetentionRule>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::replace_retention_rules(conn, user_id, &drafts)
-        })
-        .await
-    }
-
     async fn counts(&self) -> Result<Counts> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::counts(conn)).await
     }
 
-    async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| store::list_tags(conn, user_id)).await
-    }
-
-    async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| store::tags_for(conn, user_id, &ids)).await
-    }
-
-    async fn list_tag_kinds(&self, user_id: i64, defaults: Vec<TagKind>) -> Result<Vec<TagKind>> {
+    async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::ensure_tag_kinds(conn, user_id, &defaults)
+            store::claim_consolidation(conn, limit, &now)
         })
         .await
     }
 
-    async fn replace_tag_kinds(&self, user_id: i64, kinds: Vec<TagKind>) -> Result<Vec<TagKind>> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::replace_tag_kinds(conn, user_id, &kinds)?;
-            store::list_tag_kinds(conn, user_id)
-        })
-        .await
-    }
-
-    async fn rename_tag(
+    async fn schedule_consolidation(
         &self,
-        user_id: i64,
-        kind: String,
-        from: String,
-        to: String,
-    ) -> Result<u64> {
+        document_id: String,
+        until: Option<String>,
+    ) -> Result<()> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::rename_tag(conn, user_id, &kind, &from, &to)
-        })
-        .await
-    }
-
-    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::delete_tag(conn, user_id, &kind, &label)
+            store::schedule_consolidation(conn, &document_id, until.as_deref())
         })
         .await
     }
@@ -1059,19 +1182,6 @@ impl Store for SqliteStore {
     async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::claim_jobs(conn, &kind, limit)).await
-    }
-
-    async fn finish_tags(
-        &self,
-        document_id: String,
-        body_hash: String,
-        tags: Vec<Tag>,
-    ) -> Result<bool> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::finish_tags(conn, &document_id, &body_hash, &tags)
-        })
-        .await
     }
 
     async fn finish_summary(
@@ -1191,6 +1301,15 @@ mod tests {
     }
 
     #[test]
+    fn migration_12_drops_the_attention_table() {
+        let conn = open_in_memory(&expect(8)).unwrap();
+        assert!(
+            conn.prepare("SELECT * FROM document_event").is_err(),
+            "client-reported attention is retired"
+        );
+    }
+
+    #[test]
     fn migration_2_turns_manual_tags_into_topics() {
         register_extension().unwrap();
         let conn = Connection::open_in_memory().unwrap();
@@ -1211,9 +1330,9 @@ mod tests {
         )
         .unwrap();
 
-        migrate(&conn, &expect(8)).unwrap();
+        migration_2(&conn, &expect(8)).unwrap();
+        migration_3(&conn, &expect(8)).unwrap();
 
-        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
         let tag: (String, String) = conn
             .query_row(
                 "SELECT kind, label FROM document_tag WHERE document_id = 'd1'",
@@ -1331,8 +1450,7 @@ mod tests {
             .unwrap();
         }
 
-        migrate(&conn, &expect(8)).unwrap();
-        assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
+        migration_8(&conn, &expect(8)).unwrap();
 
         let job = |id: &str| -> (String, i64, Option<String>) {
             conn.query_row(
@@ -1426,6 +1544,112 @@ mod tests {
             })
             .unwrap();
         assert_eq!(summary, None);
+    }
+
+    #[test]
+    fn migration_11_restores_archived_rows_and_drops_tagging() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
+
+        register_extension().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (version, migration) in [
+            (1, migration_1 as Migration),
+            (2, migration_2),
+            (3, migration_3),
+            (4, migration_4),
+            (5, migration_5),
+            (6, migration_6),
+            (7, migration_7),
+            (8, migration_8),
+            (9, migration_9),
+            (10, migration_10),
+        ] {
+            migration(&conn, &expect(8)).unwrap_or_else(|e| panic!("migration {version}: {e:#}"));
+        }
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        set_meta(&conn, KEY_SCHEMA_VERSION, "10").unwrap();
+
+        let body = "Archived body that must come back.";
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(body.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        conn.execute(
+            "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, captured_at,
+                                   updated_at, word_count, chunk_count, embedded_count, storage_tier)
+             VALUES ('d1', 1, 1, '', ?1, 'h', '2026-01-01T00:00:00Z',
+                     '2026-01-01T00:00:00Z', 6, 1, 1, 'archived')",
+            rusqlite::params![compressed],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chunk (id, document_id, document_seq, ordinal, text, start, length)
+             VALUES (1, 'd1', 1, 0, '', 0, ?1)",
+            rusqlite::params![body.len() as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO document_tag (document_id, kind, label, created_at)
+             VALUES ('d1', 'topic', 'technology', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO document_job (document_id, kind, status)
+             VALUES ('d1', 'tag', 'done')",
+            [],
+        )
+        .unwrap();
+
+        migration_11(&conn, &expect(8)).unwrap();
+
+        let (restored, tier): (String, String) = conn
+            .query_row(
+                "SELECT body, storage_tier FROM document WHERE id = 'd1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(restored, body);
+        assert_eq!(tier, "full");
+        let chunk: String = conn
+            .query_row("SELECT text FROM chunk WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunk, body);
+        let indexed: String = conn
+            .query_row("SELECT body FROM document_fts WHERE rowid = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(indexed, body);
+
+        assert!(conn.prepare("SELECT body_z FROM document").is_err());
+        assert!(conn.prepare("SELECT * FROM document_tag").is_err());
+        assert!(conn.prepare("SELECT * FROM retention_rule").is_err());
+        assert!(conn.prepare("SELECT * FROM user_tag_kind").is_err());
+        assert!(conn.prepare("SELECT * FROM user_topic").is_err());
+        assert!(conn.prepare("SELECT retention_seeded FROM user").is_err());
+        assert!(conn.prepare("SELECT taxonomy_seeded FROM user").is_err());
+        assert!(conn.prepare("SELECT topics_seeded FROM user").is_err());
+        let tier_index: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'document_tier'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tier_index, 0);
+        let tag_jobs: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM document_job WHERE kind = 'tag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_jobs, 0);
     }
 
     #[test]

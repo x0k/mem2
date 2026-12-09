@@ -38,82 +38,37 @@ const DEFAULT_SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// the background.
 const DEFAULT_DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Budget for one decisions call. The proxy answers in about a second; the margin
-/// is for a cold model, not for a hung endpoint.
-const DEFAULT_TAG_TIMEOUT: Duration = Duration::from_secs(20);
+/// Budget for one capture-decision call. The collector is waiting, and a slow
+/// model should fall back to the local policy quickly.
+const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// How much of a document's body is sent to the decisions endpoint. The whole body
-/// would be both expensive and unnecessary: the topic is almost always visible in
-/// the opening.
-const DEFAULT_TAG_MAX_CHARS: usize = 6_000;
-
-/// Budget for one summary call. Like decisions, the proxy answers quickly; the
-/// worker is background work and nobody is waiting on it.
+/// Budget for one summary call. The proxy answers quickly; the worker is
+/// background work and nobody is waiting on it.
 const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How much of the body is sent to the summary endpoint. A summary does not get
 /// better from the tail of a long article, and the opening is what a preview needs.
 const DEFAULT_SUMMARY_MAX_CHARS: usize = 6_000;
 
-/// Budget for one capture-decision call. Shorter than tagging: the collector is
-/// waiting, and a slow model should fall back to the local policy quickly.
-const DEFAULT_DECIDE_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a capture stays at full fidelity before the consolidation worker
+/// decides what to keep. Seven days is long enough for another capture to
+/// register and short enough that the staging area does not become a second
+/// archive.
+const DEFAULT_STAGING: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// How often the retention worker looks for documents that crossed an age rule.
-const DEFAULT_RETENTION_INTERVAL: Duration = Duration::from_secs(3_600);
+/// How often the consolidation worker looks for expired staging windows.
+const DEFAULT_CONSOLIDATE_INTERVAL: Duration = Duration::from_secs(3_600);
+
+/// How long a deferred decision waits before it is retried. A deferred row is
+/// waiting for a summary or for embeddings, both of which arrive in minutes, so
+/// a day is deliberately cheap rather than tight.
+const DEFAULT_CONSOLIDATE_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a browser session may sit idle before the server rejects it.
 const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Absolute lifetime of a browser session, regardless of activity.
 const DEFAULT_SESSION_MAX: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// Topics offered to the decisions model. Override with `MEM2_TOPICS`; the values
-/// are only labels, and changing them does not invalidate stored tags (old rows
-/// keep their label, they just stop being produced).
-pub const DEFAULT_TOPICS: &[&str] = &[
-    "technology",
-    "science",
-    "health",
-    "money",
-    "culture",
-    "other",
-];
-
-/// The seed for a user's `topic` kind has to stay small enough for the model
-/// prompt and large enough to be useful. Both limits are enforced by
-/// `MEM2_TOPICS` parsing, the HTTP API and the editor.
-pub const MIN_TOPICS: usize = 2;
-pub const MAX_TOPICS: usize = 12;
-
-/// One seed label for the `topic` kind and the description the model sees.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Topic {
-    pub label: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-/// Coerces a free-form label (such as a former manual tag) into a topic label:
-/// lowercase, ASCII letters/digits/`-`/`_`, at most 32 characters. Returns `None`
-/// when nothing usable is left.
-pub fn normalize_topic_label(raw: &str) -> Option<String> {
-    let mut label = String::new();
-    for c in raw.trim().chars() {
-        let c = c.to_ascii_lowercase();
-        let c = if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-            c
-        } else {
-            '-'
-        };
-        if label.len() == 32 {
-            break;
-        }
-        label.push(c);
-    }
-    let label = label.trim_matches('-');
-    (!label.is_empty()).then(|| label.to_string())
-}
 
 /// How much the capture path may ask the decision model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,15 +204,6 @@ pub struct Config {
     pub search_timeout: Duration,
     /// Timeout for the proxy's web-search call behind `/discover`.
     pub discover_timeout: Duration,
-    /// Whether the background tagging worker may run. On by default; set
-    /// `MEM2_TAGGING=0` to keep documents untagged.
-    pub tagging: bool,
-    /// Topic labels and the descriptions the decisions model chooses between.
-    pub topics: Vec<Topic>,
-    /// Body characters sent to the decisions endpoint.
-    pub tag_max_chars: usize,
-    /// Timeout for one decisions call.
-    pub tag_timeout: Duration,
     /// Optional model id sent to the decisions endpoint. `None` lets the proxy
     /// choose its default.
     pub decisions_model: Option<String>,
@@ -275,8 +221,14 @@ pub struct Config {
     pub capture_decisions: CaptureDecisions,
     /// Timeout for one capture-decision call.
     pub decide_timeout: Duration,
-    /// How often the retention worker applies age rules.
-    pub retention_interval: Duration,
+    /// How long a capture is held at full fidelity before consolidation decides.
+    pub staging: Duration,
+    /// Whether automatic consolidation runs. On by default.
+    pub consolidation: bool,
+    /// How often the consolidation worker scans for expired staging windows.
+    pub consolidate_interval: Duration,
+    /// How long a deferred consolidation waits before retrying.
+    pub consolidate_retry: Duration,
     /// Origins allowed to call the API from a browser. Empty means same-origin
     /// only, which is all the bundled UI needs.
     pub cors_origins: Vec<String>,
@@ -355,10 +307,6 @@ impl Config {
             request_timeout: dur("MEM2_REQUEST_TIMEOUT_SECS", DEFAULT_REQUEST_TIMEOUT)?,
             search_timeout: dur("MEM2_SEARCH_TIMEOUT_SECS", DEFAULT_SEARCH_TIMEOUT)?,
             discover_timeout: dur("MEM2_DISCOVER_TIMEOUT_SECS", DEFAULT_DISCOVER_TIMEOUT)?,
-            tagging: parse_bool("MEM2_TAGGING", var("MEM2_TAGGING").as_deref(), true)?,
-            topics: parse_topics(var("MEM2_TOPICS"))?,
-            tag_max_chars: num("MEM2_TAG_MAX_CHARS", DEFAULT_TAG_MAX_CHARS)?,
-            tag_timeout: dur("MEM2_TAG_TIMEOUT_SECS", DEFAULT_TAG_TIMEOUT)?,
             decisions_model: var("MEM2_DECISIONS_MODEL"),
             summary: parse_bool("MEM2_SUMMARY", var("MEM2_SUMMARY").as_deref(), true)?,
             summary_max_chars: num("MEM2_SUMMARY_MAX_CHARS", DEFAULT_SUMMARY_MAX_CHARS)?,
@@ -366,7 +314,17 @@ impl Config {
             summary_model: var("MEM2_SUMMARY_MODEL"),
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
-            retention_interval: dur("MEM2_RETENTION_INTERVAL_SECS", DEFAULT_RETENTION_INTERVAL)?,
+            staging: dur("MEM2_STAGING_SECS", DEFAULT_STAGING)?,
+            consolidation: parse_bool(
+                "MEM2_CONSOLIDATION",
+                var("MEM2_CONSOLIDATION").as_deref(),
+                true,
+            )?,
+            consolidate_interval: dur(
+                "MEM2_CONSOLIDATE_INTERVAL_SECS",
+                DEFAULT_CONSOLIDATE_INTERVAL,
+            )?,
+            consolidate_retry: dur("MEM2_CONSOLIDATE_RETRY_SECS", DEFAULT_CONSOLIDATE_RETRY)?,
             session_idle: dur("MEM2_SESSION_IDLE_SECS", DEFAULT_SESSION_IDLE)?,
             session_max: dur("MEM2_SESSION_MAX_SECS", DEFAULT_SESSION_MAX)?,
             cors_origins: var("MEM2_CORS_ORIGINS")
@@ -487,12 +445,6 @@ impl Config {
         if self.max_query_chars < 8 {
             bail!("MEM2_MAX_QUERY_CHARS must be at least 8");
         }
-        if !(500..=50_000).contains(&self.tag_max_chars) {
-            bail!(
-                "MEM2_TAG_MAX_CHARS must be between 500 and 50000 (got {})",
-                self.tag_max_chars
-            );
-        }
         if !(500..=50_000).contains(&self.summary_max_chars) {
             bail!(
                 "MEM2_SUMMARY_MAX_CHARS must be between 500 and 50000 (got {})",
@@ -603,7 +555,7 @@ impl Config {
         format!("{}/search", self.base_url)
     }
 
-    /// The proxy's decisions endpoint, used by the tagging worker and `/decide`.
+    /// The proxy's decisions endpoint, used by `/decide`.
     pub fn decisions_url(&self) -> String {
         format!("{}/decisions", self.base_url)
     }
@@ -651,10 +603,6 @@ impl std::fmt::Debug for Config {
             .field("request_timeout", &self.request_timeout)
             .field("search_timeout", &self.search_timeout)
             .field("discover_timeout", &self.discover_timeout)
-            .field("tagging", &self.tagging)
-            .field("topics", &self.topics)
-            .field("tag_max_chars", &self.tag_max_chars)
-            .field("tag_timeout", &self.tag_timeout)
             .field("decisions_model", &self.decisions_model)
             .field("summary", &self.summary)
             .field("summary_max_chars", &self.summary_max_chars)
@@ -704,58 +652,6 @@ fn parse_trusted_proxies(raw: Option<String>) -> Result<Vec<IpAddr>> {
         }
     }
     Ok(proxies)
-}
-
-/// `MEM2_TOPICS`: comma-separated `label` or `label=description` entries.
-///
-/// Labels are lowercased and restricted to letters, digits, `-` and `_`: they are
-/// stored in `document_tag` and used as the `?tags=` filter, so a label that needs
-/// quoting or URL escaping is a footgun, not a feature.
-fn parse_topics(raw: Option<String>) -> Result<Vec<Topic>> {
-    let raw = raw.unwrap_or_else(|| DEFAULT_TOPICS.join(","));
-    let mut out: Vec<Topic> = Vec::new();
-    for part in raw.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            bail!("MEM2_TOPICS contains an empty entry");
-        }
-        let (label, description) = match part.split_once('=') {
-            Some((label, description)) => (label.trim(), description.trim()),
-            None => (part, part),
-        };
-        let label = label.to_ascii_lowercase();
-        if label.is_empty() {
-            bail!("MEM2_TOPICS contains an empty label");
-        }
-        if label.chars().count() > 32 {
-            bail!("MEM2_TOPICS label {label:?} is longer than 32 characters");
-        }
-        if !label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            bail!("MEM2_TOPICS label {label:?} may only contain letters, digits, '-' and '_'");
-        }
-        if out.iter().any(|t| t.label == label) {
-            bail!("MEM2_TOPICS repeats the label {label:?}");
-        }
-        let description = if description.is_empty() {
-            label.clone()
-        } else {
-            description.to_string()
-        };
-        if description.chars().count() > 100 {
-            bail!("MEM2_TOPICS description for {label:?} is longer than 100 characters");
-        }
-        out.push(Topic { label, description });
-    }
-    if !(MIN_TOPICS..=MAX_TOPICS).contains(&out.len()) {
-        bail!(
-            "MEM2_TOPICS must contain {MIN_TOPICS} to {MAX_TOPICS} entries (got {})",
-            out.len()
-        );
-    }
-    Ok(out)
 }
 
 fn redacted(v: Option<&str>) -> String {
@@ -854,64 +750,6 @@ mod tests {
         assert!(
             err(&[("MEM2_TOKEN", "t-token-long-enough"), ("MEM2_TITLE", &long)])
                 .contains("MEM2_TITLE")
-        );
-    }
-
-    #[test]
-    fn topics_take_labels_and_descriptions() {
-        let c = env(&[
-            ("MEM2_TOKEN", "t-token-long-enough"),
-            ("MEM2_TOPICS", "Tech=Computing, life = Biology "),
-        ]);
-        assert_eq!(c.topics.len(), 2);
-        assert_eq!(c.topics[0].label, "tech");
-        assert_eq!(c.topics[0].description, "Computing");
-        assert_eq!(c.topics[1].label, "life");
-        assert_eq!(c.topics[1].description, "Biology");
-        assert_eq!(env(&TOKEN).topics.len(), DEFAULT_TOPICS.len());
-
-        // A single topic, a duplicate, punctuation or a long label are startup
-        // errors: these labels become filter values and tag rows.
-        assert!(
-            err(&[
-                ("MEM2_TOKEN", "t-token-long-enough"),
-                ("MEM2_TOPICS", "only")
-            ])
-            .contains("2 to 12")
-        );
-        assert!(
-            err(&[
-                ("MEM2_TOKEN", "t-token-long-enough"),
-                ("MEM2_TOPICS", "a=one,a=two")
-            ])
-            .contains("repeats")
-        );
-        assert!(
-            err(&[
-                ("MEM2_TOKEN", "t-token-long-enough"),
-                ("MEM2_TOPICS", "bad label=x,ok=y")
-            ])
-            .contains("may only contain")
-        );
-    }
-
-    #[test]
-    fn tagging_can_be_switched_off_but_not_misspelled() {
-        let on = env(&[("MEM2_TOKEN", "t-token-long-enough")]);
-        assert!(on.tagging);
-        assert!(
-            !env(&[
-                ("MEM2_TOKEN", "t-token-long-enough"),
-                ("MEM2_TAGGING", "off")
-            ])
-            .tagging
-        );
-        assert!(
-            err(&[
-                ("MEM2_TOKEN", "t-token-long-enough"),
-                ("MEM2_TAGGING", "maybe")
-            ])
-            .contains("MEM2_TAGGING")
         );
     }
 

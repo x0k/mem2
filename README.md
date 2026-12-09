@@ -18,7 +18,7 @@ cp .env.example .env        # set MEM2_TOKEN and OPENAI_API_KEY
 ```
 
 Without `OPENAI_API_KEY`, capture and full-text search still work; semantic
-search, tagging and discovery stay off.
+search, summaries and discovery stay off.
 
 Build the browser extension (**mem2 Capture**):
 
@@ -62,12 +62,12 @@ client (browser / script) ──► POST /documents ──► SQLite
                                                    ├─ FTS5 trigram index
                                                    └─ bge-m3 vectors
                                                    ▲
-                              background workers ──┘ (embeddings, tags)
+                              background workers ──┘ (embeddings, summaries)
 GET /search ──► text | semantic | hybrid
 ```
 
 The only outbound calls are to an OpenAI-compatible endpoint for embeddings,
-tagging and capture decisions, plus the explicit `/discover` proxy. The bundled
+summaries and capture decisions, plus the explicit `/discover` proxy. The bundled
 SvelteKit UI serves search at `/`, capture at `/capture`, and discovery at
 `/discover`; it is embedded in the binary.
 
