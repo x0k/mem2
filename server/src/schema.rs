@@ -5,7 +5,7 @@
 //! old iteration is not carried along.
 
 /// Schema version this binary creates and accepts.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 pub const KEY_SCHEMA_VERSION: &str = "schema_version";
 pub const KEY_EMBEDDING_MODEL: &str = "embedding_model";

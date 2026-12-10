@@ -12,10 +12,12 @@ never moved to a tier that would leave it with no searchable surface; if either
 is missing the worker retries later.
 
 The policy is a small graph stored per user and edited on a new **Retention**
-page. Nodes branch on the captured domain, source type, encounter count, or age
-since the first or last capture, or ask the decision model one closed question
-(`keep`, `demote`, `unsure`). Terminals keep the full text, settle at a pointer,
-or defer the row for another review after a set number of days. A model node
+page. Nodes branch on the captured domain, URL path, source type, readability
+numbers reported at capture, encounter count, or age since the first or last
+capture, or ask the decision model one closed question
+(`keep`, `demote`, `unsure`). Terminals keep the full text at a pointer, drop
+even the pointer's vectors to a stub, or defer the row for another review
+after a set number of days. A model node
 chooses what the model may see: metadata only, metadata plus the gist, or
 metadata, gist and a capped excerpt. The built-in default holds verbatim
 captures with a long defer and otherwise runs
@@ -52,4 +54,7 @@ Schema v11 adds `document.seen_count`, `document.last_seen_at` and
 `last_seen_at = captured_at` and no pending review, so no existing memory is
 consolidated until it is captured again. Former `archived` rows are restored to
 `full`; tag and retention tables and columns are dropped. Schema v12 removes the
-unused `document_event` table, and v13 adds `consolidation_policy`.
+unused `document_event` table, v13 adds `consolidation_policy`, and v14 stores
+the capture-time readability numbers (`quality_root`, `quality_chars`,
+`quality_link_density`, `quality_paragraphs`) that extension captures now send
+with each page; captures without them read as not readable in the graph.

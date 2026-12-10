@@ -760,6 +760,10 @@ mod tests {
                 external_id: None,
                 processing: store::Processing::Prose,
                 consolidate_after: None,
+                quality_root: None,
+                quality_chars: None,
+                quality_link_density: None,
+                quality_paragraphs: None,
             };
             let replacement = [crate::chunk::Chunk {
                 ordinal: 0,
@@ -831,6 +835,10 @@ mod tests {
                     external_id: None,
                     processing: store::Processing::Prose,
                     consolidate_after: None,
+                    quality_root: None,
+                    quality_chars: None,
+                    quality_link_density: None,
+                    quality_paragraphs: None,
                 },
                 &replacement,
             )

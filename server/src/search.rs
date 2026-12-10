@@ -1635,6 +1635,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         };
         assert_eq!(chunk.text, input.body);
     }

@@ -156,16 +156,25 @@ impl Worker {
             }
 
             let pipeline = self.pipeline_for(doc.user_id, &mut policies).await?;
-            match policy::evaluate(&pipeline, &doc, self.model.as_deref()).await {
+            let outcome = policy::evaluate(&pipeline, &doc, self.model.as_deref()).await;
+            match outcome {
                 Outcome::Keep => {
                     self.store
                         .schedule_consolidation(doc.id.clone(), None)
                         .await?;
                     settled += 1;
                 }
-                Outcome::Demote => match self
+                Outcome::Demote | Outcome::Stub => match self
                     .store
-                    .set_tier(doc.user_id, doc.id.clone(), StorageTier::Semantic)
+                    .set_tier(
+                        doc.user_id,
+                        doc.id.clone(),
+                        if outcome == Outcome::Stub {
+                            StorageTier::Stub
+                        } else {
+                            StorageTier::Semantic
+                        },
+                    )
                     .await
                 {
                     Ok(Some(_)) => {
@@ -263,6 +272,10 @@ mod tests {
             chunks: 4,
             embedded: 4,
             storage_tier: StorageTier::Full,
+            quality_root: None,
+            quality_chars: None,
+            quality_link_density: None,
+            quality_paragraphs: None,
         }
     }
 

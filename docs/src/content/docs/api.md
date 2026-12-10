@@ -61,8 +61,12 @@ reload works.
 ## Store a document
 
 `POST /documents` accepts `body`, `title`, `url`, `source_type`
-(`note|web|video|document|other`), `external_id`, `processing` (`prose|verbatim`)
-and `idempotency_key`. An `Idempotency-Key` header wins over the body field.
+(`note|web|video|document|other`), `external_id`, `processing` (`prose|verbatim`),
+`idempotency_key` and an optional `quality` object
+(`{root, chars, link_density, paragraphs}` — the readability numbers a client
+such as the extension measured in the page; stored for the retention graph's
+`readability` node, with `link_density` required to be between 0 and 1). An
+`Idempotency-Key` header wins over the body field.
 
 Identity runs in this order:
 
@@ -165,11 +169,14 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | --- | --- |
 | `entry` | exactly one start node; the graph runs at every review (the first after capture, and again after each defer) |
 | `domain` | branches on hostnames; a subdomain matches its parent |
+| `url` | branches on `paths`: substrings matched case-sensitively against the URL past the host (path and query) |
 | `source` | branches on `source_type` |
+| `readability` | branches on the capture's reported readability numbers: `minChars` (0 = any), `minParagraphs`, `maxLinkDensity` (percent); `match` is labelled **Readable** |
 | `visits` | branches on `visits` (minimum captures): `match` or `else` |
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
 | `model` | asks the decision model and branches on `keep`, `demote` or `unsure` |
 | `demote` | terminal: settle at `semantic` |
+| `stub` | terminal: settle at `stub`, discarding chunks and vectors |
 | `defer` | keep the text and run the graph again after `deferDays` |
 
 Nodes are `{"id", "kind", "position", …}` and edges are

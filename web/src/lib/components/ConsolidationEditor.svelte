@@ -84,6 +84,25 @@
     updateNode({ domains: value.split(/\r?\n/).map((line) => line.trim()) });
   }
 
+  function updatePaths(value: string): void {
+    updateNode({ paths: value.split(/\r?\n/).map((line) => line.trim()) });
+  }
+
+  function updateMinChars(value: string): void {
+    const parsed = Number.parseInt(value, 10);
+    updateNode({ minChars: Number.isFinite(parsed) ? parsed : 0 });
+  }
+
+  function updateMinParagraphs(value: string): void {
+    const parsed = Number.parseInt(value, 10);
+    updateNode({ minParagraphs: Number.isFinite(parsed) ? parsed : 0 });
+  }
+
+  function updateMaxLinkDensity(value: string): void {
+    const parsed = Number.parseInt(value, 10);
+    updateNode({ maxLinkDensity: Number.isFinite(parsed) ? parsed : 0 });
+  }
+
   function toggleSource(type: string): void {
     if (!selectedNode) return;
     const current = selectedNode.sourceTypes ?? [];
@@ -266,6 +285,21 @@
                 One host per line. A subdomain matches its parent.
               </span>
             </label>
+          {:else if selectedNode.kind === "url"}
+            <label class="block text-xs">
+              <span class="text-muted">URL parts</span>
+              <textarea
+                class="field mt-1 font-mono"
+                rows="6"
+                spellcheck="false"
+                placeholder="/blog/&#10;changelog"
+                value={(selectedNode.paths ?? []).join("\n")}
+                oninput={(event) => updatePaths(event.currentTarget.value)}></textarea>
+              <span class="text-muted mt-1 block text-[11px]">
+                One URL part per line. Matched, case-sensitively, against the path and query past
+                the host — a pattern in the host name never matches.
+              </span>
+            </label>
           {:else if selectedNode.kind === "source"}
             <div class="text-xs">
               <span class="text-muted">Capture source types</span>
@@ -289,6 +323,48 @@
               Matches a verbatim capture: bytes kept exactly, with no full-text row, chunks or
               vectors. It is usually sent to a long Defer, because there is no index to downscale. A
               Demote is refused for it rather than leaving a pointer nothing can find.
+            </p>
+          {:else if selectedNode.kind === "readability"}
+            <label class="block text-xs">
+              <span class="text-muted">Minimum characters</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                class="field mt-1"
+                value={selectedNode.minChars ?? 0}
+                oninput={(event) => updateMinChars(event.currentTarget.value)}
+              />
+              <span class="text-muted mt-1 block text-[11px]">0 means any length.</span>
+            </label>
+            <label class="block text-xs">
+              <span class="text-muted">Minimum paragraphs</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                class="field mt-1"
+                value={selectedNode.minParagraphs ?? 2}
+                oninput={(event) => updateMinParagraphs(event.currentTarget.value)}
+              />
+            </label>
+            <label class="block text-xs">
+              <span class="text-muted">Maximum link density (%)</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                class="field mt-1"
+                value={selectedNode.maxLinkDensity ?? 55}
+                oninput={(event) => updateMaxLinkDensity(event.currentTarget.value)}
+              />
+            </label>
+            <p class="text-muted text-[11px] leading-5">
+              Uses the readability numbers reported at capture. A page extracted from a main/article
+              root counts as readable; a body-rooted page must stay under the link-density ceiling
+              and, when short, have enough paragraphs. Captures without quality numbers (notes, API
+              captures, older rows) read as not readable.
             </p>
           {:else if selectedNode.kind === "visits"}
             <label class="block text-xs">
@@ -405,6 +481,11 @@
             <p class="text-muted text-xs leading-5">
               Terminal. Drops the body and chunk text but keeps the URL, title, gist and vectors.
               Exact-phrase search no longer finds it.
+            </p>
+          {:else if selectedNode.kind === "stub"}
+            <p class="text-muted text-xs leading-5">
+              Terminal. Drops the body, chunk text and vectors, keeping only the URL, title and
+              gist. Nothing can semantic-search it afterwards, and the move is permanent.
             </p>
           {/if}
         </div>

@@ -198,6 +198,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (11, migration_11),
     (12, migration_12),
     (13, migration_13),
+    (14, migration_14),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -693,6 +694,22 @@ fn migration_13(conn: &Connection, _expect: &Expect) -> Result<()> {
          );",
     )
     .context("create consolidation_policy")?;
+    Ok(())
+}
+
+/// The readability numbers the extension computed in the page (root element,
+/// characters, link density, paragraph count). They describe the captured
+/// text only, and only a client that has them sends them: `NULL` means the
+/// capture carried no quality numbers, which the readability policy node
+/// treats as "not readable".
+fn migration_14(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "ALTER TABLE document ADD COLUMN quality_root TEXT;
+         ALTER TABLE document ADD COLUMN quality_chars INTEGER;
+         ALTER TABLE document ADD COLUMN quality_link_density REAL;
+         ALTER TABLE document ADD COLUMN quality_paragraphs INTEGER;",
+    )
+    .context("add capture quality numbers")?;
     Ok(())
 }
 
@@ -1358,6 +1375,24 @@ mod tests {
             [],
         )
         .expect("the policy table exists with a cascade to the user");
+    }
+
+    #[test]
+    fn migration_14_adds_the_capture_quality_numbers() {
+        let conn = open_in_memory(&expect(8)).unwrap();
+        conn.execute(
+            "UPDATE document SET quality_root = 'main', quality_chars = 4200,
+                    quality_link_density = 0.12, quality_paragraphs = 9
+             WHERE id = 'does-not-exist'",
+            [],
+        )
+        .expect("the quality columns exist");
+        let missing: i64 = conn
+            .query_row("SELECT quality_chars FROM document LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(-1);
+        assert_eq!(missing, -1, "an empty archive has no quality rows to read");
     }
 
     #[test]

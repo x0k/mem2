@@ -194,6 +194,48 @@ describe("consolidation policy", () => {
     expect(nodeSummary(entry)).toBe("the start of every review");
   });
 
+  it("offers url, readability and stub nodes with mirror defaults", () => {
+    const kinds = NODE_GROUPS.flatMap((group) => group.kinds);
+    expect(kinds).toEqual(expect.arrayContaining(["url", "readability", "stub"]));
+
+    const readability = newNode("readability", { x: 0, y: 0 });
+    expect(readability).toMatchObject({ minChars: 0, minParagraphs: 2, maxLinkDensity: 55 });
+    expect(newNode("url", { x: 0, y: 0 })).toMatchObject({ paths: [] });
+    expect(newNode("stub", { x: 0, y: 0 }).kind).toBe("stub");
+    expect(outputsFor(readability).map((output) => output.label)).toEqual([
+      "Readable",
+      "Not readable",
+    ]);
+    expect(outputsFor(newNode("stub", { x: 0, y: 0 }))).toEqual([]);
+  });
+
+  it("validates url parts and readability thresholds like the server", () => {
+    const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
+    const url = newNode("url", { x: 100, y: 0 });
+    const reads = newNode("readability", { x: 200, y: 0 });
+    const stub = newNode("stub", { x: 300, y: 0 });
+    const policy = graph(
+      [entry, url, reads, stub],
+      [
+        edge("entry", ENTRY_OUT, url.id),
+        edge(url.id, MATCH, reads.id),
+        edge(url.id, ELSE, stub.id),
+        edge(reads.id, MATCH, stub.id),
+        edge(reads.id, ELSE, stub.id),
+      ],
+    );
+    expect(validatePolicy(policy).join("\n")).toContain("URL part");
+
+    url.paths = ["/blog/"];
+    expect(validatePolicy(policy)).toEqual([]);
+
+    reads.maxLinkDensity = 101;
+    expect(validatePolicy(policy).join("\n")).toContain("link density");
+    reads.maxLinkDensity = 55;
+    reads.minParagraphs = -1;
+    expect(validatePolicy(policy).join("\n")).toContain("paragraph");
+  });
+
   it("keeps a new node at the requested position", () => {
     const node = newNode("source", { x: 40, y: 60 });
     expect(node.kind).toBe("source");

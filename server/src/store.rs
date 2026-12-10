@@ -467,6 +467,27 @@ pub struct CaptureInput {
     pub processing: Option<String>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// Readability numbers computed by the capturing client, when it has them
+    /// (the extension's generic extractor). Absent for notes and API captures.
+    #[serde(default)]
+    pub quality: Option<CaptureQuality>,
+}
+
+/// The readability numbers a client reports for the text it captured: which
+/// root element the text came from (`main`, `article`, `body`, …), how many
+/// characters it has, what fraction of it was link text, and how many
+/// paragraph-like blocks it contains. Context for the retention policy's
+/// readability node, mirroring the extension's capture gate.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CaptureQuality {
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub chars: Option<u64>,
+    #[serde(default)]
+    pub link_density: Option<f64>,
+    #[serde(default)]
+    pub paragraphs: Option<u64>,
 }
 
 /// Outcome of a capture; also the HTTP response body.
@@ -579,6 +600,11 @@ pub struct NewDoc<'a> {
     /// Review deadline for the consolidation worker. `None` settles this row
     /// (verbatim captures, tests).
     pub consolidate_after: Option<&'a str>,
+    /// The capture's readability numbers, when the client reported any.
+    pub quality_root: Option<&'a str>,
+    pub quality_chars: Option<i64>,
+    pub quality_link_density: Option<f64>,
+    pub quality_paragraphs: Option<i64>,
 }
 
 /// Inserts a document and its chunks.
@@ -619,9 +645,11 @@ pub fn insert_rows(
         "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
                                chunk_count, embedded_count, storage_tier, summary,
-                               seen_count, last_seen_at, consolidate_after)
+                               seen_count, last_seen_at, consolidate_after,
+                               quality_root, quality_chars, quality_link_density,
+                               quality_paragraphs)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, 0, 'full',
-                 NULL, 1, ?11, ?14)
+                 NULL, 1, ?11, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (id) DO UPDATE SET
            seq            = excluded.seq,
            user_id        = excluded.user_id,
@@ -640,7 +668,11 @@ pub fn insert_rows(
            summary        = NULL,
            seen_count     = document.seen_count + 1,
            last_seen_at   = excluded.last_seen_at,
-           consolidate_after = excluded.consolidate_after",
+           consolidate_after = excluded.consolidate_after,
+           quality_root   = excluded.quality_root,
+           quality_chars  = excluded.quality_chars,
+           quality_link_density = excluded.quality_link_density,
+           quality_paragraphs = excluded.quality_paragraphs",
         params![
             id,
             seq,
@@ -656,6 +688,10 @@ pub fn insert_rows(
             words,
             chunks.len() as i64,
             doc.consolidate_after,
+            doc.quality_root,
+            doc.quality_chars,
+            doc.quality_link_density,
+            doc.quality_paragraphs,
         ],
     )
     .context("insert document row")?;
@@ -821,6 +857,12 @@ pub struct Staged {
     pub chunks: i64,
     pub embedded: i64,
     pub storage_tier: StorageTier,
+    /// Readability numbers reported at capture, when the client had them.
+    /// `None` fields mean the capture carried no quality numbers.
+    pub quality_root: Option<String>,
+    pub quality_chars: Option<i64>,
+    pub quality_link_density: Option<f64>,
+    pub quality_paragraphs: Option<i64>,
 }
 
 /// Longest body prefix loaded with a review claim. It is small enough that a
@@ -852,7 +894,8 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
             "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
                     d.source_type, d.captured_at, d.last_seen_at, d.word_count,
                     d.summary, substr(d.body, 1, ?3), d.chunk_count,
-                    d.embedded_count, d.storage_tier
+                    d.embedded_count, d.storage_tier, d.quality_root,
+                    d.quality_chars, d.quality_link_density, d.quality_paragraphs
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= ?1
@@ -881,6 +924,10 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
                     chunks: r.get(12)?,
                     embedded: r.get(13)?,
                     storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+                    quality_root: r.get(15)?,
+                    quality_chars: r.get(16)?,
+                    quality_link_density: r.get(17)?,
+                    quality_paragraphs: r.get(18)?,
                 })
             },
         )

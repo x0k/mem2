@@ -10,12 +10,15 @@ import type { Edge, Node } from "@xyflow/svelte";
 export type PolicyNodeKind =
   | "entry"
   | "domain"
+  | "url"
   | "source"
   | "verbatim"
+  | "readability"
   | "visits"
   | "age"
   | "model"
   | "demote"
+  | "stub"
   | "defer";
 export type ModelInput = "metadata" | "gist" | "excerpt";
 export type AgeBasis = "first_capture" | "last_capture";
@@ -32,6 +35,14 @@ export interface PolicyNode {
   label?: string;
   /** `domain` nodes: hostnames, matched on the domain and its subdomains. */
   domains?: string[];
+  /** `url` nodes: substrings matched against the URL past the host. */
+  paths?: string[];
+  /** `readability` nodes: minimum reported characters for the match branch. */
+  minChars?: number;
+  /** `readability` nodes: minimum reported paragraphs for the match branch. */
+  minParagraphs?: number;
+  /** `readability` nodes: maximum link density (percent) for the match branch. */
+  maxLinkDensity?: number;
   /** `source` nodes: capture source types. */
   sourceTypes?: string[];
   /** `visits` nodes: minimum encounter count for the matching branch. */
@@ -70,6 +81,9 @@ export const MAX_MODEL_CHARS = 200;
 export const MAX_VISITS = 1_000_000;
 export const MAX_AGE_DAYS = 36_500;
 export const MAX_DEFER_DAYS = 36_500;
+export const MAX_URL_PATHS = 100;
+export const MAX_READABILITY_CHARS = 10_000_000;
+export const MAX_READABILITY_PARAGRAPHS = 100_000;
 
 export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
 
@@ -87,9 +101,12 @@ export interface NodeGroup {
 
 /** The Add menu. Entry is pinned; every other kind, demote included, is addable and removable. */
 export const NODE_GROUPS: NodeGroup[] = [
-  { label: "Checks", kinds: ["domain", "source", "verbatim", "visits", "age"] },
+  {
+    label: "Checks",
+    kinds: ["domain", "url", "source", "verbatim", "readability", "visits", "age"],
+  },
   { label: "Judgement", kinds: ["model"] },
-  { label: "Outcomes", kinds: ["demote", "defer"] },
+  { label: "Outcomes", kinds: ["demote", "stub", "defer"] },
 ];
 
 export interface OutputHandle {
@@ -102,6 +119,14 @@ const OUTPUTS: Partial<Record<PolicyNodeKind, OutputHandle[]>> = {
   domain: [
     { id: MATCH, label: "Matches" },
     { id: ELSE, label: "Otherwise" },
+  ],
+  url: [
+    { id: MATCH, label: "Matches" },
+    { id: ELSE, label: "Otherwise" },
+  ],
+  readability: [
+    { id: MATCH, label: "Readable" },
+    { id: ELSE, label: "Not readable" },
   ],
   source: [
     { id: MATCH, label: "Matches" },
@@ -140,10 +165,14 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "Entry point";
     case "domain":
       return "Domain";
+    case "url":
+      return "URL path";
     case "source":
       return "Source type";
     case "verbatim":
       return "Capture format";
+    case "readability":
+      return "Readability";
     case "visits":
       return "Visit count";
     case "age":
@@ -152,6 +181,8 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "Model review";
     case "demote":
       return "Demote to pointer";
+    case "stub":
+      return "Drop to stub";
     case "defer":
       return "Defer review";
   }
@@ -173,12 +204,25 @@ export function nodeSummary(node: PolicyNode): string {
       if (domains.length === 1) return domains[0];
       return `${domains[0]} +${domains.length - 1}`;
     }
+    case "url": {
+      const paths = cleanList(node.paths ?? []);
+      if (!paths.length) return "no URL parts yet";
+      if (paths.length === 1) return paths[0];
+      return `${paths[0]} +${paths.length - 1}`;
+    }
     case "source": {
       const types = cleanList(node.sourceTypes ?? []);
       return types.length ? types.join(", ") : "no source types yet";
     }
     case "verbatim":
       return "verbatim or prose";
+    case "readability": {
+      const paragraphs = Math.trunc(Number(node.minParagraphs ?? 2));
+      const density = Math.trunc(Number(node.maxLinkDensity ?? 55));
+      const chars = Math.trunc(Number(node.minChars ?? 0));
+      const base = `≥${paragraphs} paragraphs · ≤${density}% links`;
+      return chars > 0 ? `${base} · ≥${chars} chars` : base;
+    }
     case "visits": {
       const threshold = Math.trunc(Number(node.visits ?? 0));
       return threshold > 0
@@ -198,6 +242,8 @@ export function nodeSummary(node: PolicyNode): string {
     }
     case "demote":
       return "URL, title, gist and vectors";
+    case "stub":
+      return "title, URL and gist only";
     case "defer": {
       const days = Math.trunc(Number(node.deferDays ?? 0));
       if (days <= 0) return "no delay yet";
@@ -284,6 +330,10 @@ export function newNode(kind: PolicyNodeKind, position: PolicyPosition): PolicyN
   switch (kind) {
     case "domain":
       return { ...base, domains: [] };
+    case "url":
+      return { ...base, paths: [] };
+    case "readability":
+      return { ...base, minChars: 0, minParagraphs: 2, maxLinkDensity: 55 };
     case "source":
       return { ...base, sourceTypes: [] };
     case "visits":
@@ -317,6 +367,14 @@ export function normalisePolicy(policy: Policy): Policy {
             domain.trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase(),
           ),
         );
+      }
+      if (out.kind === "url") {
+        out.paths = distinct((out.paths ?? []).map((path) => path.trim()));
+      }
+      if (out.kind === "readability") {
+        out.minChars = Math.trunc(Number(out.minChars ?? 0));
+        out.minParagraphs = Math.trunc(Number(out.minParagraphs ?? 2));
+        out.maxLinkDensity = Math.trunc(Number(out.maxLinkDensity ?? 55));
       }
       if (out.kind === "source") {
         out.sourceTypes = distinct(
@@ -403,6 +461,31 @@ export function validatePolicy(policy: Policy): string[] {
       const domains = (node.domains ?? []).filter((domain) => domain.trim());
       if (!domains.length) errors.push(`“${nodeLabel(node)}” needs at least one domain.`);
       if (domains.length > 100) errors.push(`“${nodeLabel(node)}” may match at most 100 domains.`);
+    }
+    if (node.kind === "url") {
+      const paths = (node.paths ?? []).filter((path) => path.trim());
+      if (!paths.length) errors.push(`“${nodeLabel(node)}” needs at least one URL part.`);
+      if (paths.length > MAX_URL_PATHS) {
+        errors.push(`“${nodeLabel(node)}” may match at most ${MAX_URL_PATHS} URL parts.`);
+      }
+    }
+    if (node.kind === "readability") {
+      const minChars = Math.trunc(Number(node.minChars ?? 0));
+      if (!(minChars >= 0 && minChars <= MAX_READABILITY_CHARS)) {
+        errors.push(
+          `“${nodeLabel(node)}” needs a minimum character count between 0 and ${MAX_READABILITY_CHARS}.`,
+        );
+      }
+      const minParagraphs = Math.trunc(Number(node.minParagraphs ?? 2));
+      if (!(minParagraphs >= 0 && minParagraphs <= MAX_READABILITY_PARAGRAPHS)) {
+        errors.push(
+          `“${nodeLabel(node)}” needs a minimum paragraph count between 0 and ${MAX_READABILITY_PARAGRAPHS}.`,
+        );
+      }
+      const maxLinkDensity = Math.trunc(Number(node.maxLinkDensity ?? 55));
+      if (!(maxLinkDensity >= 0 && maxLinkDensity <= 100)) {
+        errors.push(`“${nodeLabel(node)}” needs a maximum link density between 0 and 100 percent.`);
+      }
     }
     if (node.kind === "source" && !(node.sourceTypes ?? []).some((type) => type.trim())) {
       errors.push(`“${nodeLabel(node)}” needs at least one source type.`);

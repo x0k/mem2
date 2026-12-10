@@ -6,12 +6,14 @@
 //! present, vectors complete), so every leaf here is a real choice:
 //!
 //! - [`Kind::Demote`] settles it at `semantic`, keeping the pointer;
+//! - [`Kind::Stub`] settles it at `stub`, discarding chunks and vectors too;
 //! - [`Kind::Defer`] keeps the text and schedules another review.
 //!
 //! There is no separate "keep forever" terminal: a long `defer` is that choice,
 //! with the advantage that it remains visible and editable in the graph. The
-//! graph is deliberately small. `domain`, `source`, `verbatim`, `visits` and
-//! `age` nodes branch on what the server observed; a `model` node asks the same
+//! graph is deliberately small. `domain`, `url`, `source`, `verbatim`,
+//! `readability`, `visits` and `age` nodes branch on what was observed at
+//! capture; a `model` node asks the same
 //! closed-question proxy the capture pipeline uses. The model never invents an
 //! action: its answers are the fixed labels `keep`, `demote` and `unsure`, and a
 //! missing edge or an unavailable model falls back to `unsure`.
@@ -36,6 +38,13 @@ pub const MAX_MODEL_CHARS: usize = 200;
 pub const MAX_VISITS: i64 = 1_000_000;
 pub const MAX_AGE_DAYS: i64 = 36_500;
 pub const MAX_DEFER_DAYS: i64 = 36_500;
+pub const MAX_URL_PATHS: usize = 100;
+pub const MAX_READABILITY_CHARS: i64 = 10_000_000;
+pub const MAX_READABILITY_PARAGRAPHS: i64 = 100_000;
+
+/// A body-rooted capture below this many reported characters needs paragraphs
+/// to count as readable. Mirrors the extension's capture gate.
+const ARTICLE_CHARS: i64 = 1_500;
 
 /// Longest body prefix exposed to an `excerpt` model node.
 pub const MAX_EXCERPT_CHARS: usize = 1_200;
@@ -65,13 +74,20 @@ pub struct Position {
 pub enum Kind {
     Entry,
     Domain,
+    /// Branches on substrings of the URL past the host (path and query).
+    Url,
     Source,
     /// Branches on whether the capture is verbatim (chunkless, no index).
     Verbatim,
+    /// Branches on the readability numbers reported at capture: whether the
+    /// text reads like an article rather than a feed or an app shell.
+    Readability,
     Visits,
     Age,
     Model,
     Demote,
+    /// Terminal like demote, but settles at `stub`: chunks and vectors go too.
+    Stub,
     Defer,
 }
 
@@ -111,6 +127,20 @@ pub struct Node {
     /// `domain` nodes: hostnames, matched on the domain or its subdomains.
     #[serde(default)]
     pub domains: Vec<String>,
+    /// `url` nodes: substrings matched against the part of the URL past the
+    /// host (path and query), case-sensitively.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// `readability` nodes: minimum reported characters for the match branch.
+    /// 0 disables the check, as in the extension's capture gate.
+    #[serde(default)]
+    pub min_chars: i64,
+    /// `readability` nodes: minimum reported paragraphs for the match branch.
+    #[serde(default)]
+    pub min_paragraphs: i64,
+    /// `readability` nodes: maximum link density (percent) for the match branch.
+    #[serde(default)]
+    pub max_link_density: i64,
     /// `source` nodes: source types from [`crate::capture::SOURCE_TYPES`].
     #[serde(default)]
     pub source_types: Vec<String>,
@@ -160,6 +190,8 @@ pub struct Pipeline {
 pub enum Outcome {
     Keep,
     Demote,
+    /// Settle at `stub`: chunks and vectors are discarded too.
+    Stub,
     /// Keep the text and run the graph again after `days`.
     Defer {
         days: i64,
@@ -174,6 +206,10 @@ impl Node {
             position: Position { x, y },
             label: None,
             domains: Vec::new(),
+            paths: Vec::new(),
+            min_chars: 0,
+            min_paragraphs: 2,
+            max_link_density: 55,
             source_types: Vec::new(),
             visits: 0,
             age_days: 0,
@@ -281,6 +317,13 @@ pub fn normalise(pipeline: &Pipeline) -> Pipeline {
                 .map(|source| source.trim().to_lowercase())
                 .collect(),
         );
+        // URL paths are case-sensitive, unlike domains: trim and dedupe only.
+        node.paths = dedupe(
+            node.paths
+                .iter()
+                .map(|path| path.trim().to_string())
+                .collect(),
+        );
     }
     out
 }
@@ -307,12 +350,14 @@ pub fn handles(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::Entry => &[ENTRY_OUT],
         Kind::Domain => &[MATCH, ELSE],
+        Kind::Url => &[MATCH, ELSE],
         Kind::Source => &[MATCH, ELSE],
         Kind::Verbatim => &[MATCH, ELSE],
+        Kind::Readability => &[MATCH, ELSE],
         Kind::Visits => &[MATCH, ELSE],
         Kind::Age => &[MATCH, ELSE],
         Kind::Model => &[MODEL_KEEP, MODEL_DEMOTE, MODEL_UNSURE],
-        Kind::Demote | Kind::Defer => &[],
+        Kind::Demote | Kind::Stub | Kind::Defer => &[],
     }
 }
 
@@ -363,6 +408,40 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
             }
             if node.domains.iter().any(|domain| domain.trim().is_empty()) {
                 return Err(format!("node {:?} has an empty domain", node.id));
+            }
+        }
+        if node.kind == Kind::Url {
+            if node.paths.len() > MAX_URL_PATHS {
+                return Err(format!(
+                    "node {:?} may match at most {MAX_URL_PATHS} URL paths",
+                    node.id
+                ));
+            }
+            if node.paths.is_empty() || node.paths.iter().any(|path| path.trim().is_empty()) {
+                return Err(format!(
+                    "node {:?} needs at least one non-empty URL path",
+                    node.id
+                ));
+            }
+        }
+        if node.kind == Kind::Readability {
+            if !(0..=MAX_READABILITY_CHARS).contains(&node.min_chars) {
+                return Err(format!(
+                    "node {:?} needs a minimum character count between 0 and {MAX_READABILITY_CHARS}",
+                    node.id
+                ));
+            }
+            if !(0..=MAX_READABILITY_PARAGRAPHS).contains(&node.min_paragraphs) {
+                return Err(format!(
+                    "node {:?} needs a minimum paragraph count between 0 and {MAX_READABILITY_PARAGRAPHS}",
+                    node.id
+                ));
+            }
+            if !(0..=100).contains(&node.max_link_density) {
+                return Err(format!(
+                    "node {:?} needs a maximum link density between 0 and 100 percent",
+                    node.id
+                ));
             }
         }
         if node.kind == Kind::Source && node.source_types.is_empty() {
@@ -513,6 +592,57 @@ fn domain_matches(node: &Node, domain: Option<&str>) -> bool {
     })
 }
 
+/// The part of a URL past the host: path, query and fragment. A URL without a
+/// scheme is matched whole, so patterns still work for scheme-less captures.
+fn url_tail(url: &str) -> &str {
+    match url.find("://") {
+        Some(scheme_end) => {
+            let rest = &url[scheme_end + 3..];
+            match rest.find('/') {
+                Some(path_start) => &rest[path_start..],
+                None => "",
+            }
+        }
+        None => url,
+    }
+}
+
+fn url_path_matches(node: &Node, url: Option<&str>) -> bool {
+    let Some(url) = url.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let tail = url_tail(url);
+    node.paths.iter().any(|candidate| {
+        let candidate = candidate.trim();
+        !candidate.is_empty() && tail.contains(candidate)
+    })
+}
+
+/// Whether the capture reads like an article, using the same rule as the
+/// extension's capture gate: a `main`/`article` root needs only the character
+/// floor, while a body-rooted page must also stay under the link-density
+/// ceiling and, when short, have enough paragraphs. A capture that reported
+/// no quality numbers has no main/article root and no paragraphs, so it lands
+/// on the else branch.
+fn readable(node: &Node, doc: &Staged) -> bool {
+    let chars = doc.quality_chars.unwrap_or(0);
+    if node.min_chars > 0 && chars < node.min_chars {
+        return false;
+    }
+    match doc.quality_root.as_deref().unwrap_or("") {
+        "main" | "article" => return true,
+        _ => {}
+    }
+    let density = doc.quality_link_density.unwrap_or(0.0);
+    if density > node.max_link_density as f64 / 100.0 {
+        return false;
+    }
+    if doc.quality_paragraphs.unwrap_or(0) < node.min_paragraphs && chars < ARTICLE_CHARS {
+        return false;
+    }
+    true
+}
+
 fn source_matches(node: &Node, source_type: &str) -> bool {
     node.source_types
         .iter()
@@ -547,6 +677,24 @@ pub async fn evaluate(
                 } else {
                     ELSE
                 };
+                node = match next(pipeline, node, handle) {
+                    Some(next) => next,
+                    None => return Outcome::Keep,
+                };
+            }
+            Kind::Url => {
+                let handle = if url_path_matches(node, doc.url.as_deref()) {
+                    MATCH
+                } else {
+                    ELSE
+                };
+                node = match next(pipeline, node, handle) {
+                    Some(next) => next,
+                    None => return Outcome::Keep,
+                };
+            }
+            Kind::Readability => {
+                let handle = if readable(node, doc) { MATCH } else { ELSE };
                 node = match next(pipeline, node, handle) {
                     Some(next) => next,
                     None => return Outcome::Keep,
@@ -618,6 +766,15 @@ pub async fn evaluate(
                     Outcome::Keep
                 } else {
                     Outcome::Demote
+                };
+            }
+            Kind::Stub => {
+                // Same refusal as demote: a chunkless document stubbed would
+                // keep the bytes but lose every searchable surface at once.
+                return if doc.chunks == 0 {
+                    Outcome::Keep
+                } else {
+                    Outcome::Stub
                 };
             }
             Kind::Defer => {
@@ -729,6 +886,10 @@ mod tests {
             chunks: 4,
             embedded: 4,
             storage_tier: StorageTier::Full,
+            quality_root: None,
+            quality_chars: None,
+            quality_link_density: None,
+            quality_paragraphs: None,
         }
     }
 
@@ -794,6 +955,10 @@ mod tests {
                     position: Position::default(),
                     label: None,
                     domains: vec!["example.org".into()],
+                    paths: Vec::new(),
+                    min_chars: 0,
+                    min_paragraphs: 2,
+                    max_link_density: 55,
                     source_types: Vec::new(),
                     visits: 0,
                     age_days: 0,
@@ -864,6 +1029,129 @@ mod tests {
         );
         assert!(validate(&policy).is_ok());
         assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
+    }
+
+    #[tokio::test]
+    async fn readability_branches_on_the_reported_quality_numbers() {
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
+        hold.defer_days = 7;
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::new("reads", Kind::Readability, 1.0, 0.0),
+                Node::new("demote", Kind::Demote, 2.0, 0.0),
+                hold,
+            ],
+            vec![
+                edge("entry", ENTRY_OUT, "reads"),
+                edge("reads", MATCH, "demote"),
+                edge("reads", ELSE, "hold"),
+            ],
+        );
+        assert!(validate(&policy).is_ok());
+
+        // A main/article root passes the gate as-is, however thin.
+        let mut doc = staged();
+        doc.quality_root = Some("main".into());
+        doc.quality_chars = Some(10);
+        doc.quality_link_density = Some(0.9);
+        doc.quality_paragraphs = Some(0);
+        assert_eq!(evaluate(&policy, &doc, None).await, Outcome::Demote);
+
+        // A body-rooted page that is mostly links is feed-like: not readable.
+        let mut doc = staged();
+        doc.quality_root = Some("body".into());
+        doc.quality_chars = Some(4000);
+        doc.quality_link_density = Some(0.9);
+        doc.quality_paragraphs = Some(20);
+        assert_eq!(
+            evaluate(&policy, &doc, None).await,
+            Outcome::Defer { days: 7 }
+        );
+
+        // Short and paragraph-poor is thin; the same page long enough is not.
+        let mut doc = staged();
+        doc.quality_root = Some("body".into());
+        doc.quality_chars = Some(100);
+        doc.quality_link_density = Some(0.1);
+        doc.quality_paragraphs = Some(1);
+        assert_eq!(
+            evaluate(&policy, &doc, None).await,
+            Outcome::Defer { days: 7 }
+        );
+        doc.quality_chars = Some(5000);
+        assert_eq!(evaluate(&policy, &doc, None).await, Outcome::Demote);
+
+        // No quality numbers at all: not readable.
+        assert_eq!(
+            evaluate(&policy, &staged(), None).await,
+            Outcome::Defer { days: 7 }
+        );
+    }
+
+    #[tokio::test]
+    async fn url_paths_match_past_the_host() {
+        let mut guide = Node::new("guide", Kind::Url, 1.0, 0.0);
+        guide.paths = vec!["/guide".into(), "changelog".into()];
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
+        hold.defer_days = 7;
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                guide,
+                Node::new("demote", Kind::Demote, 2.0, 0.0),
+                hold,
+            ],
+            vec![
+                edge("entry", ENTRY_OUT, "guide"),
+                edge("guide", MATCH, "demote"),
+                edge("guide", ELSE, "hold"),
+            ],
+        );
+        assert!(validate(&policy).is_ok());
+
+        // staged() is https://docs.example.org/guide
+        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
+
+        let mut doc = staged();
+        doc.url = Some("https://example.org/blog/post".into());
+        assert_eq!(
+            evaluate(&policy, &doc, None).await,
+            Outcome::Defer { days: 7 }
+        );
+
+        // The host part never matches: "guide" in the authority is not a path.
+        let mut doc = staged();
+        doc.url = Some("https://guide.example.org/post".into());
+        assert_eq!(
+            evaluate(&policy, &doc, None).await,
+            Outcome::Defer { days: 7 }
+        );
+
+        let mut doc = staged();
+        doc.url = None;
+        assert_eq!(
+            evaluate(&policy, &doc, None).await,
+            Outcome::Defer { days: 7 }
+        );
+    }
+
+    #[tokio::test]
+    async fn stub_settles_prose_but_refuses_chunkless_documents() {
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::new("stub", Kind::Stub, 1.0, 0.0),
+            ],
+            vec![edge("entry", ENTRY_OUT, "stub")],
+        );
+        assert!(validate(&policy).is_ok());
+        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Stub);
+
+        let mut verbatim = staged();
+        verbatim.chunks = 0;
+        verbatim.embedded = 0;
+        assert_eq!(evaluate(&policy, &verbatim, None).await, Outcome::Keep);
     }
 
     #[test]

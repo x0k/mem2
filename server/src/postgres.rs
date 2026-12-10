@@ -588,6 +588,19 @@ async fn apply_migration(
             .await
             .context("create consolidation_policy")?;
         }
+        14 => {
+            // The readability numbers the extension computed in the page.
+            // `NULL` means the capture carried none.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN quality_root text;
+                 ALTER TABLE document ADD COLUMN quality_chars bigint;
+                 ALTER TABLE document ADD COLUMN quality_link_density double precision;
+                 ALTER TABLE document ADD COLUMN quality_paragraphs bigint;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add capture quality numbers")?;
+        }
         other => bail!("unknown migration {other}"),
     }
     Ok(())
@@ -1607,7 +1620,9 @@ impl Store for PostgresStore {
             "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
                     d.source_type, d.captured_at, d.last_seen_at, d.word_count, d.summary,
                     left(d.body, $3) AS body_excerpt,
-                    d.chunk_count, d.embedded_count, d.storage_tier
+                    d.chunk_count, d.embedded_count, d.storage_tier,
+                    d.quality_root, d.quality_chars, d.quality_link_density,
+                    d.quality_paragraphs
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= $1
@@ -1639,6 +1654,10 @@ impl Store for PostgresStore {
                     chunks: row.try_get("chunk_count")?,
                     embedded: row.try_get("embedded_count")?,
                     storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+                    quality_root: row.try_get("quality_root")?,
+                    quality_chars: row.try_get("quality_chars")?,
+                    quality_link_density: row.try_get("quality_link_density")?,
+                    quality_paragraphs: row.try_get("quality_paragraphs")?,
                 })
             })
             .collect()
@@ -2159,9 +2178,11 @@ async fn insert_rows(
         "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
                                chunk_count, embedded_count, storage_tier, summary,
-                               seen_count, last_seen_at, consolidate_after)
+                               seen_count, last_seen_at, consolidate_after,
+                               quality_root, quality_chars, quality_link_density,
+                               quality_paragraphs)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full',
-                 NULL, 1, $11, $14)
+                 NULL, 1, $11, $14, $15, $16, $17, $18)
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
@@ -2180,7 +2201,11 @@ async fn insert_rows(
            summary        = NULL,
            seen_count     = document.seen_count + 1,
            last_seen_at   = EXCLUDED.last_seen_at,
-           consolidate_after = EXCLUDED.consolidate_after",
+           consolidate_after = EXCLUDED.consolidate_after,
+           quality_root   = EXCLUDED.quality_root,
+           quality_chars  = EXCLUDED.quality_chars,
+           quality_link_density = EXCLUDED.quality_link_density,
+           quality_paragraphs = EXCLUDED.quality_paragraphs",
     )
     .bind(id)
     .bind(seq)
@@ -2196,6 +2221,10 @@ async fn insert_rows(
     .bind(words)
     .bind(chunks.len() as i64)
     .bind(consolidate_after)
+    .bind(&prepared.quality_root)
+    .bind(prepared.quality_chars)
+    .bind(prepared.quality_link_density)
+    .bind(prepared.quality_paragraphs)
     .execute(&mut **tx)
     .await
     .context("insert document row")?;

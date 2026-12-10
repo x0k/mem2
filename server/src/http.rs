@@ -732,6 +732,9 @@ fn capture_failure(err: anyhow::Error) -> ApiError {
         Ok(CaptureError::VerbatimNeedsExternalId) => {
             ApiError::bad_request("processing verbatim requires a non-empty external_id")
         }
+        Ok(CaptureError::BadQuality) => {
+            ApiError::bad_request("quality link_density must be a finite number between 0 and 1")
+        }
         Err(e) => {
             tracing::error!("capture task failed: {e:#}");
             ApiError::internal("capture failed")

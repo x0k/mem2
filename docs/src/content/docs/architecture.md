@@ -186,12 +186,15 @@ the **Retention** page. Its node kinds are deliberately few:
 | --- | --- |
 | `entry` | the single start; runs at every review (the first after capture, and again after each defer) |
 | `domain` | branches on the captured host and its subdomains |
+| `url` | branches on substrings of the URL past the host (path and query), case-sensitively |
 | `source` | branches on the capture source type |
 | `verbatim` | branches on the capture format: verbatim (chunkless, no index) or prose |
+| `readability` | branches on the readability numbers reported at capture (root element, characters, link density, paragraphs), using the same rule as the extension's capture gate |
 | `visits` | branches on `seen_count`: at least N captures, or fewer |
 | `age` | branches on whole days since the first or last capture |
 | `model` | asks the decision model one closed question and branches on `keep`, `demote` or `unsure` |
-| `demote` | terminal: settle at `semantic` |
+| `demote` | terminal: settle at `semantic` (pointer keeps gist and vectors) |
+| `stub` | terminal: settle at `stub` (chunks and vectors are discarded too) |
 | `defer` | keep the text and run the graph again after N days |
 
 The built-in default starts with a `verbatim` check: a chunkless capture goes to
@@ -212,6 +215,16 @@ the default, so a recapture moves the row back under the age gate; the
 first-capture basis answers a different question ("how old is this memory?") and
 is stable across re-encounters. The built-in policy uses the last-capture basis
 and does not consult visit frequency.
+
+A `readability` node applies the extension's capture-gate rule to the numbers
+stored at capture: a page extracted from a `main`/`article` root counts as
+readable once it clears the node's character floor; a body-rooted page must
+also stay under the node's link-density ceiling and, when short, have enough
+paragraphs. Captures that reported no numbers (notes, API captures, rows from
+before schema v14) read as not readable, so wire that output deliberately.
+`demote` and `stub` differ only in what survives: a pointer keeps the gist and
+vectors for semantic search, a stub keeps title, URL and gist only. Both are
+refused for chunkless verbatim captures, for the same reason.
 
 Edges are named by output handle, so a conditional node must wire every handle
 it exposes. A model node chooses what the model may see: metadata only; metadata

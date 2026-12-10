@@ -50,6 +50,7 @@ pub struct Request {
     pub external_id: Option<String>,
     pub processing: Option<String>,
     pub idempotency_key: Option<String>,
+    pub quality: Option<store::CaptureQuality>,
 }
 
 impl Request {
@@ -63,6 +64,7 @@ impl Request {
             external_id: input.external_id.clone(),
             processing: input.processing.clone(),
             idempotency_key: input.idempotency_key.clone(),
+            quality: input.quality.clone(),
         }
     }
 }
@@ -168,6 +170,27 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
         return Err(CaptureError::VerbatimNeedsExternalId.into());
     }
 
+    // The client's readability numbers are context for the retention policy,
+    // not a decision, so they are normalized rather than trusted: a density
+    // outside [0, 1] is a client bug worth naming, counts saturate at i64,
+    // and the root label is capped like the title.
+    let quality = req.quality.clone().unwrap_or_default();
+    if let Some(density) = quality.link_density {
+        if !density.is_finite() || !(0.0..=1.0).contains(&density) {
+            return Err(CaptureError::BadQuality.into());
+        }
+    }
+    let quality_chars = quality.chars.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let quality_paragraphs = quality
+        .paragraphs
+        .map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let quality_root = quality
+        .root
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| r.chars().take(32).collect::<String>());
+
     Ok(Prepared {
         body_hash: body_hash(&body),
         body,
@@ -178,6 +201,10 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
         external_id,
         processing,
         idempotency_key,
+        quality_root,
+        quality_chars,
+        quality_link_density: quality.link_density,
+        quality_paragraphs,
     })
 }
 
@@ -193,6 +220,11 @@ pub struct Prepared {
     pub external_id: Option<String>,
     pub processing: Processing,
     pub idempotency_key: Option<String>,
+    /// The capture's readability numbers, normalized.
+    pub quality_root: Option<String>,
+    pub quality_chars: Option<i64>,
+    pub quality_link_density: Option<f64>,
+    pub quality_paragraphs: Option<i64>,
 }
 
 impl Prepared {
@@ -208,6 +240,10 @@ impl Prepared {
             external_id: self.external_id.as_deref(),
             processing: self.processing,
             consolidate_after,
+            quality_root: self.quality_root.as_deref(),
+            quality_chars: self.quality_chars,
+            quality_link_density: self.quality_link_density,
+            quality_paragraphs: self.quality_paragraphs,
         }
     }
 
@@ -452,6 +488,8 @@ pub enum CaptureError {
     ExternalIdTooLong,
     #[error("processing verbatim requires a non-empty external_id")]
     VerbatimNeedsExternalId,
+    #[error("quality link_density must be a finite number between 0 and 1")]
+    BadQuality,
 }
 
 #[cfg(test)]
@@ -481,6 +519,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         }
     }
 
@@ -506,6 +545,7 @@ mod tests {
                 external_id: None,
                 processing: None,
                 idempotency_key: None,
+                quality: None,
             },
         );
         assert_eq!(result.status, "created");
@@ -880,6 +920,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         }
     }
 
@@ -1190,6 +1231,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         };
         let prepared = prepare(&cfg, &shared).unwrap();
 
@@ -1272,6 +1314,7 @@ mod encounter_tests {
             external_id: Some(url.into()),
             processing: None,
             idempotency_key: None,
+            quality: None,
         }
     }
 
@@ -1317,6 +1360,44 @@ mod encounter_tests {
             )
             .unwrap();
         assert_eq!(seen, 1, "a retry is one encounter");
+    }
+
+    #[test]
+    fn capture_quality_numbers_reach_the_review_claim() {
+        let mut conn = db();
+        let mut request = req("a readable page", "https://example.org/readable");
+        request.quality = Some(store::CaptureQuality {
+            root: Some("main".into()),
+            chars: Some(4200),
+            link_density: Some(0.12),
+            paragraphs: Some(9),
+        });
+        capture_one(&mut conn, &request);
+
+        let now = crate::time::now_iso();
+        let staged = store::claim_consolidation(&conn, 10, &now).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].quality_root.as_deref(), Some("main"));
+        assert_eq!(staged[0].quality_chars, Some(4200));
+        assert_eq!(staged[0].quality_link_density, Some(0.12));
+        assert_eq!(staged[0].quality_paragraphs, Some(9));
+    }
+
+    #[test]
+    fn an_out_of_range_link_density_is_rejected() {
+        let cfg = cfg();
+        let mut request = req("a page", "https://example.org/bad-density");
+        request.quality = Some(store::CaptureQuality {
+            root: Some("body".into()),
+            chars: Some(10),
+            link_density: Some(1.5),
+            paragraphs: Some(1),
+        });
+        let error = prepare(&cfg, &request).unwrap_err();
+        assert!(
+            error.to_string().contains("link_density"),
+            "expected a quality error, got: {error}"
+        );
     }
 
     #[test]

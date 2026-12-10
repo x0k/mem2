@@ -15,7 +15,7 @@ import { decideCapture } from "./decision";
 import { startHighlighter } from "./highlighter";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
-import { assessQuality } from "./quality";
+import { assessQuality, qualitySummary } from "./quality";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -357,6 +357,9 @@ function payloadFor(
     payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
   }
   if (mode === "page") {
+    // The retention graph's readability node branches on these numbers later,
+    // on the server. They describe the captured text only — no page text.
+    payload.quality = qualitySummary(page, text);
     const url = page.url;
     if (url) {
       payload.url = url;

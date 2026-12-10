@@ -1064,6 +1064,7 @@ fn run_bench(
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         };
         let started = Instant::now();
         let prepared = capture::prepare(cfg, &request)

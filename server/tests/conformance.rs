@@ -54,6 +54,7 @@ fn prepared(
             external_id: external_id.map(str::to_string),
             processing: None,
             idempotency_key: key.map(str::to_string),
+            quality: None,
         },
     )
     .unwrap()
@@ -81,6 +82,7 @@ fn prepared_verbatim(body: &str, external_id: &str, url: &str) -> capture::Prepa
             external_id: Some(external_id.to_string()),
             processing: Some("verbatim".into()),
             idempotency_key: None,
+            quality: None,
         },
     )
     .unwrap()
