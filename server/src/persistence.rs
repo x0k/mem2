@@ -126,10 +126,10 @@ pub trait Store: TextIndex + VectorIndex {
         document_id: String,
         until: Option<String>,
     ) -> Result<()>;
-    /// The user's stored consolidation graph. `None` means the built-in default.
+    /// The user's stored consolidation graph. Rows are seeded at user
+    /// creation, so `None` only means the row is somehow missing.
     async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>>;
     async fn save_consolidation_pipeline(&self, user_id: i64, pipeline: String) -> Result<()>;
-    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()>;
 
     // ---- document job queue ----------------------------------------------------
 

@@ -8,6 +8,7 @@ import {
   MAX_DEFER_DAYS,
   NODE_GROUPS,
   UNSURE,
+  canonicalPolicy,
   defaultPolicy,
   flowFromPolicy,
   newNode,
@@ -234,6 +235,37 @@ describe("consolidation policy", () => {
     reads.maxLinkDensity = 55;
     reads.minParagraphs = -1;
     expect(validatePolicy(policy).join("\n")).toContain("paragraph");
+  });
+
+  it("canonicalises the server-shaped default to the editor default", () => {
+    // The server serialises every Node field (zeros, empty lists, nulls),
+    // while the editor's default graph only carries what it sets. The
+    // canonical form must call them the same graph.
+    const serverShaped = JSON.parse(JSON.stringify(defaultPolicy()));
+    for (const node of serverShaped.nodes) {
+      Object.assign(node, {
+        label: node.label ?? null,
+        domains: [],
+        paths: [],
+        sourceTypes: [],
+        visits: 0,
+        ageDays: node.ageDays ?? 0,
+        ageSince: node.ageSince ?? "last_capture",
+        deferDays: node.deferDays ?? 0,
+        minChars: 0,
+        minParagraphs: 0,
+        maxLinkDensity: 0,
+        input: "metadata",
+        prompt: null,
+        model: null,
+      });
+    }
+    expect(canonicalPolicy(serverShaped)).toBe(canonicalPolicy(defaultPolicy()));
+
+    const changed = defaultPolicy();
+    const age = changed.nodes.find((node) => node.kind === "age");
+    if (age) age.ageDays = 8;
+    expect(canonicalPolicy(changed)).not.toBe(canonicalPolicy(defaultPolicy()));
   });
 
   it("keeps a new node at the requested position", () => {

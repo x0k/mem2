@@ -1005,8 +1005,8 @@ async fn me<E: EmbedSource>(
     .into_response()
 }
 
-/// `GET /consolidation` — the caller's retention graph. A user who has never
-/// edited it gets the built-in default with `custom: false`.
+/// `GET /consolidation` — the caller's retention graph. Every user has a
+/// stored row, seeded with the built-in default at creation.
 async fn get_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1041,46 +1041,45 @@ async fn put_consolidation<E: EmbedSource>(
         .store
         .save_consolidation_pipeline(user.0, json)
         .await?;
-    Ok(Json(ConsolidationResponse {
-        pipeline,
-        custom: true,
-    })
-    .into_response())
+    Ok(Json(ConsolidationResponse { pipeline }).into_response())
 }
 
-/// `DELETE /consolidation` — drop the stored graph and return to the default.
+/// `DELETE /consolidation` — write the built-in default back over the stored
+/// graph and return it. The row always exists; reset replaces its contents.
 async fn reset_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
-    state.store.clear_consolidation_pipeline(user.0).await?;
-    Ok(Json(consolidation_response(None)).into_response())
+    let pipeline = policy::default_pipeline();
+    let json =
+        serde_json::to_string(&pipeline).map_err(|error| ApiError::internal(error.to_string()))?;
+    state
+        .store
+        .save_consolidation_pipeline(user.0, json)
+        .await?;
+    Ok(Json(ConsolidationResponse { pipeline }).into_response())
 }
 
 #[derive(Serialize)]
 struct ConsolidationResponse {
     pipeline: policy::Pipeline,
-    custom: bool,
 }
 
 fn consolidation_response(stored: Option<String>) -> ConsolidationResponse {
     match stored {
         Some(raw) => match policy::parse(&raw) {
-            Ok(pipeline) => ConsolidationResponse {
-                pipeline,
-                custom: true,
-            },
+            Ok(pipeline) => ConsolidationResponse { pipeline },
             Err(error) => {
                 tracing::warn!(error = %error, "stored consolidation policy is invalid; using the default");
                 ConsolidationResponse {
                     pipeline: policy::default_pipeline(),
-                    custom: false,
                 }
             }
         },
+        // Defensive only: rows are seeded at user creation (schema v15
+        // backfills older users), so a missing row should not happen.
         None => ConsolidationResponse {
             pipeline: policy::default_pipeline(),
-            custom: false,
         },
     }
 }
@@ -2190,11 +2189,22 @@ mod tests {
         let app = router(state(config(&[]), Deterministic::ok()));
 
         let default = json_of(call(&app, get_uri("/consolidation")).await).await;
-        assert_eq!(default["custom"], false);
+        assert!(default.get("custom").is_none(), "no custom flag: {default}");
         assert_eq!(default["pipeline"]["version"], 1);
         assert_eq!(default["pipeline"]["nodes"][0]["kind"], "entry");
+        assert_eq!(
+            default["pipeline"],
+            serde_json::to_value(crate::policy::default_pipeline()).unwrap()
+        );
 
-        let pipeline = serde_json::to_value(crate::policy::default_pipeline()).unwrap();
+        // Save a modified copy (the 7-day defer becomes 3), so the round trip
+        // and the reset below have something observable to prove.
+        let mut pipeline = serde_json::to_value(crate::policy::default_pipeline()).unwrap();
+        for node in pipeline["nodes"].as_array_mut().unwrap() {
+            if node["id"] == "defer" {
+                node["deferDays"] = serde_json::json!(3);
+            }
+        }
         let body = serde_json::json!({ "pipeline": pipeline }).to_string();
         let saved = call(
             &app,
@@ -2208,13 +2218,23 @@ mod tests {
         )
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
-        assert_eq!(json_of(saved).await["custom"], true);
+        assert!(json_of(saved).await.get("custom").is_none());
 
         let loaded = json_of(call(&app, get_uri("/consolidation")).await).await;
-        assert_eq!(loaded["custom"], true);
         assert_eq!(
             loaded["pipeline"]["nodes"].as_array().unwrap().len(),
             crate::policy::default_pipeline().nodes.len()
+        );
+        let defer_days = loaded["pipeline"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "defer")
+            .map(|node| node["deferDays"].as_u64());
+        assert_eq!(
+            defer_days,
+            Some(Some(3)),
+            "the saved graph is the stored one"
         );
         assert!(
             loaded["pipeline"]["nodes"]
@@ -2257,9 +2277,13 @@ mod tests {
         )
         .await;
         assert_eq!(reset.status(), StatusCode::OK);
-        assert_eq!(json_of(reset).await["custom"], false);
+        assert!(json_of(reset).await.get("custom").is_none());
         let default = json_of(call(&app, get_uri("/consolidation")).await).await;
-        assert_eq!(default["custom"], false);
+        assert_eq!(
+            default["pipeline"],
+            serde_json::to_value(crate::policy::default_pipeline()).unwrap(),
+            "reset writes the default graph back"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

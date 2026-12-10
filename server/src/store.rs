@@ -108,6 +108,7 @@ pub fn ensure_user(
             )
             .context("refresh user display name")?;
         }
+        seed_consolidation_pipeline(conn, id)?;
         return Ok(User {
             id,
             issuer: issuer.to_string(),
@@ -125,6 +126,7 @@ pub fn ensure_user(
             |r| r.get::<_, i64>(0),
         )
         .context("insert user")?;
+    seed_consolidation_pipeline(conn, id)?;
     Ok(User {
         id,
         issuer: issuer.to_string(),
@@ -947,8 +949,9 @@ pub fn schedule_consolidation(conn: &Connection, id: &str, until: Option<&str>) 
     Ok(())
 }
 
-/// The stored consolidation graph, or `None` when the user still has the
-/// built-in default.
+/// The stored consolidation graph. Every user has a row — seeded with the
+/// built-in default at creation — so `None` only means the row is somehow
+/// missing, and callers fall back to the default defensively.
 pub fn consolidation_pipeline(conn: &Connection, user_id: i64) -> Result<Option<String>> {
     conn.query_row(
         "SELECT pipeline FROM consolidation_policy WHERE user_id = ?1",
@@ -972,12 +975,19 @@ pub fn save_consolidation_pipeline(conn: &Connection, user_id: i64, pipeline: &s
     Ok(())
 }
 
-pub fn clear_consolidation_pipeline(conn: &Connection, user_id: i64) -> Result<()> {
+/// Seeds a user's policy row with the built-in default, unless one already
+/// exists. Called when a user is first created (and harmlessly on every
+/// later ensure), so the row is never absent in normal operation.
+pub fn seed_consolidation_pipeline(conn: &Connection, user_id: i64) -> Result<()> {
+    let default = serde_json::to_string(&crate::policy::default_pipeline())
+        .context("serialise the default consolidation policy")?;
     conn.execute(
-        "DELETE FROM consolidation_policy WHERE user_id = ?1",
-        [user_id],
+        "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id) DO NOTHING",
+        params![user_id, default, time::now_iso()],
     )
-    .context("clear consolidation policy")?;
+    .context("seed consolidation policy")?;
     Ok(())
 }
 

@@ -199,6 +199,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (12, migration_12),
     (13, migration_13),
     (14, migration_14),
+    (15, migration_15),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -683,8 +684,8 @@ fn migration_12(conn: &Connection, _expect: &Expect) -> Result<()> {
     Ok(())
 }
 
-/// The per-user consolidation graph. A missing row means the built-in default,
-/// so a new user costs no write and a reset is a plain delete.
+/// The per-user consolidation graph. (Originally a missing row meant the
+/// built-in default; schema v15 supersedes that by seeding a row per user.)
 fn migration_13(conn: &Connection, _expect: &Expect) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE consolidation_policy (
@@ -710,6 +711,24 @@ fn migration_14(conn: &Connection, _expect: &Expect) -> Result<()> {
          ALTER TABLE document ADD COLUMN quality_paragraphs INTEGER;",
     )
     .context("add capture quality numbers")?;
+    Ok(())
+}
+
+/// Every user gets a stored policy row, seeded with the built-in default.
+/// Before this migration a missing row *meant* the default, which forced
+/// every reader to synthesise a fallback and invented a `custom` flag in the
+/// API just to expose the absence. A row that always exists is the honest
+/// shape: reset writes the default back instead of deleting state.
+fn migration_15(conn: &Connection, _expect: &Expect) -> Result<()> {
+    let default = serde_json::to_string(&crate::policy::default_pipeline())
+        .context("serialise the default consolidation policy")?;
+    conn.execute(
+        "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+         SELECT id, ?1, ?2 FROM user
+         WHERE id NOT IN (SELECT user_id FROM consolidation_policy)",
+        rusqlite::params![default, crate::time::now_iso()],
+    )
+    .context("seed consolidation policies for existing users")?;
     Ok(())
 }
 
@@ -1228,14 +1247,6 @@ impl Store for SqliteStore {
         .await
     }
 
-    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()> {
-        let db = self.db.clone();
-        sqlite(&db, move |conn| {
-            store::clear_consolidation_pipeline(conn, user_id)
-        })
-        .await
-    }
-
     async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::claim_jobs(conn, &kind, limit)).await
@@ -1369,6 +1380,10 @@ mod tests {
     #[test]
     fn migration_13_adds_the_consolidation_policy() {
         let conn = open_in_memory(&expect(8)).unwrap();
+        // Schema v15 seeds a row for the seeded user; clear it so this test
+        // still proves the table itself accepts a row for that user.
+        conn.execute("DELETE FROM consolidation_policy WHERE user_id = 1", [])
+            .unwrap();
         conn.execute(
             "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
              VALUES (1, '{}', '2026-01-01T00:00:00Z')",
@@ -1393,6 +1408,20 @@ mod tests {
             })
             .unwrap_or(-1);
         assert_eq!(missing, -1, "an empty archive has no quality rows to read");
+    }
+
+    #[test]
+    fn migration_15_seeds_a_policy_row_for_every_user() {
+        let conn = open_in_memory(&expect(8)).unwrap();
+        let seeded: String = conn
+            .query_row(
+                "SELECT pipeline FROM consolidation_policy WHERE user_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the seeded user has a stored policy row");
+        let expected = serde_json::to_string(&crate::policy::default_pipeline()).unwrap();
+        assert_eq!(seeded, expected);
     }
 
     #[test]

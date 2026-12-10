@@ -138,9 +138,10 @@ recapture are identical on both backends.
   payload, so a query filters and projects with no join.
 - `chunk_vec` — sqlite-vec `vec0`: `chunk_id INTEGER PRIMARY KEY`,
   `document_seq integer`, `embedding int8[1024] distance_metric=cosine`.
-- `consolidation_policy` — one row per user: `pipeline` (JSON) and
-  `updated_at`, cascading on user delete. A missing row means the built-in
-  default, so resetting is a plain delete.
+- `consolidation_policy` — exactly one row per user: `pipeline` (JSON) and
+  `updated_at`, cascading on user delete. The row is seeded with the built-in
+  default when the user is created, so readers never synthesise a fallback;
+  resetting writes the default back over it.
 
 ### Storage tiers
 

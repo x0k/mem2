@@ -10,6 +10,7 @@
   import Panel from "#lib/components/Panel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import {
+    canonicalPolicy,
     defaultPolicy,
     flowFromPolicy,
     normalisePolicy,
@@ -21,7 +22,6 @@
 
   interface PolicyResponse {
     pipeline: Policy;
-    custom: boolean;
   }
 
   const initial = flowFromPolicy(defaultPolicy());
@@ -32,12 +32,15 @@
   let pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   let errors = $derived(validatePolicy(pipeline));
   let savedJson = $state<string | null>(null);
+  let savedCanonical = $state<string | null>(null);
   const dirty = $derived(savedJson !== null && JSON.stringify(pipeline) !== savedJson);
+  const isDefault = $derived(
+    savedCanonical !== null && savedCanonical === canonicalPolicy(defaultPolicy()),
+  );
 
   let loading = $state(true);
   let saving = $state(false);
   let resetting = $state(false);
-  let custom = $state(false);
   let loadError = $state("");
   let actionError = $state("");
   let status = $state("");
@@ -47,6 +50,7 @@
     nodes = flow.nodes;
     edges = flow.edges;
     savedJson = JSON.stringify(normalisePolicy(policy));
+    savedCanonical = canonicalPolicy(policy);
   }
 
   $effect(() => {
@@ -81,7 +85,6 @@
     try {
       const body = await api<PolicyResponse>("/consolidation");
       apply(body.pipeline);
-      custom = body.custom;
     } catch (problem) {
       loadError = failureText({ reason: "error", error: problem });
     } finally {
@@ -97,7 +100,6 @@
     try {
       const body = await api<PolicyResponse>("/consolidation", jsonInit("PUT", { pipeline }));
       apply(body.pipeline);
-      custom = body.custom;
       status = "Policy saved. The worker uses it on its next tick.";
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
@@ -118,7 +120,6 @@
     try {
       const body = await api<PolicyResponse>("/consolidation", { method: "DELETE" });
       apply(body.pipeline);
-      custom = body.custom;
       status = "Back to the automatic rules.";
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
@@ -136,13 +137,13 @@
     <span
       class={[
         "rounded-full border px-2.5 py-1 text-[11px] font-semibold",
-        custom ? "border-accent/40 bg-accent-soft text-ink" : "border-line text-muted",
+        !isDefault ? "border-accent/40 bg-accent-soft text-ink" : "border-line text-muted",
       ].join(" ")}
-      title={custom
+      title={!isDefault
         ? "Your saved graph is stored on the server and is the one being applied."
-        : "You have not saved any changes, so the server applies its automatic rules."}
+        : "The saved graph is the automatic default: verbatim captures are held in full, and other pages are demoted to a pointer once they are seven days old."}
     >
-      {custom ? "Using your saved rules" : "Using automatic rules"}
+      {isDefault ? "Using automatic rules" : "Using your saved rules"}
     </span>
     {#if dirty}
       <span
@@ -152,7 +153,7 @@
       </span>
     {/if}
     <span class="flex-1"></span>
-    {#if custom}
+    {#if !isDefault}
       <Button onclick={reset} disabled={loading || resetting || saving}>
         {resetting ? "Resetting…" : "Reset to default"}
       </Button>

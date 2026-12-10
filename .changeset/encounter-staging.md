@@ -58,3 +58,6 @@ unused `document_event` table, v13 adds `consolidation_policy`, and v14 stores
 the capture-time readability numbers (`quality_root`, `quality_chars`,
 `quality_link_density`, `quality_paragraphs`) that extension captures now send
 with each page; captures without them read as not readable in the graph.
+Schema v15 gives every user a stored `consolidation_policy` row seeded with
+the default graph (resetting writes the default back instead of deleting the
+row), so the API no longer needs a `custom` flag to say where a graph came from.

@@ -221,6 +221,8 @@ impl Worker {
                 );
                 policy::default_pipeline()
             }),
+            // Rows are seeded at user creation; a missing row should not
+            // happen, but the default is the safe answer if it does.
             None => policy::default_pipeline(),
         };
         cache.insert(user_id, pipeline.clone());

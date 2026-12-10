@@ -411,6 +411,56 @@ export function normalisePolicy(policy: Policy): Policy {
   };
 }
 
+/**
+ * A comparison form of a policy, insensitive to how completely each side
+ * spells out default field values. The server serialises every `Node` field
+ * (zeros, empty lists, nulls); the editor's graphs carry only what was set.
+ * Both project to the same sparse shape here — list and optional fields only
+ * when present, kind-specific scalars only when non-zero, `ageSince`/`input`
+ * only on the kinds they belong to — with nodes and edges sorted by id.
+ * Used to tell "the saved graph is the automatic default" from "the user
+ * saved their own rules" without an API flag for it.
+ */
+export function canonicalPolicy(policy: Policy): string {
+  const normalized = normalisePolicy(policy);
+  const nodes = normalized.nodes
+    .map((node) => {
+      const out: Record<string, unknown> = {
+        id: node.id,
+        kind: node.kind,
+        x: node.position.x,
+        y: node.position.y,
+      };
+      if (node.label) out.label = node.label;
+      if (node.domains?.length) out.domains = node.domains;
+      if (node.paths?.length) out.paths = node.paths;
+      if (node.sourceTypes?.length) out.sourceTypes = node.sourceTypes;
+      if (node.visits) out.visits = node.visits;
+      if (node.ageDays) out.ageDays = node.ageDays;
+      if (node.kind === "age") out.ageSince = node.ageSince ?? "last_capture";
+      if (node.deferDays) out.deferDays = node.deferDays;
+      if (node.minChars) out.minChars = node.minChars;
+      if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
+      if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
+      if (node.kind === "model") {
+        out.input = node.input ?? "gist";
+        if (node.prompt) out.prompt = node.prompt;
+        if (node.model) out.model = node.model;
+      }
+      return out;
+    })
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const edges = normalized.edges
+    .map((edge) => ({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: edge.sourceHandle ?? "",
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify({ nodes, edges });
+}
+
 function cleanOptional(value: string | undefined): string | undefined {
   const trimmed = String(value ?? "").trim();
   return trimmed ? trimmed : undefined;

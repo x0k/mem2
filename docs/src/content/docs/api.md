@@ -42,9 +42,9 @@ reload works.
 | `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `external_id`, `url`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
-| `GET /consolidation` | The caller's retention graph; `custom` is false for the built-in default. |
+| `GET /consolidation` | The caller's retention graph. |
 | `PUT /consolidation` | `{"pipeline": …}`: validate and store a retention graph. |
-| `DELETE /consolidation` | Drop the stored graph and return to the built-in default. |
+| `DELETE /consolidation` | Reset the stored graph to the built-in default. |
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
@@ -154,8 +154,9 @@ moves a document by hand; deletion is the only explicit control.
 
 ## Retention policy
 
-`GET /consolidation` returns `{"pipeline": …, "custom": bool}`. A user who has
-never edited the graph gets the built-in default:
+`GET /consolidation` returns `{"pipeline": …}`. Every user has a stored graph,
+seeded with the built-in default when the account is created; `DELETE`
+writes that default back over whatever was saved:
 
 ```
 entry → age(ageDays=7, ageSince=last_capture) → demote

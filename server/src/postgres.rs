@@ -574,8 +574,8 @@ async fn apply_migration(
                 .context("drop attention events")?;
         }
         13 => {
-            // The per-user consolidation graph. A missing row means the
-            // built-in default, so a reset is a plain delete.
+            // The per-user consolidation graph. (Schema v15 supersedes the
+            // original missing-row-means-default convention.)
             sqlx::raw_sql(
                 "CREATE TABLE consolidation_policy (
                    user_id    bigint NOT NULL PRIMARY KEY
@@ -600,6 +600,22 @@ async fn apply_migration(
             .execute(&mut **tx)
             .await
             .context("add capture quality numbers")?;
+        }
+        15 => {
+            // Every user gets a stored policy row, seeded with the built-in
+            // default (see the sqlite migration with the same number).
+            let default = serde_json::to_string(&crate::policy::default_pipeline())
+                .context("serialise the default consolidation policy")?;
+            sqlx::query(
+                "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+                 SELECT id, $1, $2 FROM \"user\"
+                 WHERE id NOT IN (SELECT user_id FROM consolidation_policy)",
+            )
+            .bind(default)
+            .bind(crate::time::now_iso())
+            .execute(&mut **tx)
+            .await
+            .context("seed consolidation policies for existing users")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1013,6 +1029,20 @@ impl Store for PostgresStore {
         .await
         .context("ensure user")?;
         let id: i64 = row.try_get("id")?;
+        // Every user has a policy row, seeded with the built-in default.
+        let default = serde_json::to_string(&crate::policy::default_pipeline())
+            .context("serialise the default consolidation policy")?;
+        sqlx::query(
+            "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(default)
+        .bind(crate::time::now_iso())
+        .execute(&self.pool)
+        .await
+        .context("seed consolidation policy")?;
         Ok(User {
             id,
             issuer,
@@ -1701,15 +1731,6 @@ impl Store for PostgresStore {
         .execute(&self.pool)
         .await
         .context("save consolidation policy")?;
-        Ok(())
-    }
-
-    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM consolidation_policy WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&self.pool)
-            .await
-            .context("clear consolidation policy")?;
         Ok(())
     }
 
