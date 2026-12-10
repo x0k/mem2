@@ -11,12 +11,10 @@
   import "@xyflow/svelte/style.css";
 
   import {
-    NODE_GROUPS,
     SOURCE_TYPES,
     flowEdgeFor,
     inputLabel,
     kindLabel,
-    newNode,
     nodeLabel,
     normalisePolicy,
     outputsFor,
@@ -27,7 +25,6 @@
     type PolicyNode,
     type AgeBasis,
   } from "#lib/consolidation.ts";
-  import { policyIcons } from "#lib/policy-icons.ts";
 
   import ConsolidationNode from "./ConsolidationNode.svelte";
 
@@ -46,8 +43,6 @@
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   const errors = $derived(validatePolicy(pipeline));
-
-  let menuOpen = $state(false);
 
   function selectNode(id: string | null): void {
     nodes = nodes.map((node) =>
@@ -117,16 +112,6 @@
     return node.kind === "entry";
   }
 
-  function addNode(kind: PolicyNode["kind"]): void {
-    const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
-    const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
-    nodes = [
-      ...nodes.map((entry) => (entry.selected ? { ...entry, selected: false } : entry)),
-      { id: node.id, type: "policy", position: node.position, data: { node }, selected: true },
-    ];
-    if (menuOpen) menuOpen = false;
-  }
-
   function removeSelected(): void {
     const node = selected;
     if (!node || isPinnedNode(node.data.node)) return;
@@ -165,55 +150,6 @@
 </script>
 
 <div class="flex flex-col gap-2.5">
-  <div class="flex flex-wrap items-center gap-2">
-    <details class="relative" bind:open={menuOpen}>
-      <summary
-        class="border-accent/40 bg-accent-soft hover:bg-accent/20 inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium"
-      >
-        + Add node
-      </summary>
-      <div
-        class="border-line bg-panel absolute top-[calc(100%+6px)] left-0 z-20 flex w-max min-w-52 flex-col gap-1 rounded-lg border p-1.5 shadow-2xl"
-        role="menu"
-      >
-        {#each NODE_GROUPS as group (group.label)}
-          <div class="flex flex-col gap-0.5">
-            <span class="text-muted px-2.5 pt-1.5 text-[10px] font-bold tracking-wider uppercase">
-              {group.label}
-            </span>
-            {#each group.kinds as kind (kind)}
-              {@const KindIcon = policyIcons[kind]}
-              <button
-                type="button"
-                role="menuitem"
-                class="hover:bg-panel-2 flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium"
-                onclick={() => addNode(kind)}
-              >
-                <KindIcon class="text-accent size-4" aria-hidden="true" />
-                <span>{kindLabel(kind)}</span>
-              </button>
-            {/each}
-          </div>
-        {/each}
-      </div>
-    </details>
-
-    <span class="flex-1"></span>
-
-    <span
-      class={[
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
-        errors.length ? "border-err/40 text-err" : "border-ok/40 text-ok",
-      ].join(" ")}
-    >
-      <span
-        class={["size-1.5 rounded-full", errors.length ? "bg-err" : "bg-ok"].join(" ")}
-        aria-hidden="true"
-      ></span>
-      {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Graph ready"}
-    </span>
-  </div>
-
   <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
     <div class="policy-canvas">
       <SvelteFlow
