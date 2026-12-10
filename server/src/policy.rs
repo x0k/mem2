@@ -5,8 +5,9 @@
 //! [`crate::consolidate`] has checked the safety rules (text present, gist
 //! present, vectors complete), so every leaf here is a real choice:
 //!
-//! - [`Kind::Demote`] settles it at `semantic`, keeping the pointer;
-//! - [`Kind::Stub`] settles it at `stub`, discarding chunks and vectors too;
+//! - [`Kind::Settle`] settles it lower, at `semantic` (the pointer keeps the
+//!   gist and vectors) or at `stub` (chunks and vectors are discarded too),
+//!   per its `settle_to` setting;
 //! - [`Kind::Defer`] keeps the text and schedules another review.
 //!
 //! There is no separate "keep forever" terminal: a long `defer` is that choice,
@@ -85,10 +86,19 @@ pub enum Kind {
     Visits,
     Age,
     Model,
-    Demote,
-    /// Terminal like demote, but settles at `stub`: chunks and vectors go too.
-    Stub,
+    /// Terminal: settle the document at the tier `settle_to` names.
+    Settle,
     Defer,
+}
+
+/// Where a `settle` terminal puts the document. `Semantic` keeps the pointer
+/// (URL, title, gist, vectors); `Stub` discards chunks and vectors too.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SettleTo {
+    #[default]
+    Semantic,
+    Stub,
 }
 
 /// Which timestamp an `age` node measures from.
@@ -156,6 +166,9 @@ pub struct Node {
     /// `defer` nodes: days to keep the text before the graph runs again.
     #[serde(default)]
     pub defer_days: i64,
+    /// `settle` nodes: which tier to settle at. Defaults to `semantic`.
+    #[serde(default)]
+    pub settle_to: SettleTo,
     /// `model` nodes: how much of the document the question carries.
     #[serde(default)]
     pub input: ModelInput,
@@ -215,6 +228,7 @@ impl Node {
             age_days: 0,
             age_since: AgeBasis::LastCapture,
             defer_days: 0,
+            settle_to: SettleTo::Semantic,
             input: ModelInput::Metadata,
             prompt: None,
             model: None,
@@ -244,7 +258,7 @@ pub fn default_pipeline() -> Pipeline {
             Node::new("verbatim", Kind::Verbatim, 260.0, 240.0),
             age,
             hold,
-            Node::new("demote", Kind::Demote, 780.0, 240.0),
+            Node::new("settle", Kind::Settle, 780.0, 240.0),
             defer,
         ],
         edges: vec![
@@ -267,9 +281,9 @@ pub fn default_pipeline() -> Pipeline {
                 source_handle: Some(ELSE.into()),
             },
             Edge {
-                id: "age-match-demote".into(),
+                id: "age-match-settle".into(),
                 source: "age".into(),
-                target: "demote".into(),
+                target: "settle".into(),
                 source_handle: Some(MATCH.into()),
             },
             Edge {
@@ -357,7 +371,7 @@ pub fn handles(kind: Kind) -> &'static [&'static str] {
         Kind::Visits => &[MATCH, ELSE],
         Kind::Age => &[MATCH, ELSE],
         Kind::Model => &[MODEL_KEEP, MODEL_DEMOTE, MODEL_UNSURE],
-        Kind::Demote | Kind::Stub | Kind::Defer => &[],
+        Kind::Settle | Kind::Defer => &[],
     }
 }
 
@@ -758,23 +772,18 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Demote => {
+            Kind::Settle => {
                 // A chunkless (verbatim) document has no FTS row and no
-                // vectors, so a pointer would be invisible to search. Whatever
-                // the graph says, keep the bytes rather than losing them.
+                // vectors, so settling it would leave nothing searchable.
+                // Whatever the graph says, keep the bytes rather than losing
+                // them.
                 return if doc.chunks == 0 {
                     Outcome::Keep
                 } else {
-                    Outcome::Demote
-                };
-            }
-            Kind::Stub => {
-                // Same refusal as demote: a chunkless document stubbed would
-                // keep the bytes but lose every searchable surface at once.
-                return if doc.chunks == 0 {
-                    Outcome::Keep
-                } else {
-                    Outcome::Stub
+                    match node.settle_to {
+                        SettleTo::Semantic => Outcome::Demote,
+                        SettleTo::Stub => Outcome::Stub,
+                    }
                 };
             }
             Kind::Defer => {
@@ -948,7 +957,7 @@ mod tests {
         let policy = graph(
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
                 Node {
                     id: "site".into(),
                     kind: Kind::Domain,
@@ -964,6 +973,7 @@ mod tests {
                     age_days: 0,
                     age_since: AgeBasis::LastCapture,
                     defer_days: 0,
+                    settle_to: SettleTo::Semantic,
                     input: ModelInput::Metadata,
                     prompt: None,
                     model: None,
@@ -986,12 +996,12 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 site,
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "site"),
                 edge("site", MATCH, "hold"),
-                edge("site", ELSE, "demote"),
+                edge("site", ELSE, "settle"),
             ],
         );
         assert!(validate(&policy).is_ok());
@@ -1004,8 +1014,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_graph_may_have_no_demote_or_several() {
-        // No demote at all: the only branch defers, so nothing ever settles.
+    async fn a_graph_may_have_no_settle_or_several() {
+        // No settle at all: the only branch defers, so nothing ever settles.
         let mut hold = Node::new("hold", Kind::Defer, 1.0, 0.0);
         hold.defer_days = 7;
         let policy = graph(
@@ -1018,14 +1028,14 @@ mod tests {
             Outcome::Defer { days: 7 }
         );
 
-        // Several demotes: the reachable one settles, the unused one is inert.
+        // Several settles: the reachable one settles, the unused one is inert.
         let policy = graph(
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
-                Node::new("demote-2", Kind::Demote, 1.0, 1.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::new("settle-2", Kind::Settle, 1.0, 1.0),
             ],
-            vec![edge("entry", ENTRY_OUT, "demote")],
+            vec![edge("entry", ENTRY_OUT, "settle")],
         );
         assert!(validate(&policy).is_ok());
         assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
@@ -1039,12 +1049,12 @@ mod tests {
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 Node::new("reads", Kind::Readability, 1.0, 0.0),
-                Node::new("demote", Kind::Demote, 2.0, 0.0),
+                Node::new("settle", Kind::Settle, 2.0, 0.0),
                 hold,
             ],
             vec![
                 edge("entry", ENTRY_OUT, "reads"),
-                edge("reads", MATCH, "demote"),
+                edge("reads", MATCH, "settle"),
                 edge("reads", ELSE, "hold"),
             ],
         );
@@ -1099,12 +1109,12 @@ mod tests {
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 guide,
-                Node::new("demote", Kind::Demote, 2.0, 0.0),
+                Node::new("settle", Kind::Settle, 2.0, 0.0),
                 hold,
             ],
             vec![
                 edge("entry", ENTRY_OUT, "guide"),
-                edge("guide", MATCH, "demote"),
+                edge("guide", MATCH, "settle"),
                 edge("guide", ELSE, "hold"),
             ],
         );
@@ -1137,13 +1147,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stub_settles_prose_but_refuses_chunkless_documents() {
+    async fn settle_to_stub_drops_prose_but_refuses_chunkless_documents() {
+        let mut stub = Node::new("settle", Kind::Settle, 1.0, 0.0);
+        stub.settle_to = SettleTo::Stub;
         let policy = graph(
-            vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("stub", Kind::Stub, 1.0, 0.0),
-            ],
-            vec![edge("entry", ENTRY_OUT, "stub")],
+            vec![Node::new("entry", Kind::Entry, 0.0, 0.0), stub],
+            vec![edge("entry", ENTRY_OUT, "settle")],
         );
         assert!(validate(&policy).is_ok());
         assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Stub);
@@ -1172,7 +1181,7 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 Node::new("a", Kind::Domain, 1.0, 0.0),
                 Node::new("b", Kind::Domain, 2.0, 0.0),
-                Node::new("demote", Kind::Demote, 3.0, 0.0),
+                Node::new("settle", Kind::Settle, 3.0, 0.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "a"),
@@ -1195,12 +1204,12 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 Node::new("check", Kind::Visits, 1.0, 0.0),
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
                 edge("check", MATCH, "hold"),
-                edge("check", ELSE, "demote"),
+                edge("check", ELSE, "settle"),
             ],
         );
         policy.nodes[1].visits = 2;
@@ -1229,12 +1238,12 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 Node::new("check", Kind::Age, 1.0, 0.0),
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
                 edge("check", MATCH, "hold"),
-                edge("check", ELSE, "demote"),
+                edge("check", ELSE, "settle"),
             ],
         );
         policy.nodes[1].age_days = 10;
@@ -1270,12 +1279,12 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 Node::new("format", Kind::Verbatim, 1.0, 0.0),
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "format"),
                 edge("format", MATCH, "hold"),
-                edge("format", ELSE, "demote"),
+                edge("format", ELSE, "settle"),
             ],
         );
         let mut verbatim = staged();
@@ -1298,9 +1307,9 @@ mod tests {
         let policy = graph(
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
             ],
-            vec![edge("entry", ENTRY_OUT, "demote")],
+            vec![edge("entry", ENTRY_OUT, "settle")],
         );
         let mut verbatim = staged();
         verbatim.chunks = 0;
@@ -1316,7 +1325,7 @@ mod tests {
         let policy = graph(
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
                 defer,
             ],
             vec![edge("entry", ENTRY_OUT, "later")],
@@ -1337,12 +1346,12 @@ mod tests {
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 visits.clone(),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
-                edge("check", MATCH, "demote"),
-                edge("check", ELSE, "demote"),
+                edge("check", MATCH, "settle"),
+                edge("check", ELSE, "settle"),
             ],
         );
         assert!(validate(&policy).is_err());
@@ -1359,7 +1368,7 @@ mod tests {
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 defer.clone(),
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
             ],
             vec![edge("entry", ENTRY_OUT, "check")],
         );
@@ -1369,7 +1378,7 @@ mod tests {
             vec![
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 defer,
-                Node::new("demote", Kind::Demote, 1.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
             ],
             vec![edge("entry", ENTRY_OUT, "check")],
         );
@@ -1408,13 +1417,13 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 model,
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "review"),
                 edge("review", MODEL_KEEP, "hold"),
-                edge("review", MODEL_DEMOTE, "demote"),
-                edge("review", MODEL_UNSURE, "demote"),
+                edge("review", MODEL_DEMOTE, "settle"),
+                edge("review", MODEL_UNSURE, "settle"),
             ],
         )
     }

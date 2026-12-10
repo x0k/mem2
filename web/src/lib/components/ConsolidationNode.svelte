@@ -14,9 +14,7 @@
   const node = $derived((data as PolicyNodeData).node);
   const Icon = $derived(policyIcons[node.kind]);
   const outputs = $derived(outputsFor(node));
-  const terminal = $derived(
-    node.kind === "demote" || node.kind === "defer" || node.kind === "stub",
-  );
+  const terminal = $derived(node.kind === "settle" || node.kind === "defer");
 </script>
 
 <div
@@ -122,12 +120,8 @@
     --node-accent: #c084fc;
   }
 
-  .kind-demote {
+  .kind-settle {
     --node-accent: #f4d38a;
-  }
-
-  .kind-stub {
-    --node-accent: #fca5a5;
   }
 
   .kind-defer {

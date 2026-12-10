@@ -144,9 +144,10 @@ it with a long `defer`. `GET /documents/{id}` returns `"body": null` once the te
 is gone; `storage_tier` says which case applies.
 
 Consolidation settles a document at `semantic` when the caller's retention graph
-chooses `demote`: its gist (written while the text was available), title, URL,
-chunks and vectors survive, so the source can still be found and recognised; only
-the body is dropped. The default graph demotes at age seven days, but a domain,
+has a `settle` node with `settleTo: "semantic"`: its gist (written while the
+text was available), title, URL, chunks and vectors survive, so the source can
+still be found and recognised; only the body is dropped. The default graph
+settles at age seven days, but a domain,
 source type, visit count, age or model review can keep a source at `full`, and a
 `defer` node keeps the text for a later review. A document without a gist or with
 incomplete vectors is left alone rather than made invisible to search. No route
@@ -159,7 +160,7 @@ seeded with the built-in default when the account is created; `DELETE`
 writes that default back over whatever was saved:
 
 ```
-entry → age(ageDays=7, ageSince=last_capture) → demote
+entry → age(ageDays=7, ageSince=last_capture) → settle(semantic)
                                               → else → defer(deferDays=7)
 ```
 
@@ -176,8 +177,7 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `visits` | branches on `visits` (minimum captures): `match` or `else` |
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
 | `model` | asks the decision model and branches on `keep`, `demote` or `unsure` |
-| `demote` | terminal: settle at `semantic` |
-| `stub` | terminal: settle at `stub`, discarding chunks and vectors |
+| `settle` | terminal: settle at `settleTo` (`semantic`, the default, keeps gist and vectors; `stub` discards chunks and vectors too) |
 | `defer` | keep the text and run the graph again after `deferDays` |
 
 Nodes are `{"id", "kind", "position", …}` and edges are

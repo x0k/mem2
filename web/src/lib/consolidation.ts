@@ -17,9 +17,11 @@ export type PolicyNodeKind =
   | "visits"
   | "age"
   | "model"
-  | "demote"
-  | "stub"
+  | "settle"
   | "defer";
+
+/** Where a `settle` terminal puts the document: pointer (`semantic`) or `stub`. */
+export type SettleTo = "semantic" | "stub";
 export type ModelInput = "metadata" | "gist" | "excerpt";
 export type AgeBasis = "first_capture" | "last_capture";
 
@@ -59,6 +61,8 @@ export interface PolicyNode {
   model?: string;
   /** `defer` nodes: days to keep the text before the graph runs again. */
   deferDays?: number;
+  /** `settle` nodes: which tier to settle at. Defaults to `semantic`. */
+  settleTo?: SettleTo;
 }
 
 export interface PolicyEdge {
@@ -106,7 +110,7 @@ export const NODE_GROUPS: NodeGroup[] = [
     kinds: ["domain", "url", "source", "verbatim", "readability", "visits", "age"],
   },
   { label: "Judgement", kinds: ["model"] },
-  { label: "Outcomes", kinds: ["demote", "stub", "defer"] },
+  { label: "Outcomes", kinds: ["settle", "defer"] },
 ];
 
 export interface OutputHandle {
@@ -179,10 +183,8 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "Age";
     case "model":
       return "Model review";
-    case "demote":
-      return "Demote to pointer";
-    case "stub":
-      return "Drop to stub";
+    case "settle":
+      return "Settle document";
     case "defer":
       return "Defer review";
   }
@@ -240,10 +242,8 @@ export function nodeSummary(node: PolicyNode): string {
       const input = inputLabel(node.input);
       return node.prompt ? `${input} · custom prompt` : input;
     }
-    case "demote":
-      return "URL, title, gist and vectors";
-    case "stub":
-      return "title, URL and gist only";
+    case "settle":
+      return node.settleTo === "stub" ? "title, URL and gist only" : "URL, title, gist and vectors";
     case "defer": {
       const days = Math.trunc(Number(node.deferDays ?? 0));
       if (days <= 0) return "no delay yet";
@@ -281,7 +281,7 @@ const DEFAULT_NODES: PolicyNode[] = [
     deferDays: MAX_DEFER_DAYS,
     label: "Hold text",
   },
-  { id: "demote", kind: "demote", position: { x: 780, y: 240 } },
+  { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 780, y: 240 } },
   { id: "defer", kind: "defer", position: { x: 780, y: 400 }, deferDays: 7 },
 ];
 
@@ -310,9 +310,9 @@ export function defaultPolicy(): Policy {
         sourceHandle: ELSE,
       },
       {
-        id: "age-match-demote",
+        id: "age-match-settle",
         source: "age",
-        target: "demote",
+        target: "settle",
         sourceHandle: MATCH,
       },
       {
@@ -344,6 +344,8 @@ export function newNode(kind: PolicyNodeKind, position: PolicyPosition): PolicyN
       return { ...base, input: "gist" };
     case "defer":
       return { ...base, deferDays: 7 };
+    case "settle":
+      return { ...base, settleTo: "semantic" };
     default:
       return base;
   }
@@ -390,6 +392,9 @@ export function normalisePolicy(policy: Policy): Policy {
       }
       if (out.kind === "defer") {
         out.deferDays = Math.trunc(Number(out.deferDays ?? 0));
+      }
+      if (out.kind === "settle") {
+        out.settleTo = out.settleTo === "stub" ? "stub" : "semantic";
       }
       if (out.kind === "model") {
         const prompt = cleanOptional(out.prompt);
@@ -439,6 +444,7 @@ export function canonicalPolicy(policy: Policy): string {
       if (node.ageDays) out.ageDays = node.ageDays;
       if (node.kind === "age") out.ageSince = node.ageSince ?? "last_capture";
       if (node.deferDays) out.deferDays = node.deferDays;
+      if (node.kind === "settle" && node.settleTo === "stub") out.settleTo = "stub";
       if (node.minChars) out.minChars = node.minChars;
       if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
       if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
@@ -556,6 +562,11 @@ export function validatePolicy(policy: Policy): string[] {
       const days = Math.trunc(Number(node.deferDays ?? 0));
       if (!(days >= 1 && days <= MAX_DEFER_DAYS)) {
         errors.push(`“${nodeLabel(node)}” needs a delay between 1 and ${MAX_DEFER_DAYS} days.`);
+      }
+    }
+    if (node.kind === "settle") {
+      if (node.settleTo !== undefined && node.settleTo !== "semantic" && node.settleTo !== "stub") {
+        errors.push(`“${nodeLabel(node)}” must settle at semantic or stub.`);
       }
     }
     if (node.kind === "model") {

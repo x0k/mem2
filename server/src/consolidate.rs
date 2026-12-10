@@ -372,12 +372,12 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 site,
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", policy::ENTRY_OUT, "site"),
                 edge("site", policy::MATCH, "hold"),
-                edge("site", policy::ELSE, "demote"),
+                edge("site", policy::ELSE, "settle"),
             ],
         );
         assert!(policy::validate(&policy).is_ok());
@@ -419,13 +419,13 @@ mod tests {
                 Node::new("entry", Kind::Entry, 0.0, 0.0),
                 review,
                 hold,
-                Node::new("demote", Kind::Demote, 2.0, 1.0),
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
             ],
             vec![
                 edge("entry", policy::ENTRY_OUT, "review"),
                 edge("review", MODEL_KEEP, "hold"),
-                edge("review", MODEL_DEMOTE, "demote"),
-                edge("review", MODEL_UNSURE, "demote"),
+                edge("review", MODEL_DEMOTE, "settle"),
+                edge("review", MODEL_UNSURE, "settle"),
             ],
         )
     }

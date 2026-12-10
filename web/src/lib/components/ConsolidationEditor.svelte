@@ -24,6 +24,7 @@
     type ModelInput,
     type PolicyNode,
     type AgeBasis,
+    type SettleTo,
   } from "#lib/consolidation.ts";
 
   import ConsolidationNode from "./ConsolidationNode.svelte";
@@ -413,16 +414,30 @@
               The graph starts here at every review — the first after capture and each re-review
               after a defer. There is exactly one entry node.
             </p>
-          {:else if selectedNode.kind === "demote"}
-            <p class="text-muted text-xs leading-5">
-              Terminal. Drops the body and chunk text but keeps the URL, title, gist and vectors.
-              Exact-phrase search no longer finds it.
-            </p>
-          {:else if selectedNode.kind === "stub"}
-            <p class="text-muted text-xs leading-5">
-              Terminal. Drops the body, chunk text and vectors, keeping only the URL, title and
-              gist. Nothing can semantic-search it afterwards, and the move is permanent.
-            </p>
+          {:else if selectedNode.kind === "settle"}
+            <label class="block text-xs">
+              <span class="text-muted">Settle at</span>
+              <select
+                class="field mt-1"
+                value={selectedNode.settleTo ?? "semantic"}
+                onchange={(event) =>
+                  updateNode({ settleTo: event.currentTarget.value as SettleTo })}
+              >
+                <option value="semantic">Pointer — keep gist and vectors</option>
+                <option value="stub">Stub — title, URL and gist only</option>
+              </select>
+            </label>
+            {#if (selectedNode.settleTo ?? "semantic") === "stub"}
+              <p class="text-muted text-xs leading-5">
+                Terminal. Drops the body, chunk text and vectors, keeping only the URL, title and
+                gist. Nothing can semantic-search it afterwards, and the move is permanent.
+              </p>
+            {:else}
+              <p class="text-muted text-xs leading-5">
+                Terminal. Drops the body and chunk text but keeps the URL, title, gist and vectors.
+                Exact-phrase search no longer finds it.
+              </p>
+            {/if}
           {/if}
         </div>
 

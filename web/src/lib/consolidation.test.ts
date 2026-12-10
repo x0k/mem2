@@ -43,7 +43,7 @@ describe("consolidation policy", () => {
         [...flow.nodes.map((node) => node.data.node), domain],
         [
           { id: "entry-out-domain", source: "entry", target: domain.id, sourceHandle: ENTRY_OUT },
-          edge(domain.id, MATCH, "demote"),
+          edge(domain.id, MATCH, "settle"),
         ],
       ),
     );
@@ -58,13 +58,13 @@ describe("consolidation policy", () => {
           [
             { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
             model,
-            { id: "demote", kind: "demote", position: { x: 300, y: 100 } },
+            { id: "settle", kind: "settle", position: { x: 300, y: 100 } },
           ],
           [
             edge("entry", ENTRY_OUT, model.id),
-            edge(model.id, KEEP, "demote"),
-            edge(model.id, "demote", "demote"),
-            edge(model.id, UNSURE, "demote"),
+            edge(model.id, KEEP, "settle"),
+            edge(model.id, "demote", "settle"),
+            edge(model.id, UNSURE, "settle"),
           ],
         ),
       ),
@@ -82,14 +82,14 @@ describe("consolidation policy", () => {
           { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
           a,
           b,
-          { id: "demote", kind: "demote", position: { x: 200, y: 0 } },
+          { id: "settle", kind: "settle", position: { x: 200, y: 0 } },
         ],
         [
           edge("entry", ENTRY_OUT, a.id),
           edge(a.id, MATCH, b.id),
           edge(a.id, ELSE, b.id),
           edge(b.id, MATCH, a.id),
-          edge(b.id, ELSE, "demote"),
+          edge(b.id, ELSE, "settle"),
         ],
       ),
     );
@@ -142,14 +142,14 @@ describe("consolidation policy", () => {
         { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
         visits,
         age,
-        { id: "demote", kind: "demote", position: { x: 300, y: 0 } },
+        { id: "settle", kind: "settle", position: { x: 300, y: 0 } },
       ],
       [
         edge("entry", ENTRY_OUT, visits.id),
         edge(visits.id, MATCH, age.id),
         edge(visits.id, ELSE, age.id),
-        edge(age.id, MATCH, "demote"),
-        edge(age.id, ELSE, "demote"),
+        edge(age.id, MATCH, "settle"),
+        edge(age.id, ELSE, "settle"),
       ],
     );
     expect(validatePolicy(policy)).toEqual([]);
@@ -165,7 +165,7 @@ describe("consolidation policy", () => {
       [
         { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
         defer,
-        { id: "demote", kind: "demote", position: { x: 300, y: 0 } },
+        { id: "settle", kind: "settle", position: { x: 300, y: 0 } },
       ],
       [edge("entry", ENTRY_OUT, defer.id)],
     );
@@ -174,16 +174,19 @@ describe("consolidation policy", () => {
     expect(validatePolicy(deferred).join("\n")).toContain("delay");
   });
 
-  it("offers demote in the Add menu and accepts graphs with none or several", () => {
-    expect(NODE_GROUPS.flatMap((group) => group.kinds)).toContain("demote");
-    expect(newNode("demote", { x: 0, y: 0 }).kind).toBe("demote");
+  it("offers settle in the Add menu and accepts graphs with none or several", () => {
+    expect(NODE_GROUPS.flatMap((group) => group.kinds)).toContain("settle");
+    expect(newNode("settle", { x: 0, y: 0 })).toMatchObject({
+      kind: "settle",
+      settleTo: "semantic",
+    });
 
     const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
     const defer = newNode("defer", { x: 300, y: 0 });
-    // No demote at all: every branch defers, so nothing is ever settled.
+    // No settle at all: every branch defers, so nothing is ever settled.
     expect(validatePolicy(graph([entry, defer], [edge("entry", ENTRY_OUT, defer.id)]))).toEqual([]);
 
-    const extra = newNode("demote", { x: 300, y: 100 });
+    const extra = newNode("settle", { x: 300, y: 100 });
     expect(
       validatePolicy(graph([entry, defer, extra], [edge("entry", ENTRY_OUT, defer.id)])),
     ).toEqual([]);
@@ -195,34 +198,40 @@ describe("consolidation policy", () => {
     expect(nodeSummary(entry)).toBe("the start of every review");
   });
 
-  it("offers url, readability and stub nodes with mirror defaults", () => {
+  it("offers url, readability and settle nodes with mirror defaults", () => {
     const kinds = NODE_GROUPS.flatMap((group) => group.kinds);
-    expect(kinds).toEqual(expect.arrayContaining(["url", "readability", "stub"]));
+    expect(kinds).toEqual(expect.arrayContaining(["url", "readability", "settle"]));
+    expect(kinds).not.toContain("demote");
+    expect(kinds).not.toContain("stub");
 
     const readability = newNode("readability", { x: 0, y: 0 });
     expect(readability).toMatchObject({ minChars: 0, minParagraphs: 2, maxLinkDensity: 55 });
     expect(newNode("url", { x: 0, y: 0 })).toMatchObject({ paths: [] });
-    expect(newNode("stub", { x: 0, y: 0 }).kind).toBe("stub");
+    expect(nodeSummary(newNode("settle", { x: 0, y: 0 }))).toBe("URL, title, gist and vectors");
+    const stub = newNode("settle", { x: 0, y: 0 });
+    stub.settleTo = "stub";
+    expect(nodeSummary(stub)).toBe("title, URL and gist only");
     expect(outputsFor(readability).map((output) => output.label)).toEqual([
       "Readable",
       "Not readable",
     ]);
-    expect(outputsFor(newNode("stub", { x: 0, y: 0 }))).toEqual([]);
+    expect(outputsFor(newNode("settle", { x: 0, y: 0 }))).toEqual([]);
   });
 
   it("validates url parts and readability thresholds like the server", () => {
     const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
     const url = newNode("url", { x: 100, y: 0 });
     const reads = newNode("readability", { x: 200, y: 0 });
-    const stub = newNode("stub", { x: 300, y: 0 });
+    const settle = newNode("settle", { x: 300, y: 0 });
+    settle.settleTo = "stub";
     const policy = graph(
-      [entry, url, reads, stub],
+      [entry, url, reads, settle],
       [
         edge("entry", ENTRY_OUT, url.id),
         edge(url.id, MATCH, reads.id),
-        edge(url.id, ELSE, stub.id),
-        edge(reads.id, MATCH, stub.id),
-        edge(reads.id, ELSE, stub.id),
+        edge(url.id, ELSE, settle.id),
+        edge(reads.id, MATCH, settle.id),
+        edge(reads.id, ELSE, settle.id),
       ],
     );
     expect(validatePolicy(policy).join("\n")).toContain("URL part");
@@ -252,6 +261,7 @@ describe("consolidation policy", () => {
         ageDays: node.ageDays ?? 0,
         ageSince: node.ageSince ?? "last_capture",
         deferDays: node.deferDays ?? 0,
+        settleTo: node.settleTo ?? "semantic",
         minChars: 0,
         minParagraphs: 0,
         maxLinkDensity: 0,

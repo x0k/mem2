@@ -2248,7 +2248,7 @@ mod tests {
         let invalid = serde_json::json!({
             "pipeline": {
                 "version": 1,
-                "nodes": [{ "id": "demote", "kind": "demote" }],
+                "nodes": [{ "id": "settle", "kind": "settle" }],
                 "edges": []
             }
         })

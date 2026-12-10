@@ -194,20 +194,19 @@ the **Retention** page. Its node kinds are deliberately few:
 | `visits` | branches on `seen_count`: at least N captures, or fewer |
 | `age` | branches on whole days since the first or last capture |
 | `model` | asks the decision model one closed question and branches on `keep`, `demote` or `unsure` |
-| `demote` | terminal: settle at `semantic` (pointer keeps gist and vectors) |
-| `stub` | terminal: settle at `stub` (chunks and vectors are discarded too) |
+| `settle` | terminal: settle at `semantic` (pointer keeps gist and vectors) or at `stub` (chunks and vectors discarded too), per its `settleTo` setting |
 | `defer` | keep the text and run the graph again after N days |
 
 The built-in default starts with a `verbatim` check: a chunkless capture goes to
 `defer(36500)` (labelled **Hold text**), because there is no index to downscale. A
-prose capture continues to `age(last capture, 7 days) → demote`, with an `else`
+prose capture continues to `age(last capture, 7 days) → settle (semantic)`, with an `else`
 edge to `defer(7 days)`. Age is therefore the retention gate, and it lives in the
 graph rather than in server configuration: there is no separate holding period
 for the server to apply, so the graph cannot disagree with itself. A row reviewed
 before it is seven days old keeps its text and is checked again when the gate
 passes. A `defer` terminal always re-enters at the entry node, so pair it with a
 check that changes over time (age or visit count) or it will defer forever. A
-`demote` decision closes the row permanently. There is no separate "keep forever"
+`settle` decision closes the row permanently. There is no separate "keep forever"
 terminal: holding text is a `defer` with a long delay, which keeps the choice
 visible in the graph and editable later.
 
@@ -223,9 +222,10 @@ readable once it clears the node's character floor; a body-rooted page must
 also stay under the node's link-density ceiling and, when short, have enough
 paragraphs. Captures that reported no numbers (notes, API captures, rows from
 before schema v14) read as not readable, so wire that output deliberately.
-`demote` and `stub` differ only in what survives: a pointer keeps the gist and
-vectors for semantic search, a stub keeps title, URL and gist only. Both are
-refused for chunkless verbatim captures, for the same reason.
+A `settle` node's two modes differ only in what survives: `semantic` keeps the
+gist and vectors for semantic search, `stub` keeps title, URL and gist only.
+Settling is refused for chunkless verbatim captures in either mode, for the
+same reason.
 
 Edges are named by output handle, so a conditional node must wire every handle
 it exposes. A model node chooses what the model may see: metadata only; metadata
@@ -247,8 +247,8 @@ Two safety rules stay outside the graph because they are not preferences:
 
 A chunkless (verbatim) capture has no gist and no vectors by design, so those
 checks do not apply to it; the graph's `verbatim` node decides instead. It is
-never demoted, even by a graph that wires it to `demote`: a pointer would have no
-full-text row and no vectors, so search could not find it.
+never demoted, even by a graph that wires it to a `settle` node: a pointer would
+have no full-text row and no vectors, so search could not find it.
 
 Every new capture marks the row due again, and the worker reviews it on the next
 pass; the age node then sees the new last-capture time, so a source still in use
