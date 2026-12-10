@@ -14,7 +14,7 @@ use mem2::config::Config;
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
 use mem2::schema::Expect;
-use mem2::search::{Filters, SearchQuery, SearchRequest};
+use mem2::search::{Filters, MAX_RELATED_DISTANCE, SearchQuery, SearchRequest, related};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
 use mem2::store::{Category, CategoryCount, JOB_CATEGORIZE, JOB_SUMMARY, MatchedBy};
 use mem2::vec;
@@ -504,6 +504,104 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
     assert_eq!(store.delete_all_documents(bob.id).await?, 1);
     assert_eq!(store.counts().await?.documents, 0);
 
+    // Related documents: a document's stored chunk vectors are the queries,
+    // so the lookup needs no embedding call and stays scoped to the owner.
+    // Alice's close pair relates; her orthogonal third document does not,
+    // and Bob's identical-direction document never crosses over.
+    let alice_close = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared(
+                "Alice on brushless motor commutation timing.",
+                "https://example.test/related-a",
+                Some("page:related-a"),
+                None,
+            ),
+        )
+        .await?;
+    embed_pending(&*store, vec::quantize(&[1.0, 0.0, 0.0, 0.0])).await?;
+    let alice_near = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared(
+                "Alice again on motor controllers and halls.",
+                "https://example.test/related-b",
+                Some("page:related-b"),
+                None,
+            ),
+        )
+        .await?;
+    embed_pending(&*store, vec::quantize(&[0.9, 0.1, 0.0, 0.0])).await?;
+    let alice_far = store
+        .capture(
+            cfg.clone(),
+            alice.id,
+            prepared(
+                "Alice on sourdough ferment schedules.",
+                "https://example.test/related-c",
+                Some("page:related-c"),
+                None,
+            ),
+        )
+        .await?;
+    embed_pending(&*store, vec::quantize(&[0.0, 1.0, 0.0, 0.0])).await?;
+    let bob_twin = store
+        .capture(
+            cfg.clone(),
+            bob.id,
+            prepared(
+                "Bob on the same motor topic.",
+                "https://example.test/related-d",
+                Some("page:related-d"),
+                None,
+            ),
+        )
+        .await?;
+    embed_pending(&*store, vec::quantize(&[1.0, 0.0, 0.0, 0.0])).await?;
+
+    let stored_vectors = store
+        .document_vectors(alice.id, alice_close.result.seq)
+        .await?;
+    assert_eq!(
+        stored_vectors.len(),
+        alice_close.chunks.len(),
+        "every embedded chunk contributes its vector"
+    );
+    assert!(
+        stored_vectors
+            .iter()
+            .all(|vector| vector == &vec::quantize(&[1.0, 0.0, 0.0, 0.0])),
+        "stored vectors round-trip on both backends: {stored_vectors:?}"
+    );
+
+    let neighbours = related(&*store, alice.id, alice_close.result.seq, 5).await?;
+    assert_eq!(
+        neighbours.len(),
+        1,
+        "only the close document relates: {neighbours:?}"
+    );
+    assert_eq!(neighbours[0].document_id, alice_near.result.id);
+    assert!(
+        neighbours[0].distance.unwrap_or(f64::INFINITY) < MAX_RELATED_DISTANCE,
+        "within the related threshold: {neighbours:?}"
+    );
+    assert!(
+        related(&*store, alice.id, alice_far.result.seq, 5)
+            .await?
+            .is_empty(),
+        "an orthogonal document relates to nothing"
+    );
+    assert!(
+        related(&*store, bob.id, bob_twin.result.seq, 5)
+            .await?
+            .is_empty(),
+        "related lookup is scoped to the owner"
+    );
+    store.delete_all_documents(alice.id).await?;
+    store.delete_all_documents(bob.id).await?;
+
     // Sessions are opaque, hashed at rest, bound to one user, and deletable.
     let session = store
         .create_session(
@@ -932,6 +1030,19 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     );
 
     Ok(())
+}
+
+/// Claims every pending chunk and finishes it with `vector`. Returns how
+/// many chunks were embedded. Captures are made one at a time around this,
+/// so the claim contains exactly the newest capture's chunks.
+async fn embed_pending(store: &dyn Store, vector: Vec<i8>) -> Result<usize> {
+    let claimed = store.claim_chunks(100).await?;
+    let n = claimed.len();
+    store.mark_running(claimed.clone()).await?;
+    for chunk in &claimed {
+        store.finish_chunk(chunk.clone(), vector.clone()).await?;
+    }
+    Ok(n)
 }
 
 async fn text_has(store: &dyn Store, user_id: i64, seq: i64, term: &str) -> Result<bool> {

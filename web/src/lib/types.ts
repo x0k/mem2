@@ -68,6 +68,13 @@ export interface SearchResponse {
   notes: string[];
 }
 
+/** Documents closest to one memory by embedding similarity (`GET /documents/{id}/related`). */
+export interface RelatedResponse {
+  document_id: string;
+  related: Hit[];
+  limit: number;
+}
+
 /**
  * How much of a memory is still stored. The ladder only moves forward:
  * `full -> semantic -> stub`.

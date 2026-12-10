@@ -1,22 +1,13 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
-  import { Alert, Badge, Button } from "mem2-ui";
+  import { Alert, Button } from "mem2-ui";
   import { tick } from "svelte";
-  import Clapperboard from "~icons/lucide/clapperboard";
-  import FileText from "~icons/lucide/file-text";
-  import Globe from "~icons/lucide/globe";
-  import Layers from "~icons/lucide/layers";
-  import StickyNote from "~icons/lucide/sticky-note";
-  import Tags from "~icons/lucide/tags";
 
   import { failureText, isUnauthorized } from "../api";
-  import type { CardPage, MemoryCard } from "../cards";
-  import { categoryIcons } from "../category-icons";
-  import { formatDateTime } from "../format";
-  import { ExternalLink } from "../icons";
+  import type { CardPage, MemoryCard as MemoryCardData } from "../cards";
   import { createQuery } from "../task.svelte";
   import type { Category } from "../types";
-  import Highlight from "./Highlight.svelte";
+  import MemoryCard from "./MemoryCard.svelte";
   interface Props {
     /// Identity of the request behind the list: a change restarts it at page 0.
     requestKey: string;
@@ -44,14 +35,6 @@
     selectedCategories,
     selectedDomain,
   }: Props = $props();
-  /// Per-source glyph shown in the card's leading chip.
-  const sourceIcons: Record<string, typeof FileText> = {
-    note: StickyNote,
-    web: Globe,
-    video: Clapperboard,
-    document: FileText,
-    other: Layers,
-  };
   /// How close the sentinel gets to the viewport before the next page starts.
   const LOAD_MARGIN = 400;
   interface LoadedPage {
@@ -62,7 +45,7 @@
     offset: 0,
     page: { cards: [], count: 0, hasMore: true },
   };
-  let items = $state<MemoryCard[]>([]);
+  let items = $state<MemoryCardData[]>([]);
   let summary = $state("");
   let notes = $state<string[]>([]);
   let hasMore = $state(true);
@@ -144,117 +127,6 @@
   }
 </script>
 
-{#snippet memoryCard(item: MemoryCard)}
-  {const SourceIcon = $derived(sourceIcons[item.source_type] ?? FileText)}
-  <article class="card-sm focus-within:border-accent/60 relative flex gap-3">
-    <span
-      role="img"
-      aria-label={item.source_type}
-      title={item.source_type}
-      class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
-    >
-      <SourceIcon class="size-4" />
-    </span>
-    <div class="min-w-0 flex-1">
-      <h3 class="text-base leading-snug font-semibold">
-        <!-- The query rides along so the detail page can mark and scroll to it.
-             The stretched ::after link makes the whole card clickable. -->
-        <a
-          href={highlightQuery
-            ? resolve(`/document/[id]?highlight=${encodeURIComponent(highlightQuery)}`, {
-                id: item.document_id,
-              })
-            : resolve("/document/[id]", { id: item.document_id })}
-          class="text-ink after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none"
-        >
-          <Highlight text={item.title || item.url || item.document_id} query={highlightQuery} />
-        </a>
-      </h3>
-      {#if item.snippet}
-        <p
-          class="text-ink/85 mt-1.5 line-clamp-3 text-sm leading-6 break-words whitespace-pre-wrap"
-        >
-          <Highlight text={item.snippet} query={highlightQuery} />
-        </p>
-      {/if}
-      <div
-        class="border-line/60 relative z-10 mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs"
-      >
-        {#if item.matched}
-          <Badge
-            variant="accent"
-            title={item.distance !== null && item.distance !== undefined
-              ? `Vector distance ${item.distance.toFixed(3)}`
-              : undefined}>{item.matched}</Badge
-          >
-        {/if}
-        {#if item.domain}
-          {const domain = $derived(item.domain ?? "")}
-          {const domainSelected = $derived(selectedDomain !== "" && selectedDomain === domain)}
-          <button
-            type="button"
-            class="group cursor-pointer"
-            aria-label={`Filter by domain ${domain}`}
-            onclick={() => onDomainClick(domain)}
-          >
-            <Badge
-              class={domainSelected
-                ? "border-accent bg-accent text-canvas font-semibold"
-                : "group-hover:border-accent/50 group-hover:text-accent transition-colors"}
-              ><Globe class="size-3.5" aria-hidden="true" />{item.domain}</Badge
-            >
-          </button>
-        {/if}
-        {#each item.categories ?? [] as category (category.kind)}
-          {const CategoryIcon = $derived(categoryIcons[category.kind] ?? Tags)}
-          {const categorySelected = $derived(
-            selectedCategories.some(
-              (entry) => entry.kind === category.kind && entry.label === category.label,
-            ),
-          )}
-          <button
-            type="button"
-            class="group cursor-pointer"
-            aria-label={`Filter by ${category.kind}: ${category.label}`}
-            onclick={() => onCategoryClick(category)}
-          >
-            <Badge
-              title={category.kind}
-              class={categorySelected
-                ? "border-accent bg-accent text-canvas font-semibold"
-                : "group-hover:border-accent/50 group-hover:text-accent transition-colors"}
-              ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
-            >
-          </button>
-        {/each}
-        {#if item.embedded === false}
-          <Badge variant="warn">not fully embedded</Badge>
-        {/if}
-        <span class="text-muted ml-auto flex flex-wrap items-center gap-1.5">
-          <span>{formatDateTime(item.captured_at)}</span>
-          {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
-            <span>· chunk {item.chunk_ordinal}</span>
-          {/if}
-          {#if item.word_count !== undefined}
-            <span>· {item.word_count} words</span>
-          {/if}
-        </span>
-      </div>
-    </div>
-    {#if item.url}
-      <a
-        href={item.url}
-        rel="external noreferrer noopener"
-        target="_blank"
-        title="Open original"
-        aria-label="Open original"
-        class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
-      >
-        <ExternalLink aria-hidden="true" class="h-4 w-4" />
-      </a>
-    {/if}
-  </article>
-{/snippet}
 {#if pageError}
   <Alert variant="error" class="mt-3">
     {pageError}
@@ -278,7 +150,14 @@
 {:else}
   <div class="mt-3 space-y-3">
     {#each items as item (item.key)}
-      {@render memoryCard(item)}
+      <MemoryCard
+        {item}
+        {highlightQuery}
+        {onCategoryClick}
+        {onDomainClick}
+        {selectedCategories}
+        {selectedDomain}
+      />
     {/each}
   </div>
 {/if}

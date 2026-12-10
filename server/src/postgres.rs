@@ -1044,6 +1044,30 @@ impl VectorIndex for PostgresStore {
             })
             .collect()
     }
+
+    async fn document_vectors(&self, user_id: i64, document_seq: i64) -> Result<Vec<Vec<i8>>> {
+        // Read the vectors back as text: `finish_chunk` stored the int8
+        // components as integer-valued halfvec entries, and integers up to
+        // 2048 are exact in fp16, so the text form parses back to the
+        // original components (see `parse_vector_literal`).
+        let rows = sqlx::query(
+            "SELECT v.embedding::text AS embedding
+             FROM chunk_vec v JOIN chunk c ON c.id = v.chunk_id
+             WHERE v.document_seq = $1 AND v.user_id = $2
+             ORDER BY c.ordinal, c.id",
+        )
+        .bind(document_seq)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("read document vectors")?;
+        rows.iter()
+            .map(|row| {
+                let text: String = row.try_get("embedding")?;
+                parse_vector_literal(&text)
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -2702,6 +2726,31 @@ fn api_key_from_row(row: PgRow) -> Result<ApiKey> {
     })
 }
 
+/// Parses pgvector's text output for a halfvec back into int8 components.
+///
+/// The stored components are the integers written by [`vector_literal`], held
+/// as fp16: every integer up to 2048 is exact there, so rounding the parsed
+/// floats recovers the originals. Output spelling (a trailing `.0` or not)
+/// is pgvector's business; parsing floats makes this indifferent to it.
+fn parse_vector_literal(text: &str) -> Result<Vec<i8>> {
+    let body = text.trim().trim_start_matches('[').trim_end_matches(']');
+    if body.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    body.split(',')
+        .map(|part| {
+            let value: f64 = part
+                .trim()
+                .parse()
+                .with_context(|| format!("parse stored vector component {part:?}"))?;
+            if !value.is_finite() {
+                bail!("stored vector component {part:?} is not finite");
+            }
+            Ok(value.round().clamp(-127.0, 127.0) as i8)
+        })
+        .collect()
+}
+
 /// pgvector's text input format for a halfvec.
 pub(crate) fn vector_literal(v: &[i8]) -> String {
     let body = v
@@ -2750,4 +2799,25 @@ fn excerpt(body: &str, terms: &[String]) -> String {
         out.push_str(" … ");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_vector_literal;
+
+    #[test]
+    fn stored_vectors_parse_back_to_their_int8_components() {
+        // Integer spellings, decimal spellings and negative zero all come
+        // back as the components `vector_literal` wrote.
+        assert_eq!(
+            parse_vector_literal("[127,0,-12,3]").unwrap(),
+            vec![127, 0, -12, 3]
+        );
+        assert_eq!(
+            parse_vector_literal("[127.0, 0, -12.0, 3]").unwrap(),
+            vec![127, 0, -12, 3]
+        );
+        assert_eq!(parse_vector_literal("[]").unwrap(), Vec::<i8>::new());
+        assert!(parse_vector_literal("[1,oops]").is_err());
+    }
 }
