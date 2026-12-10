@@ -220,6 +220,8 @@ memory's age instead.
 
 If the embedding endpoint is unavailable, semantic search answers `503`, while
 hybrid falls back to full text with `degraded: true` and an explanatory note.
+The response carries `total` plus `counts: {text, semantic, both}` — `total`
+split by which leg(s) found each hit, over the full answer set before paging.
 
 Every hit and every document returned by `/documents` and `/documents/{id}`
 carries `categories: [{kind, label}]` — the labels the categorization job

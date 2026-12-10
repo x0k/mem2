@@ -85,7 +85,10 @@
             variant="accent"
             title={item.distance !== null && item.distance !== undefined
               ? `Vector distance ${item.distance.toFixed(3)}`
-              : undefined}>{item.matched}</Badge
+              : undefined}
+            >{item.matched}{typeof item.distance === "number"
+              ? ` · ${Math.round((1 - item.distance) * 100)}%`
+              : ""}</Badge
           >
         {/if}
       {:else if typeof item.distance === "number"}

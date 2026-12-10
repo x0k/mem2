@@ -32,7 +32,6 @@
   const links = [
     { href: "/", label: "Search" },
     { href: "/capture", label: "Capture" },
-    { href: "/discover", label: "Discover" },
     { href: "/retention", label: "Retention" },
     { href: "/account", label: "Settings" },
   ] as const;

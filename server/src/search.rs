@@ -527,6 +527,25 @@ pub enum MatchKind {
     Both,
 }
 
+/// `total` split by match kind, counted over the full answer set before
+/// paging, so the UI can show the breakdown without guessing from one page.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct MatchCounts {
+    pub text: usize,
+    pub semantic: usize,
+    pub both: usize,
+}
+
+impl MatchCounts {
+    fn add(&mut self, kind: MatchKind) {
+        match kind {
+            MatchKind::Text => self.text += 1,
+            MatchKind::Semantic => self.semantic += 1,
+            MatchKind::Both => self.both += 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResponse {
     pub query: String,
@@ -538,6 +557,8 @@ pub struct SearchResponse {
     /// or the endpoint failed). The results are still real, just from one leg.
     pub degraded: bool,
     pub total: usize,
+    /// `total` split by match kind (`text`/`semantic`/`both`), before paging.
+    pub counts: MatchCounts,
     pub results: Vec<Hit>,
     /// What did not run, and why. Shown in the UI so a degraded answer is never
     /// mistaken for an empty archive.
@@ -619,7 +640,14 @@ pub async fn run(
     }
 
     if fused.is_empty() {
-        return Ok(response(req, started, 0, Vec::new(), notes));
+        return Ok(response(
+            req,
+            started,
+            0,
+            MatchCounts::default(),
+            Vec::new(),
+            notes,
+        ));
     }
 
     // Both legs only know integers. Everything the result list needs — id, title,
@@ -687,8 +715,12 @@ pub async fn run(
     });
 
     let total = hits.len();
+    let mut counts = MatchCounts::default();
+    for hit in &hits {
+        counts.add(hit.matched);
+    }
     let page: Vec<Hit> = hits.into_iter().skip(req.offset).take(req.limit).collect();
-    Ok(response(req, started, total, page, notes))
+    Ok(response(req, started, total, counts, page, notes))
 }
 
 /// Documents related to the one with `document_seq`, closest first.
@@ -820,6 +852,7 @@ fn response(
     req: &SearchRequest,
     started: Instant,
     total: usize,
+    counts: MatchCounts,
     results: Vec<Hit>,
     notes: Vec<String>,
 ) -> SearchResponse {
@@ -834,6 +867,7 @@ fn response(
         // size, which tells a user a filter was too tight rather than that the
         // archive is empty.
         total,
+        counts,
         results,
         notes,
     }
@@ -1949,6 +1983,14 @@ mod tests {
         assert_eq!(out.results[1].document_id, "doc-2");
         // Reciprocal rank fusion of two first places beats one first place.
         assert!(out.results[0].score > out.results[1].score);
+        assert_eq!(
+            out.counts,
+            MatchCounts {
+                text: 0,
+                semantic: 1,
+                both: 1,
+            }
+        );
     }
 
     #[test]

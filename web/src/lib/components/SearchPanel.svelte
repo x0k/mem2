@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { Button, Field, Panel, PanelHead } from "mem2-ui";
+  import { Field, IconButton, Panel, PanelHead } from "mem2-ui";
   import { onMount } from "svelte";
+  import Blend from "~icons/lucide/blend";
+  import Columns2 from "~icons/lucide/columns-2";
+  import Power from "~icons/lucide/power";
+  import Rows2 from "~icons/lucide/rows-2";
+  import Sparkles from "~icons/lucide/sparkles";
+  import Type from "~icons/lucide/type";
+  import X from "~icons/lucide/x";
 
   import { api, jsonInit } from "../api";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
@@ -13,9 +20,53 @@
     type DocumentSummary,
     type SearchResponse,
   } from "../types";
+  import DiscoverPanel from "./DiscoverPanel.svelte";
   import PagedList from "./PagedList.svelte";
   let q = $state("");
   let mode = $state("hybrid");
+  /// Icon toggle for the search mode: blend (text + semantic), type (exact
+  /// words), sparkles (meaning — the model glyph established in
+  /// `policy-icons.ts`). Labels live in `title`/`aria-label` only.
+  const SEARCH_MODES = [
+    { value: "hybrid", label: "Hybrid search", icon: Blend },
+    { value: "text", label: "Text search", icon: Type },
+    { value: "semantic", label: "Semantic search", icon: Sparkles },
+  ] as const;
+  /// Discover is one three-state icon toggle — off, below the memory cards,
+  /// or beside them — persisted as a single localStorage value. A first visit
+  /// starts off; storage failures (private mode, quotas) only mean the choice
+  /// is forgotten on the next visit, never an error worth showing.
+  const DISCOVER_MODES = [
+    { value: "off", label: "No web results", icon: Power },
+    { value: "below", label: "Show web results below", icon: Rows2 },
+    { value: "columns", label: "Show web results in two columns", icon: Columns2 },
+  ] as const;
+  type DiscoverMode = (typeof DISCOVER_MODES)[number]["value"];
+  const DISCOVER_KEY = "mem2.discover.mode";
+  function storedMode(): DiscoverMode {
+    try {
+      const value = localStorage.getItem(DISCOVER_KEY);
+      return DISCOVER_MODES.some((entry) => entry.value === value)
+        ? (value as DiscoverMode)
+        : "off";
+    } catch {
+      return "off";
+    }
+  }
+  let discoverMode = $state<DiscoverMode>(storedMode());
+  let discoverEnabled = $derived(discoverMode !== "off");
+  let twoColumns = $derived(discoverMode === "columns");
+  function setDiscoverMode(value: DiscoverMode): void {
+    discoverMode = value;
+    try {
+      localStorage.setItem(DISCOVER_KEY, value);
+    } catch {
+      // see above
+    }
+  }
+  /// Bumped when a web result is captured, so the memory list restarts and the
+  /// new document appears without a reload.
+  let listRefresh = $state(0);
   let sourceType = $state("");
   let domain = $state("");
   let since = $state("");
@@ -102,8 +153,8 @@
   function requestKey(): string {
     const filters = [sourceType, domain.trim(), since, until, ...categoryEntries()];
     return searching
-      ? JSON.stringify(["search", q.trim(), mode, ...filters])
-      : JSON.stringify(["latest", ...filters]);
+      ? JSON.stringify(["search", q.trim(), mode, listRefresh, ...filters])
+      : JSON.stringify(["latest", listRefresh, ...filters]);
   }
   function searchBody(offset: number): SearchBody {
     const body: SearchBody = { q: q.trim(), mode, limit: PAGE_SIZE, offset };
@@ -165,12 +216,23 @@
       offset > 0
         ? await api<SearchResponse>("/search", { ...jsonInit("POST", body), signal })
         : await fetchFirstSearchPage(signal, body);
-    const matches = out.total === 1 ? "match" : "matches";
+    const matches = out.total === 1 ? "hit" : "hits";
+    // Per-kind split over the whole answer set, but only when more than one
+    // kind is present — in text/semantic mode it would just repeat the total.
+    const kinds = (
+      [
+        ["both", out.counts?.both ?? 0],
+        ["text", out.counts?.text ?? 0],
+        ["semantic", out.counts?.semantic ?? 0],
+      ] as const
+    ).filter(([, count]) => count > 0);
+    const breakdown =
+      kinds.length > 1 ? ` (${kinds.map(([kind, count]) => `${count} ${kind}`).join(" · ")})` : "";
     return {
       cards: out.results.map(hitCard),
       count: out.results.length,
       hasMore: out.offset + out.results.length < out.total,
-      summary: `${out.total} ${matches} · ${out.mode} · ${out.took_ms} ms${out.degraded ? " · degraded" : ""}`,
+      summary: `${out.total} ${matches}${breakdown} · ${out.took_ms} ms${out.degraded ? " · degraded" : ""}`,
       notes: out.notes,
     };
   }
@@ -180,48 +242,105 @@
   }
 </script>
 
-<Panel title="Search" description="Find a memory by exact words, meaning, or both.">
-  <form class="space-y-3">
-    <div class="flex flex-wrap gap-2">
+<Panel>
+  <form class="space-y-4">
+    <!-- Search field: caption on top; the help text lives in the input's
+         placeholder. -->
+    <div class="flex flex-col gap-1.5">
+      <span class="text-muted text-[13px]">Search</span>
       <input
         type="search"
-        class="field min-w-52 flex-1"
-        placeholder="What you remember…"
+        class="field"
+        placeholder="Find a memory by exact words, meaning, or both. Optionally also search the web for the same words."
         aria-label="Search memories"
         bind:value={q}
       />
-      <select class="field-sm self-stretch" aria-label="Search mode" bind:value={mode}>
-        <option value="hybrid">hybrid</option>
-        <option value="text">text</option>
-        <option value="semantic">semantic</option>
-      </select>
     </div>
-    <div class="border-line/60 space-y-4 border-t pt-4">
-      <div class="flex items-center justify-between">
-        <span class="text-muted text-[10px] font-semibold tracking-wider uppercase">Filters</span>
-        <Button size="md" variant="ghost" disabled={!filtering} onclick={clearFilters}
-          >Clear all</Button
-        >
-      </div>
-      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Source">
-          <select bind:value={sourceType}>
-            <option value="">any</option>
-            {#each SOURCE_TYPES as source (source)}
-              <option value={source}>{source}</option>
+
+    <div class="space-y-8">
+      <!-- Filters row: the two toggles together at the start, then the four
+         fields, then clear at the end. Every cell is label on top, control
+         below. All labels share
+         one style, all controls share the field height (py-2 with a
+         20px line/icon). -->
+      <div class="flex flex-wrap items-start gap-2">
+        <div class="flex flex-col gap-1.5">
+          <span class="text-muted text-[13px]">Search mode</span>
+          <div class="flex" role="group" aria-label="Search mode">
+            {#each SEARCH_MODES as entry (entry.value)}
+              {const ModeIcon = $derived(entry.icon)}
+              <button
+                type="button"
+                title={entry.label}
+                aria-label={entry.label}
+                aria-pressed={mode === entry.value}
+                onclick={() => (mode = entry.value)}
+                class={`grid w-10 cursor-pointer place-items-center border-y border-r py-2 text-sm transition-colors first:rounded-l-md first:border-l last:rounded-r-md ${
+                  mode === entry.value
+                    ? "border-line bg-panel-2 text-ink font-semibold"
+                    : "border-line bg-canvas text-muted hover:text-ink"
+                }`}
+              >
+                <ModeIcon class="size-5" stroke-width="2.5" aria-hidden="true" />
+              </button>
             {/each}
-          </select>
-        </Field>
-        <Field label="Domain">
-          <input placeholder="example.org" bind:value={domain} />
-        </Field>
-        <Field label="Since">
-          <input type="date" bind:value={since} />
-        </Field>
-        <Field label="Until">
-          <input type="date" bind:value={until} />
-        </Field>
+          </div>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="text-muted text-[13px]">Web results</span>
+          <div class="flex" role="group" aria-label="Web results">
+            {#each DISCOVER_MODES as entry (entry.value)}
+              {const ModeIcon = $derived(entry.icon)}
+              <button
+                type="button"
+                title={entry.label}
+                aria-label={entry.label}
+                aria-pressed={discoverMode === entry.value}
+                onclick={() => setDiscoverMode(entry.value)}
+                class={`grid w-10 cursor-pointer place-items-center border-y border-r py-2 text-sm transition-colors first:rounded-l-md first:border-l last:rounded-r-md ${
+                  discoverMode === entry.value
+                    ? "border-line bg-panel-2 text-ink font-semibold"
+                    : "border-line bg-canvas text-muted hover:text-ink"
+                }`}
+              >
+                <ModeIcon class="size-5" aria-hidden="true" />
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Source">
+            <select bind:value={sourceType}>
+              <option value="">any</option>
+              {#each SOURCE_TYPES as source (source)}
+                <option value={source}>{source}</option>
+              {/each}
+            </select>
+          </Field>
+          <Field label="Domain">
+            <input placeholder="example.org" bind:value={domain} />
+          </Field>
+          <Field label="Since">
+            <input type="date" bind:value={since} />
+          </Field>
+          <Field label="Until">
+            <input type="date" bind:value={until} />
+          </Field>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="text-muted text-[13px]">Clear</span>
+          <IconButton
+            size="md"
+            title="Clear all filters"
+            aria-label="Clear all filters"
+            disabled={!filtering}
+            onclick={clearFilters}
+          >
+            <X class="size-5" aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
+
       {#if usedCategories.length}
         <div class="flex flex-wrap items-center gap-1.5">
           {#each CATEGORY_KINDS as def (def.kind)}
@@ -256,26 +375,38 @@
     </div>
   </form>
 </Panel>
-<section aria-labelledby="memory-list-title">
-  <PanelHead id="memory-list-title" title={listTitle} description={listDescription} />
-  <PagedList
-    requestKey={requestKey()}
-    {loadPage}
-    highlightQuery={searching ? q.trim() : ""}
-    emptyText={searching
-      ? "No memories matched."
-      : filtering
-        ? "No memories match these filters."
-        : "No memories yet. Capture a page and it will appear here."}
-    onCategoryClick={(category) => {
-      toggleCategory(category.kind, category.label);
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }}
-    onDomainClick={(clickedDomain) => {
-      domain = clickedDomain;
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }}
-    {selectedCategories}
-    selectedDomain={domain}
-  />
-</section>
+<!-- One results row whose class alone picks the layout, so toggling it does
+     not remount (and refetch) either list. Stacked: web results below the
+     memory cards. Two columns: beside them — but only once a query exists,
+     since DiscoverPanel renders nothing without one; before that the memory
+     list keeps the full width instead of sitting in a half-empty grid. -->
+<div
+  class={discoverEnabled && twoColumns && searching
+    ? "grid items-start gap-6 lg:grid-cols-2"
+    : "space-y-4"}
+>
+  <section aria-labelledby="memory-list-title">
+    <PanelHead id="memory-list-title" title={listTitle} description={listDescription} />
+    <PagedList
+      requestKey={requestKey()}
+      {loadPage}
+      highlightQuery={searching ? q.trim() : ""}
+      emptyText={searching
+        ? "No memories matched."
+        : filtering
+          ? "No memories match these filters."
+          : "No memories yet. Capture a page and it will appear here."}
+      onCategoryClick={(category) => {
+        toggleCategory(category.kind, category.label);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }}
+      onDomainClick={(clickedDomain) => {
+        domain = clickedDomain;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }}
+      {selectedCategories}
+      selectedDomain={domain}
+    />
+  </section>
+  <DiscoverPanel query={q} enabled={discoverEnabled} onCaptured={() => (listRefresh += 1)} />
+</div>
