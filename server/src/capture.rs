@@ -294,8 +294,8 @@ pub fn capture(
     let tx = db.transaction().context("begin capture transaction")?;
     // Every real encounter marks the row due for review; a duplicate or refresh
     // below re-opens it, while an idempotent replay does not, because a retried
-    // POST is one encounter, not two. The graph decides what happens next,
-    // including the branch for verbatim captures.
+    // POST is one encounter, not two. The graph decides what happens next for
+    // prose; verbatim captures are closed by the worker without the graph.
     let consolidate_after = crate::time::now_iso();
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not

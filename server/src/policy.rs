@@ -12,7 +12,7 @@
 //!
 //! There is no separate "keep forever" terminal: a long `defer` is that choice,
 //! with the advantage that it remains visible and editable in the graph. The
-//! graph is deliberately small. `domain`, `url`, `source`, `verbatim`,
+//! graph is deliberately small. `domain`, `url`, `source`,
 //! `readability`, `visits` and `age` nodes branch on what was observed at
 //! capture; a `model` node asks the same
 //! closed-question proxy the capture pipeline uses. The model never invents an
@@ -80,8 +80,6 @@ pub enum Kind {
     /// Branches on substrings of the URL past the host (path and query).
     Url,
     Source,
-    /// Branches on whether the capture is verbatim (chunkless, no index).
-    Verbatim,
     /// Branches on the readability numbers reported at capture: whether the
     /// text reads like an article rather than a feed or an app shell.
     Readability,
@@ -240,49 +238,32 @@ impl Node {
     }
 }
 
-/// The policy a user gets before they edit anything: verbatim captures go to a
-/// long defer because they have no index to downscale, while prose keeps its
-/// full text until the age check passes and then settles at the pointer. The
-/// age node is the retention gate; the prose defer waits the same span, so a row
+/// The policy a user gets before they edit anything: prose keeps its full
+/// text until the age check passes and then settles at the pointer. The age
+/// node is the retention gate; the prose defer waits the same span, so a row
 /// reviewed right after capture comes back once, at the gate, rather than daily.
-/// No model calls.
+/// No model calls. Verbatim captures never reach the graph: they are chunkless
+/// and the worker closes their review without evaluating it.
 pub fn default_pipeline() -> Pipeline {
-    let mut age = Node::new("age", Kind::Age, 520.0, 240.0);
+    let mut age = Node::new("age", Kind::Age, 340.0, 240.0);
     age.age_days = 7;
     age.age_since = AgeBasis::LastCapture;
-    let mut hold = Node::new("hold", Kind::Defer, 780.0, 80.0);
-    hold.defer_days = MAX_DEFER_DAYS;
-    hold.label = Some("Hold text".into());
-    let mut defer = Node::new("defer", Kind::Defer, 780.0, 400.0);
+    let mut defer = Node::new("defer", Kind::Defer, 680.0, 480.0);
     defer.defer_days = 7;
     Pipeline {
         version: POLICY_VERSION,
         nodes: vec![
             Node::new("entry", Kind::Entry, 0.0, 240.0),
-            Node::new("verbatim", Kind::Verbatim, 260.0, 240.0),
             age,
-            hold,
-            Node::new("settle", Kind::Settle, 780.0, 240.0),
+            Node::new("settle", Kind::Settle, 680.0, 240.0),
             defer,
         ],
         edges: vec![
             Edge {
-                id: "entry-out-verbatim".into(),
+                id: "entry-out-age".into(),
                 source: "entry".into(),
-                target: "verbatim".into(),
-                source_handle: Some(ENTRY_OUT.into()),
-            },
-            Edge {
-                id: "verbatim-match-hold".into(),
-                source: "verbatim".into(),
-                target: "hold".into(),
-                source_handle: Some(MATCH.into()),
-            },
-            Edge {
-                id: "verbatim-else-age".into(),
-                source: "verbatim".into(),
                 target: "age".into(),
-                source_handle: Some(ELSE.into()),
+                source_handle: Some(ENTRY_OUT.into()),
             },
             Edge {
                 id: "age-match-settle".into(),
@@ -370,7 +351,6 @@ pub fn handles(kind: Kind) -> &'static [&'static str] {
         Kind::Domain => &[MATCH, ELSE],
         Kind::Url => &[MATCH, ELSE],
         Kind::Source => &[MATCH, ELSE],
-        Kind::Verbatim => &[MATCH, ELSE],
         Kind::Readability => &[MATCH, ELSE],
         Kind::Visits => &[MATCH, ELSE],
         Kind::Age => &[MATCH, ELSE],
@@ -748,14 +728,6 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Verbatim => {
-                // A prose capture always has chunks; a verbatim one never does.
-                let handle = if doc.chunks == 0 { MATCH } else { ELSE };
-                node = match next(pipeline, node, handle) {
-                    Some(next) => next,
-                    None => return Outcome::Keep,
-                };
-            }
             Kind::Visits => {
                 let handle = if doc.seen_count >= node.visits {
                     MATCH
@@ -977,24 +949,18 @@ mod tests {
         assert_eq!(age.age_days, 7);
         let defer = policy.nodes.iter().find(|node| node.id == "defer").unwrap();
         assert_eq!(defer.defer_days, 7);
-        let hold = policy.nodes.iter().find(|node| node.id == "hold").unwrap();
-        assert_eq!(hold.defer_days, MAX_DEFER_DAYS);
 
         // A prose capture reaches the pointer only after the age gate. The
         // fixture is older than seven days, so the gate matches.
         assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
 
-        // A verbatim capture has no index to downscale and is held.
+        // A chunkless (verbatim) capture never reaches the graph in the
+        // worker; if evaluated directly, the settle guard keeps it whole.
         let mut verbatim = staged();
         verbatim.chunks = 0;
         verbatim.embedded = 0;
         verbatim.summary = None;
-        assert_eq!(
-            evaluate(&policy, &verbatim, None).await,
-            Outcome::Defer {
-                days: MAX_DEFER_DAYS
-            }
-        );
+        assert_eq!(evaluate(&policy, &verbatim, None).await, Outcome::Keep);
     }
 
     #[test]
@@ -1319,36 +1285,6 @@ mod tests {
         recaptured.captured_at = crate::time::in_secs(-(30 * 86_400));
         recaptured.last_seen_at = Some(crate::time::in_secs(-(2 * 86_400)));
         assert_eq!(evaluate(&policy, &recaptured, None).await, Outcome::Demote);
-    }
-
-    #[tokio::test]
-    async fn a_verbatim_node_splits_on_the_indexed_surface() {
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
-        let policy = graph(
-            vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("format", Kind::Verbatim, 1.0, 0.0),
-                hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
-            ],
-            vec![
-                edge("entry", ENTRY_OUT, "format"),
-                edge("format", MATCH, "hold"),
-                edge("format", ELSE, "settle"),
-            ],
-        );
-        let mut verbatim = staged();
-        verbatim.chunks = 0;
-        verbatim.embedded = 0;
-        verbatim.summary = None;
-        assert_eq!(
-            evaluate(&policy, &verbatim, None).await,
-            Outcome::Defer {
-                days: MAX_DEFER_DAYS
-            }
-        );
-        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
     }
 
     #[tokio::test]

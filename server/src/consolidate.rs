@@ -23,8 +23,9 @@
 //!   `stub` needs no vectors (it is the explicit forget), only the gist.
 //!
 //! Both rules describe prose. A verbatim capture has no gist and no vectors by
-//! design, so the graph's `verbatim` branch decides its fate, and a chunkless
-//! row is never demoted because a pointer would have nothing to search.
+//! design and is chunkless, so it can never settle lower: the worker closes its
+//! review without consulting the graph (see `already_settled`), keeping the
+//! bytes exactly as captured at the `full` tier.
 //!
 //! The moves reuse [`crate::tier`], so consolidation is just another caller of
 //! the same monotone ladder; `semantic` is the settled pointer.
@@ -103,11 +104,15 @@ pub fn settle_blocked(staged: &Staged, outcome: Outcome) -> bool {
     }
 }
 
+/// Rows whose review is already closed: below the text tiers, or chunkless.
+/// A verbatim capture is chunkless by construction (a prose capture always
+/// has chunks), has no index to downscale, and cannot settle — its review
+/// closes at `full` without evaluating the graph.
 fn already_settled(staged: &Staged) -> bool {
     matches!(
         staged.storage_tier,
         StorageTier::Semantic | StorageTier::Stub
-    )
+    ) || staged.chunks == 0
 }
 
 /// The background worker. Like the embedding worker, it ticks once at startup
@@ -178,8 +183,8 @@ impl Worker {
             if *self.shutdown.borrow() {
                 return Ok(settled);
             }
-            // A tier at or beyond `semantic` has already dropped its text:
-            // close the stale review without consulting the graph.
+            // Already settled (below the text tiers, or a chunkless verbatim
+            // capture): close the review without consulting the graph.
             if already_settled(&doc) {
                 if self.close_review(&doc).await? {
                     settled += 1;
@@ -366,8 +371,9 @@ mod tests {
 
     #[test]
     fn a_chunkless_document_never_settles() {
-        // Verbatim captures never get a gist or vectors. The evaluator
-        // keeps them before any settle outcome; the guard agrees.
+        // Verbatim captures never get a gist or vectors. The worker closes
+        // their review without the graph; the guard agrees no settle outcome
+        // could ever apply to them anyway.
         let mut doc = staged();
         doc.summary = None;
         doc.chunks = 0;
@@ -385,6 +391,10 @@ mod tests {
         assert!(already_settled(&doc));
         doc.storage_tier = StorageTier::Full;
         assert!(!already_settled(&doc));
+        // A chunkless (verbatim) row at full is likewise already settled: the
+        // worker closes its review without evaluating the graph.
+        doc.chunks = 0;
+        assert!(already_settled(&doc));
     }
 
     fn edge(source: &str, handle: &str, target: &str) -> policy::Edge {
@@ -410,20 +420,6 @@ mod tests {
         assert_eq!(
             policy::evaluate(&policy, &staged(), None).await,
             Outcome::Demote
-        );
-    }
-
-    #[tokio::test]
-    async fn the_default_graph_holds_a_verbatim_capture() {
-        let mut doc = staged();
-        doc.summary = None;
-        doc.chunks = 0;
-        doc.embedded = 0;
-        assert_eq!(
-            policy::evaluate(&policy::default_pipeline(), &doc, None).await,
-            Outcome::Defer {
-                days: policy::MAX_DEFER_DAYS
-            }
         );
     }
 
