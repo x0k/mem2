@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { beforeNavigate, goto } from "$app/navigation";
   import type { Edge } from "@xyflow/svelte";
   import { onMount } from "svelte";
 
@@ -30,6 +31,8 @@
   let edges = $state.raw<Edge[]>(initial.edges);
   let pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   let errors = $derived(validatePolicy(pipeline));
+  let savedJson = $state<string | null>(null);
+  const dirty = $derived(savedJson !== null && JSON.stringify(pipeline) !== savedJson);
 
   let loading = $state(true);
   let saving = $state(false);
@@ -43,7 +46,36 @@
     const flow = flowFromPolicy(policy);
     nodes = flow.nodes;
     edges = flow.edges;
+    savedJson = JSON.stringify(normalisePolicy(policy));
   }
+
+  $effect(() => {
+    if (!dirty) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => {
+      window.removeEventListener("beforeunload", handler);
+    };
+  });
+
+  let allowLeave = false;
+  beforeNavigate(async (navigation) => {
+    if (allowLeave || !dirty) return;
+    const to = navigation.to;
+    if (!to || to.route.id === navigation.from?.route.id) return;
+    navigation.cancel();
+    const ok = await askConfirm("You have unsaved policy changes. Leave without saving them?", {
+      title: "Unsaved changes",
+      confirmLabel: "Leave without saving",
+    });
+    if (!ok) return;
+    allowLeave = true;
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- destination is the intercepted navigation's own URL, not a static route
+    await goto(to.url);
+    allowLeave = false;
+  });
 
   onMount(async () => {
     try {
@@ -109,14 +141,23 @@
     >
       {custom ? "Custom policy" : "Built-in default"}
     </span>
+    {#if dirty}
+      <span
+        class="border-warn/40 text-warn rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+      >
+        Unsaved changes
+      </span>
+    {/if}
     <span class="flex-1"></span>
-    <Button onclick={reset} disabled={loading || resetting || saving}>
-      {resetting ? "Resetting…" : "Reset to default"}
-    </Button>
+    {#if custom}
+      <Button onclick={reset} disabled={loading || resetting || saving}>
+        {resetting ? "Resetting…" : "Reset to default"}
+      </Button>
+    {/if}
     <Button
       variant="primary"
       onclick={save}
-      disabled={loading || saving || resetting || errors.length > 0}
+      disabled={loading || saving || resetting || errors.length > 0 || !dirty}
     >
       {saving ? "Saving…" : "Save policy"}
     </Button>
