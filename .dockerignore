@@ -7,6 +7,9 @@ data/
 node_modules/
 .pnpm-store/
 web/dist/
+ui/dist/
+ui/.svelte-kit/
+ui/node_modules/
 web/.svelte-kit/
 web/.vite/
 

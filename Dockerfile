@@ -10,8 +10,10 @@ WORKDIR /src
 RUN npm install -g pnpm@12.9.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY web/package.json ./web/
+COPY ui/package.json ./ui/
 RUN pnpm install --frozen-lockfile
 COPY web ./web
+COPY ui ./ui
 RUN pnpm --filter mem2-web run check && pnpm --filter mem2-web run build
 
 # Build a release binary against Debian bookworm's glibc. The runtime is the
