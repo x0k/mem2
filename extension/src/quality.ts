@@ -35,6 +35,12 @@ function finite(value: unknown, fallback: number): number {
   return Number.isFinite(number) ? number : fallback;
 }
 
+/** Link density is a ratio; the server rejects anything outside [0, 1]. */
+function clampDensity(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(1, Math.max(0, number)) : 0;
+}
+
 export function assessQuality(
   settings: QualityThresholds,
   page: Pick<PageDocument, "trusted" | "quality">,
@@ -43,7 +49,7 @@ export function assessQuality(
   const chars = String(text || "").length;
   const quality = page.quality || ({} as QualityInfo);
   const root = String(quality.root || "body");
-  const density = Number(quality.linkDensity) || 0;
+  const density = clampDensity(quality.linkDensity);
   const paragraphs = Number(quality.paragraphs) || 0;
   const minChars = Math.max(0, finite(settings.minChars, 0));
   const minParagraphs = Math.max(0, Math.round(finite(settings.minParagraphs, 2)));
@@ -119,7 +125,7 @@ export function qualitySummary(
   return {
     root: String(quality.root || "body"),
     chars: String(text || "").length,
-    link_density: Number(quality.linkDensity) || 0,
+    link_density: clampDensity(quality.linkDensity),
     paragraphs: Number(quality.paragraphs) || 0,
   };
 }

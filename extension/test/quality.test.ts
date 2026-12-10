@@ -122,6 +122,35 @@ describe("assessQuality", () => {
 });
 
 describe("qualitySummary", () => {
+  it("clamps link_density into [0, 1] and zeroes non-finite values", () => {
+    const summaryFor = (linkDensity: number) =>
+      qualitySummary(page({ quality: { root: "body", linkDensity, paragraphs: 1 } }), "text");
+    expect(summaryFor(-0.5).link_density).toBe(0);
+    expect(summaryFor(1.5).link_density).toBe(1);
+    expect(summaryFor(0.25).link_density).toBe(0.25);
+    expect(summaryFor(Number.NaN).link_density).toBe(0);
+    expect(summaryFor(Number.POSITIVE_INFINITY).link_density).toBe(0);
+  });
+
+  it("counts chars of the fitted text it is given, not the full page text", () => {
+    const full = "x".repeat(1_000);
+    const fitted = full.slice(0, 10);
+    expect(qualitySummary(page(), fitted).chars).toBe(fitted.length);
+    expect(assessQuality(settings, page({ trusted: true }), fitted).chars).toBe(10);
+  });
+
+  it("clamps the density reported by assessQuality", () => {
+    const verdict = assessQuality(
+      settings,
+      page({
+        trusted: true,
+        quality: { root: "body", linkDensity: 1.5, paragraphs: 1 },
+      }),
+      "hi",
+    );
+    expect(verdict.density).toBe(1);
+  });
+
   it("sends only the compact numbers", () => {
     expect(
       qualitySummary(

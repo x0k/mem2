@@ -242,6 +242,28 @@ impl Config {
     /// The real parser, over an injectable lookup so tests do not mutate the
     /// process environment (which other tests are reading concurrently).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        // Deployment variables retired by the encounter redesign are ignored
+        // rather than honoured; say so at startup instead of silently
+        // running defaults a stale unit file did not ask for.
+        const LEGACY: [&str; 4] = [
+            "MEM2_TAGGING",
+            "MEM2_TOPICS",
+            "MEM2_RETENTION_INTERVAL_SECS",
+            "MEM2_STAGING_SECS",
+        ];
+        let legacy: Vec<&str> = LEGACY
+            .iter()
+            .filter(|name| get(name).is_some())
+            .copied()
+            .collect();
+        if !legacy.is_empty() {
+            eprintln!(
+                "warning: {} {} set but no longer used; ignoring (encounter \
+                 consolidation has no per-feature toggle)",
+                legacy.join(", "),
+                if legacy.len() == 1 { "is" } else { "are" }
+            );
+        }
         let var = |name: &str| {
             get(name)
                 .map(|v| v.trim().to_string())
@@ -342,6 +364,12 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if self.consolidate_interval < Duration::from_secs(1) {
+            bail!("MEM2_CONSOLIDATE_INTERVAL_SECS must be at least 1 second");
+        }
+        if self.consolidate_retry.is_zero() {
+            bail!("MEM2_CONSOLIDATE_RETRY_SECS must be greater than 0");
+        }
         if self.title.chars().count() > MAX_TITLE_CHARS {
             bail!("MEM2_TITLE must be at most {MAX_TITLE_CHARS} characters");
         }

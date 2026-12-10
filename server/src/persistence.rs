@@ -108,6 +108,7 @@ pub trait Store: TextIndex + VectorIndex {
         user_id: i64,
         id: String,
         target: crate::tier::StorageTier,
+        expected_seq: Option<i64>,
     ) -> Result<Option<crate::tier::StorageTier>>;
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>>;
     /// Deletes every document owned by `user_id`, with their chunks, vectors
@@ -121,11 +122,16 @@ pub trait Store: TextIndex + VectorIndex {
     /// Documents that are due for review, with their encounter evidence.
     async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>>;
     /// Sets the review deadline: `None` settles, `Some(until)` postpones.
+    /// Compare-and-swap on the claimed snapshot (`expected_after` +
+    /// `expected_seq`): returns whether the row still matched, so a stale
+    /// decision cannot overwrite a re-capture's fresh deadline.
     async fn schedule_consolidation(
         &self,
         document_id: String,
         until: Option<String>,
-    ) -> Result<()>;
+        expected_after: Option<String>,
+        expected_seq: i64,
+    ) -> Result<bool>;
     /// The user's stored consolidation graph. Rows are seeded at user
     /// creation, so `None` only means the row is somehow missing.
     async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>>;

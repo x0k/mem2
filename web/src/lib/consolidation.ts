@@ -91,6 +91,23 @@ export const MAX_READABILITY_PARAGRAPHS = 100_000;
 
 export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
 
+const POLICY_KINDS: readonly string[] = [
+  "entry",
+  "domain",
+  "url",
+  "source",
+  "verbatim",
+  "readability",
+  "visits",
+  "age",
+  "model",
+  "settle",
+  "defer",
+];
+
+const MODEL_INPUTS: readonly string[] = ["metadata", "gist", "excerpt"];
+const AGE_BASES: readonly string[] = ["first_capture", "last_capture"];
+
 export const ENTRY_OUT = "out";
 export const MATCH = "match";
 export const ELSE = "else";
@@ -187,6 +204,10 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "Settle document";
     case "defer":
       return "Defer review";
+    default:
+      // Unknown kinds can arrive from a newer server; show the raw kind
+      // rather than crashing or going blank.
+      return String(kind);
   }
 }
 
@@ -374,9 +395,9 @@ export function normalisePolicy(policy: Policy): Policy {
         out.paths = distinct((out.paths ?? []).map((path) => path.trim()));
       }
       if (out.kind === "readability") {
-        out.minChars = Math.trunc(Number(out.minChars ?? 0));
-        out.minParagraphs = Math.trunc(Number(out.minParagraphs ?? 2));
-        out.maxLinkDensity = Math.trunc(Number(out.maxLinkDensity ?? 55));
+        out.minChars = Math.trunc(Number(out.minChars ?? 0)) || 0;
+        out.minParagraphs = Math.trunc(Number(out.minParagraphs ?? 2)) || 0;
+        out.maxLinkDensity = Math.trunc(Number(out.maxLinkDensity ?? 55)) || 0;
       }
       if (out.kind === "source") {
         out.sourceTypes = distinct(
@@ -384,14 +405,14 @@ export function normalisePolicy(policy: Policy): Policy {
         );
       }
       if (out.kind === "visits") {
-        out.visits = Math.trunc(Number(out.visits ?? 0));
+        out.visits = Math.trunc(Number(out.visits ?? 0)) || 0;
       }
       if (out.kind === "age") {
-        out.ageDays = Math.trunc(Number(out.ageDays ?? 0));
+        out.ageDays = Math.trunc(Number(out.ageDays ?? 0)) || 0;
         out.ageSince = out.ageSince === "first_capture" ? "first_capture" : "last_capture";
       }
       if (out.kind === "defer") {
-        out.deferDays = Math.trunc(Number(out.deferDays ?? 0));
+        out.deferDays = Math.trunc(Number(out.deferDays ?? 0)) || 0;
       }
       if (out.kind === "settle") {
         out.settleTo = out.settleTo === "stub" ? "stub" : "semantic";
@@ -445,9 +466,14 @@ export function canonicalPolicy(policy: Policy): string {
       if (node.kind === "age") out.ageSince = node.ageSince ?? "last_capture";
       if (node.deferDays) out.deferDays = node.deferDays;
       if (node.kind === "settle" && node.settleTo === "stub") out.settleTo = "stub";
-      if (node.minChars) out.minChars = node.minChars;
-      if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
-      if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
+      // The server serialises readability scalars (2/55) on every node, so they
+      // only count on readability nodes; elsewhere they would make even the
+      // untouched default look custom.
+      if (node.kind === "readability") {
+        if (node.minChars) out.minChars = node.minChars;
+        if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
+        if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
+      }
       if (node.kind === "model") {
         out.input = node.input ?? "gist";
         if (node.prompt) out.prompt = node.prompt;
@@ -509,9 +535,12 @@ export function validatePolicy(policy: Policy): string[] {
     const id = node.id.trim();
     if (!id) errors.push("Every node needs an id.");
     if (id !== node.id) errors.push(`Node id “${node.id}” has leading or trailing whitespace.`);
-    if (id.length > 64) errors.push(`Node id “${id}” is too long.`);
+    if ([...id].length > 64) errors.push(`Node id “${id}” is too long.`);
     if (ids.has(id)) errors.push(`Duplicate node id “${id}”.`);
     ids.add(id);
+    if (!POLICY_KINDS.includes(node.kind)) {
+      errors.push(`Node “${id || node.id}” has unknown kind “${String(node.kind)}”.`);
+    }
     if (node.kind === "entry") entries += 1;
     if (node.kind === "domain") {
       const domains = (node.domains ?? []).filter((domain) => domain.trim());
@@ -557,6 +586,9 @@ export function validatePolicy(policy: Policy): string[] {
       if (!(threshold >= 1 && threshold <= MAX_AGE_DAYS)) {
         errors.push(`“${nodeLabel(node)}” needs an age between 1 and ${MAX_AGE_DAYS} days.`);
       }
+      if (node.ageSince !== undefined && !AGE_BASES.includes(node.ageSince)) {
+        errors.push(`“${nodeLabel(node)}” must measure age from the first or last capture.`);
+      }
     }
     if (node.kind === "defer") {
       const days = Math.trunc(Number(node.deferDays ?? 0));
@@ -570,10 +602,13 @@ export function validatePolicy(policy: Policy): string[] {
       }
     }
     if (node.kind === "model") {
-      if ((node.prompt ?? "").length > MAX_PROMPT_CHARS) {
+      if (node.input !== undefined && !MODEL_INPUTS.includes(node.input)) {
+        errors.push(`“${nodeLabel(node)}” must use metadata, gist or excerpt input.`);
+      }
+      if ([...(node.prompt ?? "")].length > MAX_PROMPT_CHARS) {
         errors.push(`“${nodeLabel(node)}” prompt is longer than ${MAX_PROMPT_CHARS} characters.`);
       }
-      if ((node.model ?? "").length > MAX_MODEL_CHARS) {
+      if ([...(node.model ?? "")].length > MAX_MODEL_CHARS) {
         errors.push(`“${nodeLabel(node)}” model id is longer than ${MAX_MODEL_CHARS} characters.`);
       }
     }
@@ -657,6 +692,7 @@ export function flowFromPolicy(policy: Policy): { nodes: FlowNode[]; edges: Edge
       id: node.id,
       type: "policy",
       position: { ...node.position },
+      ariaLabel: nodeLabel(node),
       data: { node: structuredClone(node) },
     })),
     edges: policy.edges.map((edge) => flowEdgeFor(edge, byId.get(edge.source))),

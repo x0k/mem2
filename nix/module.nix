@@ -69,7 +69,8 @@ in
         `MEM2_DECISIONS_MODEL` control background gists and capture decisions;
         `MEM2_CAPTURE_DECISIONS` and `MEM2_DECIDE_TIMEOUT_SECS` control the
         `/decide` route used by automatic capture; `MEM2_DISCOVER_TIMEOUT_SECS`
-        bounds `/discover`. All these features use `OPENAI_API_KEY` and are
+        bounds `/discover`; `MEM2_CONSOLIDATION` controls automatic encounter
+        consolidation. All these features use `OPENAI_API_KEY` and are
         unavailable without it.
 
         Keep it mode `600` and owned by root, for example

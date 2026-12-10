@@ -12,15 +12,13 @@
 
   let { data, selected }: NodeProps = $props();
   const node = $derived((data as PolicyNodeData).node);
-  const Icon = $derived(policyIcons[node.kind]);
+  // Unknown kinds (e.g. from a newer server) fall back instead of crashing.
+  const Icon = $derived(policyIcons[node.kind] ?? policyIcons.entry);
   const outputs = $derived(outputsFor(node));
   const terminal = $derived(node.kind === "settle" || node.kind === "defer");
 </script>
 
-<div
-  class={["policy-node", `kind-${node.kind}`, { selected, terminal }]}
-  aria-label={nodeLabel(node)}
->
+<div class={["policy-node", `kind-${node.kind}`, { selected, terminal }]}>
   {#if node.kind !== "entry"}
     <Handle type="target" position={Position.Left} class="in-handle" />
   {/if}

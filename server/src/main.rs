@@ -185,8 +185,9 @@ async fn main() -> Result<()> {
     }
 
     // Consolidation is the retention decision: keep the text or reduce the row
-    // to a pointer. The default policy needs no key; a model node simply answers
-    // `unsure` and falls back to its wired unsure edge when none is configured.
+    // to a pointer. The default policy needs no key; a model node with no
+    // model configured (or a failed call) keeps the text rather than
+    // following any edge — only a genuine `unsure` answer takes that edge.
     if cfg.consolidation {
         let worker = ConsolidationWorker::new(
             store.clone(),

@@ -36,9 +36,11 @@
   let edges = $state.raw<Edge[]>(initial.edges);
   let pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   let errors = $derived(validatePolicy(pipeline));
-  let savedJson = $state<string | null>(null);
   let savedCanonical = $state<string | null>(null);
-  const dirty = $derived(savedJson !== null && JSON.stringify(pipeline) !== savedJson);
+  let editorKey = $state(0);
+  // Canonical comparison: insensitive to node/edge array order (each side is
+  // sorted by id), unlike JSON.stringify of the raw pipeline.
+  const dirty = $derived(savedCanonical !== null && canonicalPolicy(pipeline) !== savedCanonical);
   const isDefault = $derived(
     savedCanonical !== null && savedCanonical === canonicalPolicy(defaultPolicy()),
   );
@@ -57,7 +59,14 @@
     const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
     nodes = [
       ...nodes.map((entry) => (entry.selected ? { ...entry, selected: false } : entry)),
-      { id: node.id, type: "policy", position: node.position, data: { node }, selected: true },
+      {
+        id: node.id,
+        type: "policy",
+        position: node.position,
+        ariaLabel: kindLabel(kind),
+        data: { node },
+        selected: true,
+      },
     ];
     if (menuOpen) menuOpen = false;
   }
@@ -66,9 +75,17 @@
     const flow = flowFromPolicy(policy);
     nodes = flow.nodes;
     edges = flow.edges;
-    savedJson = JSON.stringify(normalisePolicy(policy));
     savedCanonical = canonicalPolicy(policy);
   }
+
+  $effect(() => {
+    if (!menuOpen) return;
+    const handler = (event: KeyboardEvent) => {
+      if (event.key === "Escape") menuOpen = false;
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  });
 
   $effect(() => {
     if (!dirty) return;
@@ -110,12 +127,19 @@
   });
 
   async function save(): Promise<void> {
-    if (errors.length) return;
+    // SvelteFlow mutates the $state.raw bound arrays in place, so the derived
+    // `pipeline`/`errors` may lag the canvas. Recompute from the current
+    // arrays at save time rather than trusting the derivation.
+    const fresh = normalisePolicy(policyFromFlow(nodes, edges));
+    if (validatePolicy(fresh).length) return;
     saving = true;
     actionError = "";
     status = "";
     try {
-      const body = await api<PolicyResponse>("/consolidation", jsonInit("PUT", { pipeline }));
+      const body = await api<PolicyResponse>(
+        "/consolidation",
+        jsonInit("PUT", { pipeline: fresh }),
+      );
       apply(body.pipeline);
       status = "Policy saved. The worker uses it on its next tick.";
     } catch (problem) {
@@ -137,6 +161,8 @@
     try {
       const body = await api<PolicyResponse>("/consolidation", { method: "DELETE" });
       apply(body.pipeline);
+      // Remount so SvelteFlow re-runs fitView for the replaced graph.
+      editorKey += 1;
       status = "Back to the automatic rules.";
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
@@ -199,8 +225,8 @@
       ></span>
       {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Graph ready"}
     </span>
-    {#if !isDefault}
-      <Button onclick={reset} disabled={loading || resetting || saving}>
+    {#if !isDefault && !loadError}
+      <Button onclick={reset} disabled={loading || resetting || saving || !!loadError}>
         {resetting ? "Resetting…" : "Reset to default"}
       </Button>
     {/if}
@@ -218,7 +244,9 @@
   {:else if loading}
     <p class="text-muted text-sm">Loading policy…</p>
   {:else}
-    <ConsolidationEditor bind:nodes bind:edges />
+    {#key editorKey}
+      <ConsolidationEditor bind:nodes bind:edges />
+    {/key}
   {/if}
 
   {#if actionError}

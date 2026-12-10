@@ -1186,9 +1186,13 @@ impl Store for SqliteStore {
         user_id: i64,
         id: String,
         target: crate::tier::StorageTier,
+        expected_seq: Option<i64>,
     ) -> Result<Option<crate::tier::StorageTier>> {
         let db = self.db.clone();
-        sqlite(&db, move |conn| store::set_tier(conn, user_id, &id, target)).await
+        sqlite(&db, move |conn| {
+            store::set_tier(conn, user_id, &id, target, expected_seq)
+        })
+        .await
     }
 
     async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
@@ -1223,10 +1227,18 @@ impl Store for SqliteStore {
         &self,
         document_id: String,
         until: Option<String>,
-    ) -> Result<()> {
+        expected_after: Option<String>,
+        expected_seq: i64,
+    ) -> Result<bool> {
         let db = self.db.clone();
         sqlite(&db, move |conn| {
-            store::schedule_consolidation(conn, &document_id, until.as_deref())
+            store::schedule_consolidation(
+                conn,
+                &document_id,
+                until.as_deref(),
+                expected_after.as_deref(),
+                expected_seq,
+            )
         })
         .await
     }
@@ -1396,18 +1408,41 @@ mod tests {
     fn migration_14_adds_the_capture_quality_numbers() {
         let conn = open_in_memory(&expect(8)).unwrap();
         conn.execute(
-            "UPDATE document SET quality_root = 'main', quality_chars = 4200,
-                    quality_link_density = 0.12, quality_paragraphs = 9
-             WHERE id = 'does-not-exist'",
+            "INSERT INTO document (id, seq, user_id, body, body_hash, captured_at, updated_at)
+             VALUES ('d1', 1, 1, 'x', 'h', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             [],
         )
-        .expect("the quality columns exist");
-        let missing: i64 = conn
-            .query_row("SELECT quality_chars FROM document LIMIT 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap_or(-1);
-        assert_eq!(missing, -1, "an empty archive has no quality rows to read");
+        .unwrap();
+        // Pre-existing rows carry no reported numbers: every new column
+        // defaults to NULL, which the policy reads as "not reported".
+        let defaults: (Option<String>, Option<i64>, Option<f64>, Option<i64>) = conn
+            .query_row(
+                "SELECT quality_root, quality_chars, quality_link_density,
+                        quality_paragraphs
+                   FROM document WHERE id = 'd1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(defaults, (None, None, None, None));
+        // And the columns accept and return reported values.
+        conn.execute(
+            "UPDATE document SET quality_root = 'main', quality_chars = 4200,
+                    quality_link_density = 0.12, quality_paragraphs = 9
+             WHERE id = 'd1'",
+            [],
+        )
+        .unwrap();
+        let stored: (String, i64, f64, i64) = conn
+            .query_row(
+                "SELECT quality_root, quality_chars, quality_link_density,
+                        quality_paragraphs
+                   FROM document WHERE id = 'd1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("main".into(), 4200, 0.12, 9));
     }
 
     #[test]

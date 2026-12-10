@@ -351,10 +351,13 @@ function parseEdge(value: unknown, nodeIds: Set<string>): PipelineEdge {
 }
 
 function toPipelineNode(node: StoredNode): PipelineNode {
+  // One-time rename: older graphs labelled the visit-bucket node "Recapture window".
+  const label =
+    node.kind === "seen" && node.label === "Recapture window" ? "Visit bucket" : node.label;
   const base = {
     id: node.id,
     position: { ...node.position },
-    ...(node.label !== undefined ? { label: node.label } : {}),
+    ...(label !== undefined ? { label } : {}),
   };
   switch (node.kind) {
     case "entry":
@@ -1048,6 +1051,21 @@ export function matchingPattern(list: string[], url: string): string | null {
 // lifetime we want for "already captured in this session".
 const memorySeen = new Map<string, number>();
 
+// The seen map is a single object in session storage, so every write is a
+// read-modify-write of the whole map. Concurrent captures for different URLs
+// would otherwise read the same snapshot and lose all but the last write.
+// Serialise the writes behind one promise chain; reads stay unlocked snapshots.
+let seenWriteChain: Promise<void> = Promise.resolve();
+
+function serializeSeenWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = seenWriteChain.then(task, task);
+  seenWriteChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 async function readSeen(): Promise<Record<string, number>> {
   try {
     const stored = await chrome.storage.session.get(SEEN_KEY);
@@ -1073,6 +1091,10 @@ async function writeSeen(seen: Record<string, number>): Promise<void> {
 
 async function touchSeen(keys: string[]): Promise<void> {
   if (!keys.length) return;
+  await serializeSeenWrite(() => touchSeenUnlocked(keys));
+}
+
+async function touchSeenUnlocked(keys: string[]): Promise<void> {
   const seen = await readSeen();
   const now = Date.now();
   for (const key of keys) seen[key] = now;
@@ -1120,6 +1142,19 @@ export async function markSeen(urls: string | string[]): Promise<void> {
 // readable but was not captured. This is session state, not a setting.
 const memorySkips = new Map<string, SkipEntry>();
 
+// Same whole-map read-modify-write race as the seen map; serialise skip writes
+// behind their own chain.
+let skipWriteChain: Promise<void> = Promise.resolve();
+
+function serializeSkipWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = skipWriteChain.then(task, task);
+  skipWriteChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 async function readSkips(): Promise<Record<string, SkipEntry>> {
   try {
     const stored = await chrome.storage.session.get(SKIP_KEY);
@@ -1145,6 +1180,10 @@ async function writeSkips(skips: Record<string, SkipEntry>): Promise<void> {
 
 export async function markSkipped(url: string, reason: string): Promise<void> {
   if (!url) return;
+  await serializeSkipWrite(() => markSkippedUnlocked(url, reason));
+}
+
+async function markSkippedUnlocked(url: string, reason: string): Promise<void> {
   const skips = await readSkips();
   skips[url] = { at: Date.now(), reason: String(reason || "").slice(0, 160) };
   const pruned = Object.fromEntries(
@@ -1166,10 +1205,12 @@ export async function readSkipped(url: string): Promise<SkipEntry | null> {
 
 export async function clearSkipped(url: string): Promise<void> {
   if (!url) return;
-  const skips = await readSkips();
-  if (!(url in skips)) return;
-  delete skips[url];
-  await writeSkips(skips);
+  await serializeSkipWrite(async () => {
+    const skips = await readSkips();
+    if (!(url in skips)) return;
+    delete skips[url];
+    await writeSkips(skips);
+  });
 }
 
 export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> {

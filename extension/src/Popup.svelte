@@ -84,7 +84,10 @@
       });
     }
     if (page.seen) {
-      items.push({ label: "Seen before", title: "This page was captured before" });
+      items.push({
+        label: "In this visit bucket",
+        title: "This page was already encountered in the current visit bucket",
+      });
     }
     if (page.truncated) {
       items.push({

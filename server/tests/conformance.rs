@@ -501,6 +501,120 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         .expect("the refreshed verbatim document is stored");
     assert_eq!(stored.body.as_deref(), Some(changed));
 
+    // Encounter review surface: a capture is claimable with its quality
+    // numbers, settling is a CAS on the claimed snapshot, and a duplicate
+    // re-encounter bumps the count, re-due-dates the row, and refreshes
+    // the quality numbers.
+    let quality = mem2::store::CaptureQuality {
+        root: Some("article".into()),
+        chars: Some(1234),
+        link_density: Some(0.12),
+        paragraphs: Some(9),
+    };
+    let encounter = |chars: u64| {
+        let mut quality = quality.clone();
+        quality.chars = Some(chars);
+        capture::prepare(
+            &cfg,
+            &Request {
+                body: "Encounter quality memory about basalt columns.".into(),
+                title: Some("Encounter".into()),
+                url: Some("https://example.test/encounter".into()),
+                source_type: Some("web".into()),
+                external_id: Some("page:encounter".into()),
+                processing: None,
+                idempotency_key: None,
+                quality: Some(quality),
+            },
+        )
+        .unwrap()
+    };
+    let enc = store
+        .capture(cfg.clone(), alice.id, encounter(1234))
+        .await?;
+    let far_future = "2999-01-01T00:00:00.000Z";
+    let claimed: Vec<_> = store
+        .claim_consolidation(100, far_future.into())
+        .await?
+        .into_iter()
+        .filter(|doc| doc.id == enc.result.id)
+        .collect();
+    assert_eq!(claimed.len(), 1, "the fresh capture is due for review");
+    let claimed = claimed.into_iter().next().unwrap();
+    assert_eq!(claimed.seq, enc.result.seq);
+    assert_eq!(claimed.seen_count, 1);
+    assert_eq!(claimed.quality_root.as_deref(), Some("article"));
+    assert_eq!(claimed.quality_chars, Some(1234));
+    assert_eq!(claimed.quality_link_density, Some(0.12));
+    assert_eq!(claimed.quality_paragraphs, Some(9));
+    assert!(claimed.consolidate_after.is_some());
+    // A stale CAS (wrong seq) must not settle; the claimed snapshot does.
+    assert!(
+        !store
+            .schedule_consolidation(
+                enc.result.id.clone(),
+                None,
+                claimed.consolidate_after.clone(),
+                claimed.seq + 999,
+            )
+            .await?
+    );
+    assert!(
+        store
+            .schedule_consolidation(
+                enc.result.id.clone(),
+                None,
+                claimed.consolidate_after.clone(),
+                claimed.seq,
+            )
+            .await?
+    );
+    let still_due: Vec<_> = store
+        .claim_consolidation(100, far_future.into())
+        .await?
+        .into_iter()
+        .filter(|doc| doc.id == enc.result.id)
+        .collect();
+    assert!(still_due.is_empty(), "settled rows leave the review queue");
+
+    // Re-encounter: same key and body, fresher quality numbers.
+    let again = store
+        .capture(cfg.clone(), alice.id, encounter(2222))
+        .await?;
+    assert_eq!(again.result.status, "duplicate");
+    let claimed: Vec<_> = store
+        .claim_consolidation(100, far_future.into())
+        .await?
+        .into_iter()
+        .filter(|doc| doc.id == enc.result.id)
+        .collect();
+    assert_eq!(claimed.len(), 1, "a re-encounter re-due-dates the row");
+    assert_eq!(claimed[0].seen_count, 2);
+    assert_eq!(claimed[0].quality_chars, Some(2222));
+
+    // Per-user isolation with a *different* graph: Alice's edit must not
+    // leak into Bob's stored policy.
+    let mut custom = serde_json::to_value(mem2::policy::default_pipeline())?;
+    for node in custom["nodes"].as_array_mut().unwrap() {
+        if node["id"] == "defer" {
+            node["deferDays"] = serde_json::json!(3);
+        }
+    }
+    store
+        .save_consolidation_pipeline(
+            alice.id,
+            serde_json::to_string(&mem2::policy::Pipeline {
+                version: custom["version"].as_u64().unwrap() as u32,
+                nodes: serde_json::from_value(custom["nodes"].clone())?,
+                edges: serde_json::from_value(custom["edges"].clone())?,
+            })?,
+        )
+        .await?;
+    assert_eq!(
+        store.consolidation_pipeline(bob.id).await?.as_deref(),
+        Some(seeded.as_str()),
+        "bob's policy is untouched by alice's edit"
+    );
     tier_conformance(store.clone(), alice.id, cfg.clone()).await?;
 
     Ok(())
@@ -512,13 +626,9 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     use mem2::tier::{StorageTier, TierError};
 
     let body = "A unique quartz oscillator keeps the clock stable across temperature.";
-    let captured = store
-        .capture(
-            cfg.clone(),
-            user_id,
-            prepared(body, "https://example.test/tier", Some("page:tier"), None),
-        )
-        .await?;
+    let tier_prepared = prepared(body, "https://example.test/tier", Some("page:tier"), None);
+    let tier_hash = tier_prepared.body_hash.clone();
+    let captured = store.capture(cfg.clone(), user_id, tier_prepared).await?;
     let seq = captured.result.seq;
     let id = captured.result.id.clone();
 
@@ -542,10 +652,40 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     assert!(text_has(store.as_ref(), user_id, seq, "quartz").await?);
     assert!(vector_has(store.as_ref(), user_id, seq, &vector).await?);
 
+    // A summary must exist before semantic: refuse rather than strand the
+    // document without a findable pointer.
+    let refused = store
+        .set_tier(user_id, id.clone(), StorageTier::Semantic, None)
+        .await
+        .expect_err("semantic without a summary must be refused");
+    assert!(
+        matches!(
+            refused.downcast_ref::<TierError>(),
+            Some(TierError::NoSummary)
+        ),
+        "expected NoSummary, got {refused:#}"
+    );
+    let job = store
+        .claim_jobs("summary".into(), 100)
+        .await?
+        .into_iter()
+        .find(|job| job.document_id == id)
+        .expect("tier document has a pending summary job");
+    assert_eq!(job.body_hash, tier_hash);
+    assert!(
+        store
+            .finish_summary(
+                job.document_id,
+                job.body_hash,
+                "A quartz oscillator.".into()
+            )
+            .await?
+    );
+
     // semantic: text gone, vector kept.
     assert_eq!(
         store
-            .set_tier(user_id, id.clone(), StorageTier::Semantic)
+            .set_tier(user_id, id.clone(), StorageTier::Semantic, None)
             .await?,
         Some(StorageTier::Semantic)
     );
@@ -558,7 +698,7 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     // stub: the row and its gist survive, the vectors do not.
     assert_eq!(
         store
-            .set_tier(user_id, id.clone(), StorageTier::Stub)
+            .set_tier(user_id, id.clone(), StorageTier::Stub, None)
             .await?,
         Some(StorageTier::Stub)
     );
@@ -569,7 +709,7 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
 
     // The ladder only moves forward once the text is gone.
     let refused = store
-        .set_tier(user_id, id.clone(), StorageTier::Full)
+        .set_tier(user_id, id.clone(), StorageTier::Full, None)
         .await
         .expect_err("a stub cannot be restored");
     assert!(
@@ -592,7 +732,12 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
         )
         .await?;
     let refused = store
-        .set_tier(user_id, unembedded.result.id.clone(), StorageTier::Semantic)
+        .set_tier(
+            user_id,
+            unembedded.result.id.clone(),
+            StorageTier::Semantic,
+            None,
+        )
         .await
         .expect_err("an unembedded document must not drop its text index");
     assert!(
@@ -627,7 +772,12 @@ async fn tier_conformance(store: Arc<dyn Store>, user_id: i64, cfg: Arc<Config>)
     let verbatim_seq = verbatim.result.seq;
     assert!(!text_has(store.as_ref(), user_id, verbatim_seq, "zirconium").await?);
     let refused = store
-        .set_tier(user_id, verbatim.result.id.clone(), StorageTier::Semantic)
+        .set_tier(
+            user_id,
+            verbatim.result.id.clone(),
+            StorageTier::Semantic,
+            None,
+        )
         .await
         .expect_err("a chunkless document has no semantic leg");
     assert!(

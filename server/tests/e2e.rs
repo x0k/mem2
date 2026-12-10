@@ -1164,6 +1164,109 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.status
     );
 
+    // The consolidation graph over HTTP: readable with the bearer token,
+    // writable only from a browser session (a collector key must not be
+    // able to rewrite how the corpus is forgotten).
+    let (cookie, csrf) = service.session().await?;
+    let reply = service.get("/consolidation").await?;
+    ensure!(
+        reply.status == StatusCode::OK,
+        "GET /consolidation -> {}",
+        reply.status
+    );
+    ensure!(
+        reply.body["pipeline"]["version"] == 1
+            && reply.body["pipeline"]["nodes"][0]["kind"] == "entry",
+        "default consolidation graph served: {}",
+        reply.body
+    );
+    let mut modified = reply.body["pipeline"].clone();
+    for node in modified["nodes"].as_array_mut().unwrap() {
+        if node["id"] == "defer" {
+            node["deferDays"] = json!(3);
+        }
+    }
+    let modified_body = json!({ "pipeline": modified });
+    let bearer_put = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&modified_body),
+            Some(&service.token),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    ensure!(
+        bearer_put.status == StatusCode::FORBIDDEN,
+        "bearer PUT /consolidation -> {}, expected 403",
+        bearer_put.status
+    );
+    let saved = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&modified_body),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        saved.status == StatusCode::OK,
+        "session PUT /consolidation -> {}: {}",
+        saved.status,
+        saved.body
+    );
+    let invalid_body = json!({
+        "pipeline": { "version": 1, "nodes": [{ "id": "settle", "kind": "settle" }], "edges": [] }
+    });
+    let rejected = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&invalid_body),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        rejected.status == StatusCode::BAD_REQUEST,
+        "invalid PUT /consolidation -> {}, expected 400",
+        rejected.status
+    );
+    let reset = service
+        .call_with(
+            Method::DELETE,
+            "/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        reset.status == StatusCode::OK,
+        "session DELETE /consolidation -> {}",
+        reset.status
+    );
+    let after_reset = service.get("/consolidation").await?;
+    let defer_days = after_reset.body["pipeline"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "defer")
+        .and_then(|node| node["deferDays"].as_u64());
+    ensure!(
+        defer_days == Some(7),
+        "reset restores the default defer of 7 days, got {defer_days:?}"
+    );
+
     service.shutdown().await?;
     eprintln!(
         "shutdown: clean; {} backend, {} listen line(s)",

@@ -150,7 +150,9 @@ gives client-rendered pages time to settle.
   one for YouTube video URLs. Uploaded site lists are checked by the Global
   blocklist, not by individual matchers.
 - **Visit bucket** — sits between the blocklist and the allowlist and groups
-  visits to the same page. The first successful capture opens a bucket; later
+  visits to the same page. The first successful capture opens a bucket — a
+  capture queued in the outbox opens it only once the outbox delivers it, and
+  opens nothing if the outbox drops it; later
   visits closer together than **New encounter after** are the same encounter and
   skip, refreshing the bucket so a page left open or reloaded repeatedly does not
   drift into a new encounter. A visit that is skipped before capture does not

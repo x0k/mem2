@@ -173,6 +173,7 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `domain` | branches on hostnames; a subdomain matches its parent |
 | `url` | branches on `paths`: substrings matched case-sensitively against the URL past the host (path and query) |
 | `source` | branches on `source_type` |
+| `verbatim` | branches on the capture format: `match` for chunkless (verbatim) captures, `else` for prose |
 | `readability` | branches on the capture's reported readability numbers: `minChars` (0 = any), `minParagraphs`, `maxLinkDensity` (percent); `match` is labelled **Readable** |
 | `visits` | branches on `visits` (minimum captures): `match` or `else` |
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
@@ -182,14 +183,16 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 
 Nodes are `{"id", "kind", "position", …}` and edges are
 `{"id", "source", "target", "sourceHandle"}`. A conditional node must connect
-every output it exposes (`domain`, `source`, `visits` and `age` use `match` and
-`else`; a model uses `keep`, `demote` and `unsure`); a terminal has no outputs.
+every output it exposes (the branching kinds — `domain`, `url`, `source`,
+`verbatim`, `readability`, `visits` and `age` — use `match` and `else`; a
+model uses `keep`, `demote` and `unsure`); a terminal has no outputs.
 The server validates and normalises the graph, so a hand-written
 request cannot store something the worker could not evaluate. `visits` must be
 between 1 and 1,000,000, `ageDays` and `deferDays` between 1 and 36,500. A model
 node may set `input` to `metadata`, `gist` (the default) or `excerpt`; `prompt`
 adds guidance to fixed instructions; `model` overrides the server's decision
-model for that node. Model failures answer `unsure`.
+model for that node. A model failure or unavailable model keeps the text
+without following the `unsure` edge; only a genuine `unsure` answer does.
 
 A `defer` node re-enters the graph at `entry` after its delay. Pair it with a
 check that changes over time, such as `age` or `visits`; an unconditional defer

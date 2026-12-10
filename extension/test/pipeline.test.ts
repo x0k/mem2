@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { applySiteRule, matchingSiteRule, runPipeline } from "../src/pipeline";
-import { defaultPipeline, markSeen, parsePipeline, validatePipeline } from "../src/settings";
+import {
+  defaultPipeline,
+  markSeen,
+  markSkipped,
+  normalizedUrl,
+  parsePipeline,
+  readSkipped,
+  validatePipeline,
+  visitBucket,
+} from "../src/settings";
 import type {
   CompiledRegistry,
   Decision,
@@ -11,6 +20,7 @@ import type {
   PipelineNode,
   Settings,
 } from "../src/types";
+import { canonicalWatchUrl } from "../src/youtube";
 
 function node(
   id: string,
@@ -515,6 +525,62 @@ describe("runPipeline", () => {
     expect(outcome.reason).toContain("visit bucket");
   });
 
+  it("serialises concurrent seen and skip writes so no entry is lost", async () => {
+    const urls = Array.from(
+      { length: 8 },
+      (_, index) => `https://example.com/concurrent-write-${index}`,
+    );
+    await Promise.all(urls.map((url) => markSeen(url)));
+    for (const url of urls) {
+      expect(await visitBucket(url, 60)).toBe("same");
+    }
+    // markSeen clears skips, so exercise the skip map separately.
+    await Promise.all(urls.map((url) => markSkipped(normalizedUrl(url), "concurrent skip")));
+    for (const url of urls) {
+      expect(await readSkipped(normalizedUrl(url))).not.toBeNull();
+    }
+  });
+
+  it("treats a visit exactly recaptureMinutes later as a new bucket", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "https://example.com/bucket-boundary-test";
+      const start = new Date("2026-01-01T13:00:00Z").getTime();
+      vi.setSystemTime(start);
+      await markSeen(url);
+
+      vi.setSystemTime(start + 60 * 60_000 - 1);
+      expect(await visitBucket(url, 60)).toBe("same");
+
+      // The boundary itself is outside the bucket: "same" needs < minutes.
+      vi.setSystemTime(start + 60 * 60_000);
+      expect(await visitBucket(url, 60)).toBe("new");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses every YouTube variant after a rejection marks both keys", async () => {
+    const pipeline = defaultPipeline();
+    const id = "variant1234";
+    // The rejection path marks the tab key and the canonical page key, as the
+    // success path does. Every variant must then read as the same bucket.
+    await markSeen([normalizedUrl(`https://youtu.be/${id}`), normalizedUrl(canonicalWatchUrl(id))]);
+    for (const url of [
+      `https://youtu.be/${id}`,
+      `https://www.youtube.com/watch?v=${id}&t=42`,
+      `https://www.youtube.com/shorts/${id}`,
+    ]) {
+      const outcome = await runPipeline(pipeline, {
+        settings: settings(pipeline),
+        url,
+        registries: [],
+      });
+      expect(outcome.action).toBe("skip");
+      expect(outcome.silent).toBe(true);
+    }
+  });
+
   it("refreshes the visit bucket on skipped visits", async () => {
     vi.useFakeTimers();
     try {
@@ -920,6 +986,24 @@ describe("legacy migration", () => {
     });
     expect(pipeline.nodes.find((entry) => entry.id === "blocklist")?.kind).toBe("url");
     expect(pipeline.nodes.find((entry) => entry.id === "allowlist")?.kind).toBe("url");
+  });
+
+  it("renames the legacy Recapture window label to Visit bucket", () => {
+    const pipeline = parsePipeline({
+      version: 1,
+      nodes: [
+        node("entry", "entry"),
+        node("seen", "seen", { label: "Recapture window" }),
+        node("capture", "capture"),
+        node("skip", "skip"),
+      ],
+      edges: [
+        edge("entry", "out", "seen"),
+        edge("seen", "pass", "capture"),
+        edge("seen", "fail", "skip"),
+      ],
+    });
+    expect(pipeline.nodes.find((entry) => entry.kind === "seen")?.label).toBe("Visit bucket");
   });
 
   it("keeps a repaired graph's visit bucket between the global lists", () => {

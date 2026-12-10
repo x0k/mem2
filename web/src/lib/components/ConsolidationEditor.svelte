@@ -61,19 +61,27 @@
     );
   }
 
-  function updateVisits(value: string): void {
+  // Number fields delay write-back while empty/invalid: writing 0 on clear
+  // would snap the input back and flash validation errors. The previous
+  // value stays in the graph until a non-empty number parses, and the input
+  // keeps its (uncontrolled-by-us, unchanged) text in the meantime.
+  function updateNumber(value: string, patch: (parsed: number) => Partial<PolicyNode>): void {
+    if (!value.trim()) return;
     const parsed = Number.parseInt(value, 10);
-    updateNode({ visits: Number.isFinite(parsed) ? parsed : 0 });
+    if (!Number.isFinite(parsed)) return;
+    updateNode(patch(parsed));
+  }
+
+  function updateVisits(value: string): void {
+    updateNumber(value, (visits) => ({ visits }));
   }
 
   function updateAgeDays(value: string): void {
-    const parsed = Number.parseInt(value, 10);
-    updateNode({ ageDays: Number.isFinite(parsed) ? parsed : 0 });
+    updateNumber(value, (ageDays) => ({ ageDays }));
   }
 
   function updateDeferDays(value: string): void {
-    const parsed = Number.parseInt(value, 10);
-    updateNode({ deferDays: Number.isFinite(parsed) ? parsed : 0 });
+    updateNumber(value, (deferDays) => ({ deferDays }));
   }
 
   function updateDomains(value: string): void {
@@ -85,18 +93,15 @@
   }
 
   function updateMinChars(value: string): void {
-    const parsed = Number.parseInt(value, 10);
-    updateNode({ minChars: Number.isFinite(parsed) ? parsed : 0 });
+    updateNumber(value, (minChars) => ({ minChars }));
   }
 
   function updateMinParagraphs(value: string): void {
-    const parsed = Number.parseInt(value, 10);
-    updateNode({ minParagraphs: Number.isFinite(parsed) ? parsed : 0 });
+    updateNumber(value, (minParagraphs) => ({ minParagraphs }));
   }
 
   function updateMaxLinkDensity(value: string): void {
-    const parsed = Number.parseInt(value, 10);
-    updateNode({ maxLinkDensity: Number.isFinite(parsed) ? parsed : 0 });
+    updateNumber(value, (maxLinkDensity) => ({ maxLinkDensity }));
   }
 
   function toggleSource(type: string): void {

@@ -246,6 +246,55 @@ describe("consolidation policy", () => {
     expect(validatePolicy(policy).join("\n")).toContain("paragraph");
   });
 
+  it("rejects unknown kinds and invalid model/age enum values", () => {
+    const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
+    const settle = { id: "settle", kind: "settle", position: { x: 300, y: 0 } } as const;
+    const edges = [edge("entry", ENTRY_OUT, "settle")];
+
+    const model = newNode("model", { x: 100, y: 0 });
+    model.input = "everything" as never;
+    const modelPolicy = graph(
+      [entry, model, settle],
+      [
+        edge("entry", ENTRY_OUT, model.id),
+        edge(model.id, KEEP, "settle"),
+        edge(model.id, "demote", "settle"),
+        edge(model.id, UNSURE, "settle"),
+      ],
+    );
+    expect(validatePolicy(modelPolicy).join("\n")).toContain("metadata, gist or excerpt");
+
+    const age = newNode("age", { x: 100, y: 0 });
+    age.ageSince = "whenever" as never;
+    const agePolicy = graph(
+      [entry, age, settle],
+      [
+        edge("entry", ENTRY_OUT, age.id),
+        edge(age.id, MATCH, "settle"),
+        edge(age.id, ELSE, "settle"),
+      ],
+    );
+    expect(validatePolicy(agePolicy).join("\n")).toContain("first or last capture");
+
+    const bogus = { id: "bogus", kind: "teleport", position: { x: 100, y: 0 } } as never;
+    expect(validatePolicy(graph([entry, bogus, settle], edges)).join("\n")).toContain(
+      "unknown kind",
+    );
+
+    // Length limits count code points, matching the server's chars().count():
+    // 2000 astral characters are 4000 UTF-16 units but 2000 characters.
+    model.input = "gist";
+    model.prompt = "😀".repeat(2000);
+    expect(validatePolicy(modelPolicy)).toEqual([]);
+    model.prompt = "😀".repeat(2001);
+    expect(validatePolicy(modelPolicy).join("\n")).toContain("prompt is longer");
+
+    // NaN scalars normalise to 0 instead of serialising as null.
+    const visits = newNode("visits", { x: 0, y: 0 });
+    visits.visits = Number.NaN;
+    expect(normalisePolicy(graph([visits], [])).nodes[0].visits).toBe(0);
+  });
+
   it("canonicalises the server-shaped default to the editor default", () => {
     // The server serialises every Node field (zeros, empty lists, nulls),
     // while the editor's default graph only carries what it sets. The
@@ -263,8 +312,9 @@ describe("consolidation policy", () => {
         deferDays: node.deferDays ?? 0,
         settleTo: node.settleTo ?? "semantic",
         minChars: 0,
-        minParagraphs: 0,
-        maxLinkDensity: 0,
+        // The server's Node::new values, present on every serialised node.
+        minParagraphs: 2,
+        maxLinkDensity: 55,
         input: "metadata",
         prompt: null,
         model: null,

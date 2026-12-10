@@ -83,6 +83,8 @@ pub enum TierError {
          or forget it with the stub tier"
     )]
     NoChunks,
+    #[error("this document has no summary, so a semantic pointer would leave it unfindable")]
+    NoSummary,
 }
 
 /// The transitions the ladder permits.

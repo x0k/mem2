@@ -79,7 +79,7 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 13`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 15`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -93,7 +93,10 @@ their seed marker (both retired by 11); 8 moves the tag queue from columns on
 stage; 10 adds the encounter columns (`seen_count`, `last_seen_at`,
 `consolidate_after`) and the `document_event` table; 11 restores former
 `archived` bodies to `full` and drops tagging and retention entirely; 12 removes
-the unused event table; 13 adds `consolidation_policy` for the per-user graph.
+the unused event table; 13 adds `consolidation_policy` for the per-user graph;
+14 adds the capture quality columns (`quality_root`, `quality_chars`,
+`quality_link_density`, `quality_paragraphs`); 15 seeds a
+`consolidation_policy` row per user.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -231,8 +234,10 @@ Edges are named by output handle, so a conditional node must wire every handle
 it exposes. A model node chooses what the model may see: metadata only; metadata
 and the gist; or metadata, gist and a capped body excerpt. Its prompt adds
 guidance to fixed instructions, and its labels stay fixed, so a model cannot
-invent a new action. A model failure or a missing model answers `unsure`; an
-unconnected `unsure` output keeps the text, which is the safe direction.
+invent a new action. A model failure or a missing model keeps the text
+without following the `unsure` edge; only a genuine `unsure` answer follows
+it, and an unconnected `unsure` output keeps the text, which is the safe
+direction.
 
 A user can hold a domain, source type, visit count or age at full text with a
 long `defer`, route verbatim captures explicitly, add a model review, or defer a

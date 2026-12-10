@@ -62,7 +62,7 @@ client (browser / script) ──► POST /documents ──► SQLite
                                                    ├─ FTS5 trigram index
                                                    └─ bge-m3 vectors
                                                    ▲
-                              background workers ──┘ (embeddings, summaries)
+                              background workers ──┘ (embeddings, summaries, consolidation)
 GET /search ──► text | semantic | hybrid
 ```
 

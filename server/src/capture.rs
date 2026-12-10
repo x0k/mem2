@@ -324,7 +324,15 @@ pub fn capture(
         if let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
         {
             if stored_hash == prepared.body_hash {
-                store::mark_seen(&tx, &id, &consolidate_after)?;
+                store::mark_seen(
+                    &tx,
+                    &id,
+                    &consolidate_after,
+                    prepared.quality_root.as_deref(),
+                    prepared.quality_chars,
+                    prepared.quality_link_density,
+                    prepared.quality_paragraphs,
+                )?;
                 let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
                 finish_idempotency(&tx, user_id, prepared, &result)?;
                 tx.commit().context("commit keyed duplicate")?;
@@ -371,7 +379,15 @@ pub fn capture(
     //    unkeyed captures, so it cannot collide with a keyed document.
     if prepared.external_id.is_none() {
         if let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
-            store::mark_seen(&tx, &id, &consolidate_after)?;
+            store::mark_seen(
+                &tx,
+                &id,
+                &consolidate_after,
+                prepared.quality_root.as_deref(),
+                prepared.quality_chars,
+                prepared.quality_link_density,
+                prepared.quality_paragraphs,
+            )?;
             let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
             finish_idempotency(&tx, user_id, prepared, &result)?;
             tx.commit().context("commit duplicate capture")?;
@@ -1414,8 +1430,17 @@ mod encounter_tests {
         assert_eq!(staged[0].source_type, "web");
         assert_eq!(staged[0].seen_count, 1);
 
-        // Settling closes the row for good.
-        store::schedule_consolidation(&conn, &captured.id, None).unwrap();
+        // Settling closes the row for good (CAS on the claimed snapshot).
+        assert!(
+            store::schedule_consolidation(
+                &conn,
+                &captured.id,
+                None,
+                staged[0].consolidate_after.as_deref(),
+                staged[0].seq,
+            )
+            .unwrap()
+        );
         assert!(
             store::claim_consolidation(&conn, 10, &crate::time::in_secs(1_000_000))
                 .unwrap()

@@ -139,18 +139,25 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
         .route_layer(axum::middleware::from_fn(require_session));
 
+    // Rewriting the retention graph is a session-only capability, like key
+    // management: a leaked collector key must not be able to reconfigure (or
+    // reset) how the corpus is forgotten. Reading the graph stays available
+    // to bearer clients in the general router below.
+    let consolidation_write = Router::new()
+        .route(
+            "/consolidation",
+            axum::routing::put(put_consolidation::<E>).delete(reset_consolidation::<E>),
+        )
+        .route_layer(axum::middleware::from_fn(require_session));
+
     // axum 0.8 path syntax is `{param}`.
     let api = Router::new()
         // `/documents` is the document store's create route.
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
-        .route(
-            "/consolidation",
-            get(get_consolidation::<E>)
-                .put(put_consolidation::<E>)
-                .delete(reset_consolidation::<E>),
-        )
+        .route("/consolidation", get(get_consolidation::<E>))
+        .merge(consolidation_write)
         .route(
             "/documents",
             get(list_documents::<E>)
@@ -645,6 +652,12 @@ async fn spa_or_not_found<E: EmbedSource>(
         "/discover",
         "/decide",
         "/documents",
+        // Retired in the encounter redesign. Kept here so stale clients get
+        // a JSON 404 instead of SPA HTML they cannot parse.
+        "/tags",
+        "/taxonomy",
+        "/topics",
+        "/labels",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));
@@ -1033,8 +1046,11 @@ async fn put_consolidation<E: EmbedSource>(
     let request: Request = serde_json::from_slice(&body).map_err(|error| {
         ApiError::bad_request(format!("request body is not valid JSON: {error}"))
     })?;
-    policy::validate(&request.pipeline).map_err(ApiError::bad_request)?;
+    // Normalise first, then validate what will actually be stored: blanks
+    // and duplicates are dropped by normalisation, so validating the raw
+    // body could accept (and store) a graph that matches nothing.
     let pipeline = policy::normalise(&request.pipeline);
+    policy::validate(&pipeline).map_err(ApiError::bad_request)?;
     let json =
         serde_json::to_string(&pipeline).map_err(|error| ApiError::internal(error.to_string()))?;
     state
@@ -2206,15 +2222,24 @@ mod tests {
             }
         }
         let body = serde_json::json!({ "pipeline": pipeline }).to_string();
-        let saved = call(
+        // Writes are session-only: a bearer (collector) key may read the
+        // graph above but must not rewrite how the corpus is forgotten.
+        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
+        let bearer_put = call(
             &app,
             Request::builder()
                 .method("PUT")
                 .uri("/consolidation")
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .header("content-type", "application/json")
-                .body(Body::from(body))
+                .body(Body::from(body.clone()))
                 .unwrap(),
+        )
+        .await;
+        assert_eq!(bearer_put.status(), StatusCode::FORBIDDEN);
+        let saved = call(
+            &app,
+            with_session("PUT", "/consolidation", &cookie, &csrf, Some(body)),
         )
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
@@ -2255,25 +2280,16 @@ mod tests {
         .to_string();
         let rejected = call(
             &app,
-            Request::builder()
-                .method("PUT")
-                .uri("/consolidation")
-                .header("authorization", format!("Bearer {TOKEN}"))
-                .header("content-type", "application/json")
-                .body(Body::from(invalid))
-                .unwrap(),
+            with_session("PUT", "/consolidation", &cookie, &csrf, Some(invalid)),
         )
         .await;
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
 
+        let bearer_delete = call(&app, with_token("DELETE", "/consolidation", TOKEN)).await;
+        assert_eq!(bearer_delete.status(), StatusCode::FORBIDDEN);
         let reset = call(
             &app,
-            Request::builder()
-                .method("DELETE")
-                .uri("/consolidation")
-                .header("authorization", format!("Bearer {TOKEN}"))
-                .body(Body::empty())
-                .unwrap(),
+            with_session("DELETE", "/consolidation", &cookie, &csrf, None),
         )
         .await;
         assert_eq!(reset.status(), StatusCode::OK);

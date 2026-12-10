@@ -846,6 +846,13 @@ pub fn find_by_external_id(
 pub struct Staged {
     pub id: String,
     pub user_id: i64,
+    /// The row's `seq` at claim time. A refresh replaces it, so the worker
+    /// uses it (with `consolidate_after`) as a compare-and-swap guard: a
+    /// decision taken on this snapshot must not settle a newer body.
+    pub seq: i64,
+    /// The `consolidate_after` value this claim was taken under. `None` in
+    /// hand-built test fixtures; real claims always carry the due stamp.
+    pub consolidate_after: Option<String>,
     pub seen_count: i64,
     pub title: Option<String>,
     pub url: Option<String>,
@@ -875,14 +882,34 @@ pub const CONSOLIDATION_EXCERPT_CHARS: usize = crate::policy::MAX_EXCERPT_CHARS;
 /// Records another encounter: incremented by a duplicate capture or a refresh.
 /// Marking the row due again is the point — the graph re-checks age against the
 /// new last sighting, so a source still in use is never downscaled mid-use.
-pub fn mark_seen(tx: &Connection, id: &str, consolidate_after: &str) -> Result<()> {
+pub fn mark_seen(
+    tx: &Connection,
+    id: &str,
+    consolidate_after: &str,
+    quality_root: Option<&str>,
+    quality_chars: Option<i64>,
+    quality_link_density: Option<f64>,
+    quality_paragraphs: Option<i64>,
+) -> Result<()> {
     tx.execute(
         "UPDATE document
             SET seen_count = seen_count + 1,
                 last_seen_at = ?2,
-                consolidate_after = ?3
+                consolidate_after = ?3,
+                quality_root = COALESCE(?4, quality_root),
+                quality_chars = COALESCE(?5, quality_chars),
+                quality_link_density = COALESCE(?6, quality_link_density),
+                quality_paragraphs = COALESCE(?7, quality_paragraphs)
           WHERE id = ?1",
-        params![id, time::now_iso(), consolidate_after],
+        params![
+            id,
+            time::now_iso(),
+            consolidate_after,
+            quality_root,
+            quality_chars,
+            quality_link_density,
+            quality_paragraphs
+        ],
     )
     .context("mark document seen")?;
     Ok(())
@@ -897,7 +924,8 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
                     d.source_type, d.captured_at, d.last_seen_at, d.word_count,
                     d.summary, substr(d.body, 1, ?3), d.chunk_count,
                     d.embedded_count, d.storage_tier, d.quality_root,
-                    d.quality_chars, d.quality_link_density, d.quality_paragraphs
+                    d.quality_chars, d.quality_link_density, d.quality_paragraphs,
+                    d.seq, d.consolidate_after
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= ?1
@@ -913,6 +941,8 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
                 Ok(Staged {
                     id: r.get(0)?,
                     user_id: r.get(1)?,
+                    seq: r.get(19)?,
+                    consolidate_after: r.get(20)?,
                     seen_count: r.get(2)?,
                     title: r.get(3)?,
                     url: r.get(4)?,
@@ -938,15 +968,27 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
         .context("collect consolidation claim")
 }
 
-/// Sets the review deadline. `None` settles the row until the next encounter
-/// makes it due again; `Some(until)` postpones the decision without settling.
-pub fn schedule_consolidation(conn: &Connection, id: &str, until: Option<&str>) -> Result<()> {
-    conn.execute(
-        "UPDATE document SET consolidate_after = ?2 WHERE id = ?1",
-        params![id, until],
-    )
-    .context("schedule consolidation")?;
-    Ok(())
+/// Sets the review deadline, compare-and-swap on the claimed snapshot.
+/// `None` settles the row until the next encounter makes it due again;
+/// `Some(until)` postpones the decision without settling. Returns whether
+/// the row still matched (`seq` and the claimed `consolidate_after`): a
+/// re-capture during evaluation makes this a no-op rather than letting a
+/// stale decision overwrite the fresh encounter's deadline.
+pub fn schedule_consolidation(
+    conn: &Connection,
+    id: &str,
+    until: Option<&str>,
+    expected_after: Option<&str>,
+    expected_seq: i64,
+) -> Result<bool> {
+    let updated = conn
+        .execute(
+            "UPDATE document SET consolidate_after = ?2
+              WHERE id = ?1 AND seq = ?3 AND consolidate_after IS ?4",
+            params![id, until, expected_seq, expected_after],
+        )
+        .context("schedule consolidation")?;
+    Ok(updated > 0)
 }
 
 /// The stored consolidation graph. Every user has a row — seeded with the
@@ -1405,19 +1447,32 @@ pub fn set_tier(
     user_id: i64,
     id: &str,
     target: StorageTier,
+    expected_seq: Option<i64>,
 ) -> Result<Option<StorageTier>> {
     let tx = conn.unchecked_transaction().context("begin tier change")?;
     let row = tx
         .query_row(
-            "SELECT seq, storage_tier FROM document WHERE id = ?1 AND user_id = ?2",
+            "SELECT seq, storage_tier, summary FROM document WHERE id = ?1 AND user_id = ?2",
             params![id, user_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
         .optional()
         .context("read document for tier change")?;
-    let Some((seq, raw_tier)) = row else {
+    let Some((seq, raw_tier, summary)) = row else {
         return Ok(None);
     };
+    // A consolidation decision taken on an older snapshot must not move a
+    // body a re-capture has since replaced. `None` (the row is gone) is the
+    // caller's signal to abandon the stale decision.
+    if expected_seq.is_some_and(|expected| expected != seq) {
+        return Ok(None);
+    }
     let from = StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full);
     if from == target {
         return Ok(Some(from));
@@ -1456,6 +1511,12 @@ pub fn set_tier(
             .context("count embedded chunks")?;
         if embedded < chunks {
             return Err(TierError::NotEmbedded { embedded, chunks }.into());
+        }
+        // Defense in depth for the worker's gist guard: never drop text
+        // without the summary that makes the pointer findable. Rechecked
+        // live here so a snapshot taken before a refresh cannot slip past.
+        if summary.as_deref().is_none_or(|gist| gist.trim().is_empty()) {
+            return Err(TierError::NoSummary.into());
         }
     }
 

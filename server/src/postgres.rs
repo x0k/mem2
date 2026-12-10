@@ -522,15 +522,21 @@ async fn apply_migration(
             // retention tables and seed markers are dropped.
             let archived = sqlx::query(
                 "SELECT id, body_z FROM document
-                 WHERE storage_tier = 'archived' AND body_z IS NOT NULL",
+                 WHERE storage_tier = 'archived'",
             )
             .fetch_all(&mut **tx)
             .await
             .context("read archived documents")?;
             for row in archived {
                 let id: String = row.try_get("id")?;
-                let body_z: Vec<u8> = row.try_get("body_z")?;
-                let body = crate::tier::decompress(&body_z)?;
+                // Parity with SQLite: a NULL body_z restores as an empty
+                // body at `full` rather than stranding the row at the
+                // retired `archived` tier.
+                let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
+                let body = match body_z.as_deref() {
+                    Some(bytes) => crate::tier::decompress(bytes)?,
+                    None => String::new(),
+                };
                 sqlx::query("UPDATE document SET body = $2, storage_tier = 'full' WHERE id = $1")
                     .bind(&id)
                     .bind(&body)
@@ -1286,7 +1292,7 @@ impl Store for PostgresStore {
                 find_by_external_id(&mut tx, user_id, external_id).await?
             {
                 if stored_hash == prepared.body_hash {
-                    mark_seen(&mut tx, &id, &consolidate_after).await?;
+                    mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
                     let result =
                         stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ExternalId)
                             .await?;
@@ -1341,7 +1347,7 @@ impl Store for PostgresStore {
 
         if prepared.external_id.is_none() {
             if let Some((id, _seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
-                mark_seen(&mut tx, &id, &consolidate_after).await?;
+                mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
                 let result =
                     stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ContentHash)
                         .await?;
@@ -1450,13 +1456,14 @@ impl Store for PostgresStore {
         user_id: i64,
         id: String,
         target: StorageTier,
+        expected_seq: Option<i64>,
     ) -> Result<Option<StorageTier>> {
         let mut tx = self.pool.begin().await.context("begin tier change")?;
         // Lock the row for the whole move: a concurrent capture (which also
         // updates `document`) or a second tier change must not interleave with
         // the coverage check and make the stored tier disagree with its rows.
         let row = sqlx::query(
-            "SELECT seq, storage_tier FROM document
+            "SELECT seq, storage_tier, summary FROM document
              WHERE id = $1 AND user_id = $2
              FOR UPDATE",
         )
@@ -1470,6 +1477,12 @@ impl Store for PostgresStore {
         };
         let seq: i64 = row.try_get("seq")?;
         let raw_tier: String = row.try_get("storage_tier")?;
+        let summary: Option<String> = row.try_get("summary")?;
+        // A consolidation decision taken on an older snapshot must not move
+        // a body a re-capture has since replaced.
+        if expected_seq.is_some_and(|expected| expected != seq) {
+            return Ok(None);
+        }
         let from = StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full);
         if from == target {
             return Ok(Some(from));
@@ -1501,6 +1514,11 @@ impl Store for PostgresStore {
             .context("count embedded chunks")?;
             if embedded < chunks {
                 return Err(TierError::NotEmbedded { embedded, chunks }.into());
+            }
+            // Defense in depth for the worker's gist guard, rechecked live
+            // under the row lock (see the SQLite `set_tier`).
+            if summary.as_deref().is_none_or(|gist| gist.trim().is_empty()) {
+                return Err(TierError::NoSummary.into());
             }
         }
 
@@ -1652,7 +1670,7 @@ impl Store for PostgresStore {
                     left(d.body, $3) AS body_excerpt,
                     d.chunk_count, d.embedded_count, d.storage_tier,
                     d.quality_root, d.quality_chars, d.quality_link_density,
-                    d.quality_paragraphs
+                    d.quality_paragraphs, d.seq, d.consolidate_after
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= $1
@@ -1671,6 +1689,8 @@ impl Store for PostgresStore {
                 Ok(Staged {
                     id: row.try_get("id")?,
                     user_id: row.try_get("user_id")?,
+                    seq: row.try_get("seq")?,
+                    consolidate_after: row.try_get("consolidate_after")?,
                     seen_count: row.try_get("seen_count")?,
                     title: row.try_get("title")?,
                     url: row.try_get("url")?,
@@ -1697,14 +1717,22 @@ impl Store for PostgresStore {
         &self,
         document_id: String,
         until: Option<String>,
-    ) -> Result<()> {
-        sqlx::query("UPDATE document SET consolidate_after = $2 WHERE id = $1")
-            .bind(&document_id)
-            .bind(until)
-            .execute(&self.pool)
-            .await
-            .context("schedule consolidation")?;
-        Ok(())
+        expected_after: Option<String>,
+        expected_seq: i64,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE document SET consolidate_after = $2
+              WHERE id = $1 AND seq = $3
+                AND consolidate_after IS NOT DISTINCT FROM $4",
+        )
+        .bind(&document_id)
+        .bind(until)
+        .bind(expected_seq)
+        .bind(expected_after)
+        .execute(&self.pool)
+        .await
+        .context("schedule consolidation")?;
+        Ok(result.rows_affected() > 0)
     }
 
     async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>> {
@@ -2117,17 +2145,26 @@ async fn mark_seen(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
     consolidate_after: &str,
+    prepared: &crate::capture::Prepared,
 ) -> Result<()> {
     sqlx::query(
         "UPDATE document
             SET seen_count = seen_count + 1,
                 last_seen_at = $2,
-                consolidate_after = $3
+                consolidate_after = $3,
+                quality_root = COALESCE($4, quality_root),
+                quality_chars = COALESCE($5, quality_chars),
+                quality_link_density = COALESCE($6, quality_link_density),
+                quality_paragraphs = COALESCE($7, quality_paragraphs)
           WHERE id = $1",
     )
     .bind(id)
     .bind(crate::time::now_iso())
     .bind(consolidate_after)
+    .bind(prepared.quality_root.as_deref())
+    .bind(prepared.quality_chars)
+    .bind(prepared.quality_link_density)
+    .bind(prepared.quality_paragraphs)
     .execute(&mut **tx)
     .await
     .context("mark document seen")?;

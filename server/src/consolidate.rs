@@ -11,13 +11,16 @@
 //! row is deferred. A graph can pin a domain or source type, add an age or visit
 //! check, or ask the decision model for a more thoughtful judgement.
 //!
-//! Two safety rules stay outside the graph, because neither is a preference:
+//! Two safety rules stay outside the graph, because neither is a preference.
+//! They guard the *settle* outcomes only — the graph always runs first, so a
+//! keep/defer/stub policy is never blocked by a missing gist:
 //!
 //! - **Never drop text without a gist.** A pointer with no summary and no body
 //!   cannot be found again, which is the one thing the service exists to prevent.
-//!   Without a summary the worker defers and retries.
+//!   Without a summary a settle outcome defers and retries.
 //! - **Never make a document invisible.** `semantic` requires full embedding
 //!   coverage; otherwise the worker defers rather than discarding the text index.
+//!   `stub` needs no vectors (it is the explicit forget), only the gist.
 //!
 //! Both rules describe prose. A verbatim capture has no gist and no vectors by
 //! design, so the graph's `verbatim` branch decides its fate, and a chunkless
@@ -44,43 +47,67 @@ use crate::time;
 /// cheap scan; a model node is bounded by the decision timeout per call.
 const BATCH: usize = 200;
 
-/// What to do with one document that is due for review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    /// Keep the row at its current fidelity.
-    Keep,
-    /// Missing a summary or embeddings. Keep the text and retry soon.
-    Retry,
+/// Upper bound on decision-model calls in one tick. The batch is processed
+/// sequentially, so without a budget a pathological graph (many model nodes
+/// per document) could run a tick — and every other user's rows behind it —
+/// for hours. Exhaustion reads as "model unavailable" to the policy, which
+/// keeps the text.
+const MAX_MODEL_CALLS_PER_TICK: usize = 200;
+
+/// A [`DecisionSource`] that refuses calls once the tick budget is spent.
+/// Owns its inner source so it stays `'static` like every other impl.
+struct Budgeted {
+    inner: Arc<dyn DecisionSource>,
+    remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-/// The safety rules, with no I/O so they can be tested directly. The policy is
-/// only consulted after these pass for a demotion; a policy that keeps the text
-/// does not need a gist or vectors.
-pub fn guard(staged: &Staged) -> Option<Decision> {
-    // A tier at or beyond `semantic` has already dropped its text; there is
-    // nothing left to consolidate, only a stale review to close.
-    if matches!(
+impl DecisionSource for Budgeted {
+    fn decide<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        state: serde_json::Value,
+        questions: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::decide::Answers>> + Send + 'a>,
+    > {
+        if self
+            .remaining
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            self.remaining
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Box::pin(async move {
+                anyhow::bail!("consolidation model budget for this tick is exhausted")
+            });
+        }
+        self.inner.decide(model, state, questions)
+    }
+}
+
+/// Whether a settle outcome must wait: the safety rules gate `Demote` and
+/// `Stub` only, never `Keep`/`Defer`, so the policy always gets to speak.
+/// `Demote` needs a gist and complete vectors; `Stub` needs only the gist
+/// (it is the explicit forget, exempt from vector coverage in the tier
+/// layer too). A chunkless row never reaches here with a settle outcome —
+/// `policy::evaluate` keeps it. No I/O, so it can be tested directly.
+pub fn settle_blocked(staged: &Staged, outcome: Outcome) -> bool {
+    let gist = staged
+        .summary
+        .as_deref()
+        .is_some_and(|gist| !gist.trim().is_empty());
+    match outcome {
+        Outcome::Demote => !(gist && staged.chunks > 0 && staged.embedded >= staged.chunks),
+        Outcome::Stub => !(gist && staged.chunks > 0),
+        Outcome::Keep | Outcome::Defer { .. } => false,
+    }
+}
+
+fn already_settled(staged: &Staged) -> bool {
+    matches!(
         staged.storage_tier,
         StorageTier::Semantic | StorageTier::Stub
-    ) {
-        return Some(Decision::Keep);
-    }
-    // A chunkless document is verbatim: it has no gist and no vectors by
-    // design, so those are not failures. It goes to the policy, whose
-    // `verbatim` branch decides its fate; a demote is still refused below
-    // because a pointer would have no surface to search.
-    if staged.chunks > 0 {
-        // A gist is the whole point of a pointer. Without one, keeping the body
-        // is the only way the source remains findable later.
-        if staged.summary.is_none() {
-            return Some(Decision::Retry);
-        }
-        // A chunkful document without vectors would become invisible at `semantic`.
-        if staged.embedded < staged.chunks {
-            return Some(Decision::Retry);
-        }
-    }
-    None
+    )
 }
 
 /// The background worker. Like the embedding worker, it ticks once at startup
@@ -141,28 +168,40 @@ impl Worker {
         // loaded once per user and reused across the batch.
         let mut policies: HashMap<i64, Pipeline> = HashMap::new();
         let mut settled = 0;
+        let budgeted = self.model.clone().map(|inner| Budgeted {
+            inner,
+            remaining: Arc::new(std::sync::atomic::AtomicUsize::new(
+                MAX_MODEL_CALLS_PER_TICK,
+            )),
+        });
         for doc in staged {
-            if let Some(decision) = guard(&doc) {
-                match decision {
-                    Decision::Keep => {
-                        self.store
-                            .schedule_consolidation(doc.id.clone(), None)
-                            .await?;
-                        settled += 1;
-                    }
-                    Decision::Retry => self.defer(&doc.id).await?,
+            if *self.shutdown.borrow() {
+                return Ok(settled);
+            }
+            // A tier at or beyond `semantic` has already dropped its text:
+            // close the stale review without consulting the graph.
+            if already_settled(&doc) {
+                if self.close_review(&doc).await? {
+                    settled += 1;
                 }
                 continue;
             }
 
             let pipeline = self.pipeline_for(doc.user_id, &mut policies).await?;
-            let outcome = policy::evaluate(&pipeline, &doc, self.model.as_deref()).await;
+            let model: Option<&dyn DecisionSource> =
+                budgeted.as_ref().map(|b| b as &dyn DecisionSource);
+            let outcome = policy::evaluate(&pipeline, &doc, model).await;
+            // The safety rules gate settle outcomes only (see
+            // `settle_blocked`); keep/defer always apply.
+            if matches!(outcome, Outcome::Demote | Outcome::Stub) && settle_blocked(&doc, outcome) {
+                self.defer(&doc).await?;
+                continue;
+            }
             match outcome {
                 Outcome::Keep => {
-                    self.store
-                        .schedule_consolidation(doc.id.clone(), None)
-                        .await?;
-                    settled += 1;
+                    if self.close_review(&doc).await? {
+                        settled += 1;
+                    }
                 }
                 Outcome::Demote | Outcome::Stub => match self
                     .store
@@ -174,16 +213,20 @@ impl Worker {
                         } else {
                             StorageTier::Semantic
                         },
+                        Some(doc.seq),
                     )
                     .await
                 {
                     Ok(Some(_)) => {
-                        self.store
-                            .schedule_consolidation(doc.id.clone(), None)
-                            .await?;
-                        settled += 1;
+                        if self.close_review(&doc).await? {
+                            settled += 1;
+                        }
                     }
-                    Ok(None) => {}
+                    // The row was superseded (re-captured) or deleted after
+                    // the claim: the fresh capture owns the next review.
+                    Ok(None) => {
+                        tracing::debug!(id = %doc.id, "consolidation superseded; skipping");
+                    }
                     Err(error) => {
                         // A concurrent capture or tier move can make the
                         // target unreachable. Defer rather than fight it.
@@ -192,10 +235,10 @@ impl Worker {
                             error = format!("{error:#}"),
                             "consolidation move refused; deferring"
                         );
-                        self.defer(&doc.id).await?;
+                        self.defer(&doc).await?;
                     }
                 },
-                Outcome::Defer { days } => self.defer_for(&doc.id, days).await?,
+                Outcome::Defer { days } => self.defer_for(&doc, days).await?,
             }
         }
         Ok(settled)
@@ -229,20 +272,31 @@ impl Worker {
         Ok(pipeline)
     }
 
-    async fn defer(&self, id: &str) -> Result<()> {
+    async fn defer(&self, doc: &Staged) -> Result<()> {
         let until = time::in_secs(self.retry.as_secs() as i64);
-        self.schedule_review(id, until).await
+        self.schedule_review(doc, Some(until)).await.map(|_| ())
     }
 
     /// A `defer` node keeps the text and asks the graph again after its delay.
-    async fn defer_for(&self, id: &str, days: i64) -> Result<()> {
+    async fn defer_for(&self, doc: &Staged, days: i64) -> Result<()> {
         let until = time::in_secs(days.saturating_mul(86_400));
-        self.schedule_review(id, until).await
+        self.schedule_review(doc, Some(until)).await.map(|_| ())
     }
 
-    async fn schedule_review(&self, id: &str, until: String) -> Result<()> {
+    /// Clears the review deadline (the row is settled until re-encountered).
+    /// Returns whether the claimed snapshot still matched.
+    async fn close_review(&self, doc: &Staged) -> Result<bool> {
+        self.schedule_review(doc, None).await
+    }
+
+    async fn schedule_review(&self, doc: &Staged, until: Option<String>) -> Result<bool> {
         self.store
-            .schedule_consolidation(id.to_string(), Some(until))
+            .schedule_consolidation(
+                doc.id.clone(),
+                until,
+                doc.consolidate_after.clone(),
+                doc.seq,
+            )
             .await
             .context("defer consolidation")
     }
@@ -261,6 +315,8 @@ mod tests {
         Staged {
             id: "doc".into(),
             user_id: 1,
+            seq: 7,
+            consolidate_after: Some("2026-01-01T00:00:00.000Z".into()),
             seen_count: 1,
             title: Some("A post".into()),
             url: Some("https://example.org/post".into()),
@@ -283,41 +339,52 @@ mod tests {
 
     #[test]
     fn a_full_document_with_a_gist_is_ready_for_the_policy() {
-        assert_eq!(guard(&staged()), None);
+        assert!(!settle_blocked(&staged(), Outcome::Demote));
+        assert!(!settle_blocked(&staged(), Outcome::Stub));
     }
 
     #[test]
-    fn no_gist_defers_instead_of_losing_the_source() {
+    fn no_gist_blocks_settling_instead_of_losing_the_source() {
         let mut doc = staged();
         doc.summary = None;
-        assert_eq!(guard(&doc), Some(Decision::Retry));
+        assert!(settle_blocked(&doc, Outcome::Demote));
+        assert!(settle_blocked(&doc, Outcome::Stub));
+        // ...but keep/defer are never blocked by the guard.
+        assert!(!settle_blocked(&doc, Outcome::Keep));
+        assert!(!settle_blocked(&doc, Outcome::Defer { days: 1 }));
     }
 
     #[test]
-    fn incomplete_embeddings_defer() {
+    fn incomplete_embeddings_block_demote_but_not_stub() {
         let mut doc = staged();
         doc.embedded = 2;
-        assert_eq!(guard(&doc), Some(Decision::Retry));
+        assert!(settle_blocked(&doc, Outcome::Demote));
+        // Stub is the explicit forget: the tier layer exempts it from
+        // vector coverage.
+        assert!(!settle_blocked(&doc, Outcome::Stub));
     }
 
     #[test]
-    fn a_chunkless_document_is_left_to_the_policy() {
-        // Verbatim captures never get a gist or vectors, and that is not a
-        // failure: the graph's verbatim branch decides what to do with them.
+    fn a_chunkless_document_never_settles() {
+        // Verbatim captures never get a gist or vectors. The evaluator
+        // keeps them before any settle outcome; the guard agrees.
         let mut doc = staged();
         doc.summary = None;
         doc.chunks = 0;
         doc.embedded = 0;
-        assert_eq!(guard(&doc), None);
+        assert!(settle_blocked(&doc, Outcome::Demote));
+        assert!(settle_blocked(&doc, Outcome::Stub));
     }
 
     #[test]
     fn a_document_already_below_the_text_tiers_only_needs_settling() {
         let mut doc = staged();
         doc.storage_tier = StorageTier::Stub;
-        assert_eq!(guard(&doc), Some(Decision::Keep));
+        assert!(already_settled(&doc));
         doc.storage_tier = StorageTier::Semantic;
-        assert_eq!(guard(&doc), Some(Decision::Keep));
+        assert!(already_settled(&doc));
+        doc.storage_tier = StorageTier::Full;
+        assert!(!already_settled(&doc));
     }
 
     fn edge(source: &str, handle: &str, target: &str) -> policy::Edge {
@@ -352,7 +419,6 @@ mod tests {
         doc.summary = None;
         doc.chunks = 0;
         doc.embedded = 0;
-        assert_eq!(guard(&doc), None);
         assert_eq!(
             policy::evaluate(&policy::default_pipeline(), &doc, None).await,
             Outcome::Defer {
@@ -450,19 +516,157 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_model_reaches_the_unsure_edge() {
+    async fn a_missing_model_keeps_the_text_instead_of_following_unsure() {
+        // model_graph wires unsure -> settle. With no model configured the
+        // outcome must be Keep: an outage is not a demotion vote.
         let policy = model_graph();
         assert_eq!(
             policy::evaluate(&policy, &staged(), None).await,
-            Outcome::Demote
+            Outcome::Keep
         );
     }
 
     #[tokio::test]
-    async fn the_policy_cache_reuses_one_graph_per_user() {
-        // The cache is a plain map; this pins the type the worker relies on.
-        let mut cache: HashMap<i64, Pipeline> = HashMap::new();
-        cache.insert(7, policy::default_pipeline());
-        assert!(cache.contains_key(&7));
+    async fn a_genuine_unsure_answer_follows_the_unsure_edge() {
+        let policy = model_graph();
+        let unsure = Fake {
+            answer: MODEL_UNSURE,
+        };
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), Some(&unsure)).await,
+            Outcome::Demote
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tick_demotes_a_ready_document_and_defers_one_without_a_gist() {
+        use crate::schema::Expect;
+        use crate::sqlite::{SqliteStore, open_in_memory, shared};
+
+        let cfg = Arc::new(
+            crate::config::Config::from_lookup(|key| {
+                [
+                    ("MEM2_TOKEN", "tick-test-token"),
+                    ("EMBED_MODEL", "test-model"),
+                    ("EMBED_DIM", "4"),
+                ]
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_string())
+            })
+            .unwrap(),
+        );
+        let expect = Expect::new("test-model", 4);
+        let store: Arc<dyn Store> =
+            Arc::new(SqliteStore::new(shared(open_in_memory(&expect).unwrap())));
+        let user = store
+            .ensure_user("test".into(), "carol".into(), "Carol".into())
+            .await
+            .unwrap();
+
+        // A settle-immediately graph for this user.
+        let settle_now = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::new("settle", Kind::Settle, 1.0, 0.0),
+            ],
+            vec![edge("entry", policy::ENTRY_OUT, "settle")],
+        );
+        store
+            .save_consolidation_pipeline(user.id, serde_json::to_string(&settle_now).unwrap())
+            .await
+            .unwrap();
+
+        let capture = |body: &'static str, key: &'static str| {
+            let prepared = crate::capture::prepare(
+                &cfg,
+                &crate::capture::Request {
+                    body: body.to_string(),
+                    title: Some("Tick".into()),
+                    url: Some(format!("https://example.test/{key}")),
+                    source_type: Some("web".into()),
+                    external_id: Some(format!("page:{key}")),
+                    processing: None,
+                    idempotency_key: None,
+                    quality: None,
+                },
+            )
+            .unwrap();
+            (prepared.body_hash.clone(), prepared)
+        };
+        let (hash1, prep1) = capture("A tick memory about quartz.", "one");
+        let (_hash2, prep2) = capture("A tick memory about tourmaline.", "two");
+        let ready = store.capture(cfg.clone(), user.id, prep1).await.unwrap();
+        let gistless = store.capture(cfg.clone(), user.id, prep2).await.unwrap();
+
+        // Embed every chunk of both; summarise only the first.
+        let vector = crate::vec::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let chunks: Vec<_> = store
+            .claim_chunks(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.document_id == ready.result.id || c.document_id == gistless.result.id)
+            .collect();
+        assert!(!chunks.is_empty());
+        for chunk in &chunks {
+            store.mark_running(vec![chunk.clone()]).await.unwrap();
+            assert!(
+                store
+                    .finish_chunk(chunk.clone(), vector.clone())
+                    .await
+                    .unwrap()
+            );
+        }
+        // Summarise only the ready document, through the real job claim so
+        // the body-hash guard sees the claimed hash.
+        let job = store
+            .claim_jobs("summary".into(), 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.document_id == ready.result.id)
+            .expect("ready document has a pending summary job");
+        assert_eq!(job.body_hash, hash1);
+        assert!(
+            store
+                .finish_summary(job.document_id, job.body_hash, "A quartz memory.".into())
+                .await
+                .unwrap()
+        );
+
+        let (_tx, shutdown_rx) = watch::channel(false);
+        let worker = Worker::new(
+            store.clone(),
+            None,
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            shutdown_rx,
+        );
+        assert_eq!(worker.tick().await.unwrap(), 1);
+
+        // Ready document settled at the pointer and its review closed.
+        let settled = store
+            .get_document(user.id, ready.result.id.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.storage_tier, StorageTier::Semantic);
+        // Gistless document kept its text and was deferred for a retry.
+        let kept = store
+            .get_document(user.id, gistless.result.id.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.storage_tier, StorageTier::Full);
+        let now = time::now_iso();
+        let due_now = store.claim_consolidation(10, now).await.unwrap();
+        assert!(due_now.is_empty(), "neither row is due again immediately");
+        let due_later = store
+            .claim_consolidation(10, time::in_secs(3600))
+            .await
+            .unwrap();
+        assert_eq!(due_later.len(), 1);
+        assert_eq!(due_later[0].id, gistless.result.id);
     }
 }
