@@ -167,8 +167,8 @@ ladder; each step only removes data.
 - A document may only drop its text index when every chunk already has a vector
   and a gist exists; otherwise it would have no searchable surface left.
   Consolidation retries later instead. A chunkless (verbatim) document stays at
-  `full`: it has no vector leg to find it, and the graph's `verbatim` branch
-  holds it rather than demoting.
+  `full`: it has no vector leg to find it, and the worker settles it as-is
+  without running the graph.
 - The embedding worker only claims `full` documents. A recapture resets the row
   to `full`, since it writes a new body and a new `seq`.
 
@@ -192,7 +192,6 @@ the **Retention** page. Its node kinds are deliberately few:
 | `domain` | branches on the captured host and its subdomains |
 | `url` | branches on substrings of the URL past the host (path and query), case-sensitively |
 | `source` | branches on the capture source type |
-| `verbatim` | branches on the capture format: verbatim (chunkless, no index) or prose |
 | `readability` | branches on the readability numbers reported at capture (root element, characters, link density, paragraphs), using the same rule as the extension's capture gate |
 | `visits` | branches on `seen_count`: at least N captures, or fewer |
 | `age` | branches on whole days since the first or last capture |
@@ -200,10 +199,9 @@ the **Retention** page. Its node kinds are deliberately few:
 | `settle` | terminal: settle at `semantic` (pointer keeps gist and vectors) or at `stub` (chunks and vectors discarded too), per its `settleTo` setting |
 | `defer` | keep the text and run the graph again after N days |
 
-The built-in default starts with a `verbatim` check: a chunkless capture goes to
-`defer(36500)` (labelled **Hold text**), because there is no index to downscale. A
-prose capture continues to `age(last capture, 7 days) → settle (semantic)`, with an `else`
-edge to `defer(7 days)`. Age is therefore the retention gate, and it lives in the
+The built-in default starts at `age(last capture, 7 days) → settle (semantic)`, with an
+`else` edge to `defer(7 days)`. Chunkless (verbatim) captures never reach the graph:
+the worker settles them as-is at `full`, because there is no index to downscale. Age is therefore the retention gate, and it lives in the
 graph rather than in server configuration: there is no separate holding period
 for the server to apply, so the graph cannot disagree with itself. A row reviewed
 before it is seven days old keeps its text and is checked again when the gate
@@ -240,8 +238,8 @@ it, and an unconnected `unsure` output keeps the text, which is the safe
 direction.
 
 A user can hold a domain, source type, visit count or age at full text with a
-long `defer`, route verbatim captures explicitly, add a model review, or defer a
-branch, without changing any other document's treatment.
+long `defer`, add a model review, or defer a branch, without changing any
+other document's treatment.
 
 Two safety rules stay outside the graph because they are not preferences:
 
@@ -251,7 +249,7 @@ Two safety rules stay outside the graph because they are not preferences:
   otherwise leave it with no searchable surface.
 
 A chunkless (verbatim) capture has no gist and no vectors by design, so those
-checks do not apply to it; the graph's `verbatim` node decides instead. It is
+checks do not apply to it; the worker settles it without running the graph. It is
 never demoted, even by a graph that wires it to a `settle` node: a pointer would
 have no full-text row and no vectors, so search could not find it.
 

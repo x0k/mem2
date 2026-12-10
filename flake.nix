@@ -32,6 +32,10 @@
           ./web/tsconfig.json
           ./web/vite.config.ts
           ./web/src
+          ./ui/package.json
+          ./ui/svelte.config.js
+          ./ui/tsconfig.json
+          ./ui/src
         ];
       };
 
@@ -44,7 +48,7 @@
           inherit (finalAttrs) pname version src;
           pnpm = pkgs.pnpm_12;
           fetcherVersion = 5;
-          hash = "sha256-lbpbuHPPfQ3KwMkT/X9GCxDXt8Mtty8N4RDOOljNXj8=";
+          hash = "sha256-hN8KT/3sdmfzO9JnI2JiY0oGk+G2gKAYDZkT/LqWNRg=";
         };
 
         nativeBuildInputs = [

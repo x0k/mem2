@@ -1,8 +1,6 @@
 <script lang="ts">
+  import { Button } from "mem2-ui";
   import type { HTMLButtonAttributes } from "svelte/elements";
-
-  import Button from "./Button.svelte";
-
   interface Props extends HTMLButtonAttributes {
     /** Visible text. The default reads "Remove". */
     label?: string;
@@ -12,16 +10,13 @@
      */
     align?: "field" | "compact";
   }
-
   let { label = "Remove", align = "compact", class: extra = "", ...rest }: Props = $props();
 </script>
 
 <Button
   size="sm"
   variant="danger-ghost"
-  class={["shrink-0 whitespace-nowrap", align === "field" && "h-[2.375rem] px-2", extra]
-    .filter(Boolean)
-    .join(" ")}
+  class={["shrink-0 whitespace-nowrap", align === "field" && "h-[2.375rem] px-2", extra]}
   {...rest}
 >
   {label}

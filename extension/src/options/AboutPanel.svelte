@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { PanelHead } from "mem2-ui";
+
   import { icons } from "../icons";
-  import PanelHead from "./PanelHead.svelte";
 
   let { version }: { version: string } = $props();
 
@@ -8,7 +9,7 @@
   const PrivacyIcon = icons.privacy;
 </script>
 
-<PanelHead icon={AboutIcon} title="About mem2 Capture">
+<PanelHead icon={AboutIcon} title="About mem2 Capture" headingLevel={1}>
   Version {version}. Automatic capture needs access to every http(s) page so it can decide whether a
   page is worth reading.
 </PanelHead>
@@ -57,38 +58,30 @@
 </div>
 
 <style>
-  .panel-body {
+  /* Flex column owns the rhythm: gap between sections, no child margins.
+     Full width like the other tabs (no narrow prose column). */
+  .prose {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-  }
-
-  .prose {
-    display: block;
-    max-width: 880px;
+    gap: 20px;
     color: var(--dim);
     line-height: 1.55;
   }
 
   .prose h2 {
-    margin: 22px 0 6px;
+    margin: 0;
     color: var(--fg);
     font-size: 15px;
   }
 
-  .prose h2:first-child {
-    margin-top: 0;
-  }
-
   .prose p {
-    margin: 8px 0;
+    margin: 0;
   }
 
   .privacy-badge {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 10px;
-    margin-top: 22px;
     padding: 13px 15px;
     border: 1px solid color-mix(in srgb, var(--ok) 36%, var(--line));
     border-radius: 10px;
@@ -98,7 +91,6 @@
 
   .privacy-badge :global(svg) {
     flex: none;
-    margin-top: 1px;
     color: var(--ok);
   }
 </style>

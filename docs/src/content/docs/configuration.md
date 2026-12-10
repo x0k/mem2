@@ -124,8 +124,8 @@ move; search returns it as a display fallback when no text excerpt is left.
 
 The decision comes from the caller's retention graph, edited on the **Retention**
 page. A capture is due for review as soon as it is stored; the built-in default
-holds verbatim captures with a long defer and otherwise runs
-`entry → age(last capture, 7 days) → settle (semantic)`, with `defer(7 days)` on the
+runs `entry → age(last capture, 7 days) → settle (semantic)` (verbatim captures
+settle as-is at `full` without running the graph), with `defer(7 days)` on the
 `else` branch: at seven days the row moves to `semantic` (the source, title, gist,
 chunks and vectors stay; the body does not), while an earlier review keeps the
 text and checks again later. A domain, source type, visit count, age or model

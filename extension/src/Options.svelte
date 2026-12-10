@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
+  import { Button, Toast } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons, type UiIcon } from "./icons";
@@ -7,8 +8,8 @@
   import BackupPanel from "./options/BackupPanel.svelte";
   import CapturePanel from "./options/CapturePanel.svelte";
   import ConnectionPanel from "./options/ConnectionPanel.svelte";
-  import Toast from "./options/Toast.svelte";
   import {
+    canonicalPipeline,
     flowFromPipeline,
     normalisePipeline,
     pipelineFromFlow,
@@ -34,7 +35,7 @@
     settingsBackup,
     settingsBackupFrom,
   } from "./sync";
-  import type { Registry, Settings } from "./types";
+  import type { Pipeline, Registry, Settings } from "./types";
 
   type TabId = "connection" | "capture" | "backup" | "about";
 
@@ -93,6 +94,53 @@
   let delaySeconds = $state(String(DEFAULT_SETTINGS.delaySeconds));
   let recaptureMinutes = $state(String(DEFAULT_SETTINGS.recaptureMinutes));
   let autoSync = $state(DEFAULT_SETTINGS.autoSync);
+
+  // Unsaved-changes tracking for the capture settings, mirroring the web
+  // retention editor. The snapshot covers the pipeline plus the auto/delay
+  // fields; fill() records it on load, after save, and after backup import.
+  let savedCapture = $state<string | null>(null);
+  function captureSnapshot(
+    p: Pipeline,
+    autoCapture: boolean,
+    delay: number,
+    recapture: number,
+  ): string {
+    return JSON.stringify({
+      pipeline: canonicalPipeline(p),
+      autoCapture,
+      delaySeconds: delay,
+      recaptureMinutes: recapture,
+    });
+  }
+  const captureDirty = $derived.by(() => {
+    if (savedCapture === null) return false;
+    try {
+      return (
+        captureSnapshot(
+          pipeline,
+          auto,
+          numberField("Wait before reading", delaySeconds, 0, 15, DEFAULT_SETTINGS.delaySeconds),
+          numberField(
+            "New encounter after",
+            recaptureMinutes,
+            0,
+            10_080,
+            DEFAULT_SETTINGS.recaptureMinutes,
+          ),
+        ) !== savedCapture
+      );
+    } catch {
+      return true;
+    }
+  });
+  $effect(() => {
+    if (!captureDirty) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  });
 
   let registries = $state<Registry[]>([]);
 
@@ -227,6 +275,12 @@
     delaySeconds = String(settings.delaySeconds);
     recaptureMinutes = String(settings.recaptureMinutes);
     autoSync = settings.autoSync;
+    savedCapture = captureSnapshot(
+      settings.pipeline,
+      settings.autoCapture,
+      settings.delaySeconds,
+      settings.recaptureMinutes,
+    );
   }
 
   async function hostAccess(): Promise<boolean> {
@@ -607,9 +661,9 @@
         <span class="meta">Settings · v{version}</span>
       </div>
     </div>
-    <button class="secondary with-icon" type="button" onclick={openServer}>
+    <Button variant="secondary" size="lg" onclick={openServer}>
       <ExternalIcon class="icon-sm" aria-hidden="true" /> Open mem2
-    </button>
+    </Button>
   </div>
 </header>
 
@@ -669,6 +723,7 @@
         bind:edges
         {registries}
         active={tab === "capture"}
+        dirty={captureDirty}
         onsave={() => guard(save)}
         onreset={resetFilters}
         onuploadregistry={uploadFromEditor}

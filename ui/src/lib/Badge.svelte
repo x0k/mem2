@@ -2,11 +2,11 @@
   import type { Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
 
+  // Tailwind theme tokens from --mem2-* (theme.css); see Button.svelte.
   type Variant = "default" | "muted" | "accent" | "warn" | "error" | "custom";
 
   interface Props extends HTMLAttributes<HTMLSpanElement> {
     variant?: Variant;
-    class?: string;
     children: Snippet;
   }
 
@@ -28,7 +28,7 @@
     "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs",
     variants[variant],
     extra,
-  ].join(" ")}
+  ]}
   {...rest}
 >
   {@render children()}

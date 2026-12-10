@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
 import { build } from "vite";
 
@@ -79,6 +80,10 @@ for (const entry of entries) {
             // Icons are compiled on demand from the installed iconify JSON set,
             // so the page bundles stay self-contained (no runtime icon font).
             Icons({ compiler: "svelte" }),
+            // The shared mem2-ui components use Tailwind utilities; the
+            // `mem2-ui/theme.css` import in each page entry generates them
+            // (its @source points at ui/src/lib) into popup.css/options.css.
+            tailwindcss(),
           ]
         : []),
       ...(watching && entry === "background" ? [watchUrlcanonWasm] : []),
@@ -123,6 +128,10 @@ async function copyStatic() {
       await copyFile(resolve(root, "src", file), resolve(dist, file));
     }
   }
+
+  // The shared design tokens ship next to style.css so both the copied
+  // stylesheet's --mem2-* aliases and the shared components resolve.
+  await copyFile(resolve(repo, "ui/src/lib/tokens.css"), resolve(dist, "tokens.css"));
 
   // The toolbar icon is the docs favicon plus a small status dot. The manifest
   // names the base variants; the worker swaps in the others per tab.
@@ -200,6 +209,7 @@ if (!watching) {
     if (file && /\.(ts|svelte)$/.test(file)) return;
     refresh();
   });
+  watch(resolve(repo, "ui/src/lib/tokens.css"), refresh);
   watch(resolve(root, "package.json"), refresh);
   watchUrlcanon();
 

@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { Alert, Button, Field, PanelHead, Spinner } from "mem2-ui";
+
   import { icons } from "../icons";
-  import PanelHead from "./PanelHead.svelte";
 
   let {
     server = $bindable(""),
@@ -26,23 +27,20 @@
 
   const ConnectionIcon = icons.connection;
   const SaveIcon = icons.save;
-  const LoaderIcon = icons.loading;
   const KeyIcon = icons.key;
-  const ServerIcon = icons.server;
   const CheckIcon = icons.check;
   const FailedIcon = icons.failed;
 </script>
 
-<PanelHead icon={ConnectionIcon} title="Connection">
+<PanelHead icon={ConnectionIcon} title="Connection" headingLevel={1}>
   Point the extension at your mem2 server. Pages are read in this browser; mem2 receives the
   extracted text, title and URL and never fetches the page itself.
 </PanelHead>
 
 <div class="panel-body form-grid">
-  <label class="field span-all">
-    <span class="field-label">
-      <ServerIcon class="icon-sm" aria-hidden="true" /> Server URL
-    </span>
+  <!-- col-span-full alongside span-all: the scoped .span-all rule cannot
+       reach Field's root element (child component), the utility can. -->
+  <Field label="Server URL" error={insecureHint || undefined} class="span-all col-span-full">
     <input
       type="url"
       spellcheck="false"
@@ -50,10 +48,7 @@
       bind:value={server}
       oninput={ondirty}
     />
-    {#if insecureHint}
-      <span class="hint warn">{insecureHint}</span>
-    {/if}
-  </label>
+  </Field>
 
   <label class="field span-all">
     <span class="field-label">
@@ -74,32 +69,35 @@
   </label>
 
   <div class="actions span-all">
-    <button class="with-icon" onclick={onsave}>
+    <Button variant="primary" size="lg" onclick={onsave}>
       <SaveIcon class="icon-sm" aria-hidden="true" /> Save connection
-    </button>
-    <button class="secondary with-icon" disabled={testing} onclick={ontest}>
+    </Button>
+    <Button variant="secondary" size="lg" disabled={testing} onclick={ontest}>
       {#if testing}
-        <LoaderIcon class="icon-sm spin" aria-hidden="true" /> Testing…
+        <Spinner /> Testing…
       {:else}
         <ConnectionIcon class="icon-sm" aria-hidden="true" /> Test connection
       {/if}
-    </button>
-    <button class="secondary with-icon" type="button" onclick={oncreatekey}>
+    </Button>
+    <Button variant="secondary" size="lg" onclick={oncreatekey}>
       <KeyIcon class="icon-sm" aria-hidden="true" /> Create API key
-    </button>
+    </Button>
   </div>
 
   {#if testResult}
     {@const ResultIcon = testResult.ok ? CheckIcon : FailedIcon}
-    <div class="test-result {testResult.ok ? 'ok' : 'err'} span-all" role="status">
-      <span class="test-icon" aria-hidden="true">
-        <ResultIcon class="icon-md" />
-      </span>
-      <div class="test-copy">
-        <strong>{testResult.title}</strong>
-        <span>{testResult.detail}</span>
+    <!-- col-span-full alongside span-all: see the Field note above. -->
+    <Alert variant={testResult.ok ? "success" : "error"} class="span-all col-span-full">
+      <div class="test-row">
+        <span class="test-icon" aria-hidden="true">
+          <ResultIcon class="icon-md" />
+        </span>
+        <div class="test-copy">
+          <strong>{testResult.title}</strong>
+          <span>{testResult.detail}</span>
+        </div>
       </div>
-    </div>
+    </Alert>
   {/if}
 </div>
 
@@ -139,26 +137,13 @@
     margin-top: 8px;
   }
 
-  .test-result {
+  .test-row {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    padding: 13px 15px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
   }
 
-  .test-result.ok {
-    border-color: #2e5c37;
-    background: color-mix(in srgb, var(--ok) 6%, var(--panel));
-  }
-
-  .test-result.err {
-    border-color: #5c2e2e;
-    background: color-mix(in srgb, var(--err) 6%, var(--panel));
-  }
-
+  /* Colours inherit from the shared Alert (success/error text colour). */
   .test-icon {
     display: grid;
     place-items: center;
@@ -166,18 +151,7 @@
     width: 32px;
     height: 32px;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--dim) 12%, transparent);
-    color: var(--dim);
-  }
-
-  .test-result.ok .test-icon {
-    background: color-mix(in srgb, var(--ok) 16%, transparent);
-    color: var(--ok);
-  }
-
-  .test-result.err .test-icon {
-    background: color-mix(in srgb, var(--err) 16%, transparent);
-    color: var(--err);
+    background: color-mix(in srgb, currentColor 16%, transparent);
   }
 
   .test-copy {
@@ -185,18 +159,6 @@
     flex-direction: column;
     gap: 3px;
     min-width: 0;
-  }
-
-  .test-copy strong {
-    color: var(--fg);
-  }
-
-  .test-result.ok .test-copy strong {
-    color: var(--ok);
-  }
-
-  .test-result.err .test-copy strong {
-    color: var(--err);
   }
 
   .test-copy span {

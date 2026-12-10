@@ -2,13 +2,10 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import { Alert, Badge, Button, Panel } from "mem2-ui";
 
   import { api, failureText, isUnauthorized } from "#lib/api.ts";
-  import Alert from "#lib/components/Alert.svelte";
-  import Badge from "#lib/components/Badge.svelte";
-  import Button from "#lib/components/Button.svelte";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
-  import Panel from "#lib/components/Panel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { firstMatchRange } from "#lib/highlight.ts";
@@ -17,18 +14,15 @@
   import type { DocumentBody as DocumentDetail } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
-
   let { params }: PageProps = $props();
   let id = $derived(params.id);
   /// Search terms passed by the result card, so the body can mark and scroll.
   let highlightQuery = $derived(page.url.searchParams.get("highlight")?.trim() ?? "");
-
   const docQuery = createQuery({
     execute: (signal: AbortSignal, documentId: string) =>
       api<DocumentDetail>(`/documents/${encodeURIComponent(documentId)}`, { signal }),
     deps: (): [string] => [id],
   });
-
   let doc = $derived(docQuery.current ?? null);
   let tier = $derived(tierInfo(doc?.storage_tier ?? "full"));
   let loading = $derived(docQuery.isProcessing);
@@ -36,9 +30,7 @@
   let authError = $derived(
     docQuery.error?.reason === "error" && isUnauthorized(docQuery.error.error),
   );
-
   let deleteError = $state("");
-
   const deleteTask = createTask({
     execute: (signal: AbortSignal) =>
       api(`/documents/${encodeURIComponent(id)}`, { method: "DELETE", signal }),
@@ -49,9 +41,7 @@
       deleteError = failureText(failure);
     },
   });
-
   let deleting = $derived(deleteTask.isProcessing);
-
   /// Scrolls the first match into view once the body is on screen, and again when
   /// the body or the incoming query changes.
   function scrollToMatch(node: HTMLElement): void {
@@ -67,7 +57,6 @@
       behavior: "smooth",
     });
   }
-
   async function removeDocument(): Promise<void> {
     if (!doc) return;
     const label = doc.title || doc.id;
@@ -85,7 +74,6 @@
 <div class="mb-4 text-sm">
   <a href={resolve("/")}>← back to search</a>
 </div>
-
 {#if loadError}
   <Alert variant="error">
     {loadError}
@@ -130,11 +118,9 @@
         </div>
       </div>
     </div>
-
     {#if doc.summary}
       <p class="text-muted mb-4 text-sm leading-6">{doc.summary}</p>
     {/if}
-
     {#if doc.body}
       <div {@attach scrollToMatch}>
         <DocumentBody body={doc.body} url={doc.url} sourceType={doc.source_type} {highlightQuery} />
@@ -152,7 +138,6 @@
         {tier.description}
       </p>
     {/if}
-
     <div class="border-line mt-6 border-t pt-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>

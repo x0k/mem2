@@ -22,6 +22,9 @@ l:
 c: fmt lint test
     echo "check: fmt, clippy and tests passed"
 
+ui:
+    pnpm --filter mem2-ui run verify
+
 w:
     pnpm --filter mem2-web run verify
 

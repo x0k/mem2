@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, IconButton, Spinner } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons } from "./icons";
@@ -25,7 +26,6 @@
   const ExternalIcon = icons.external;
   const CheckIcon = icons.check;
   const FailedIcon = icons.failed;
-  const LoaderIcon = icons.loading;
   const ChevronDownIcon = icons.down;
   const ChevronUpIcon = icons.up;
 
@@ -492,15 +492,14 @@
       <span>Capture</span>
     </span>
   </div>
-  <button
-    class="icon-button"
-    type="button"
+  <IconButton
+    size="md"
     onclick={openSettings}
     title="Extension settings"
     aria-label="Extension settings"
   >
     <SettingsIcon class="icon-sm" aria-hidden="true" />
-  </button>
+  </IconButton>
 </header>
 
 <main>
@@ -510,11 +509,11 @@
     {:else if statusKind === "err"}
       <FailedIcon class="icon-sm" aria-hidden="true" />
     {:else}
-      <LoaderIcon class="icon-sm spin" aria-hidden="true" />
+      <Spinner />
     {/if}
     <span class="connection-text">{statusText}</span>
     {#if statusKind === "err"}
-      <button class="connection-action" type="button" onclick={openSettings}>Settings</button>
+      <Button variant="secondary" size="sm" onclick={openSettings}>Settings</Button>
     {/if}
   </div>
 
@@ -605,17 +604,21 @@
   {/if}
 
   <section class="actions">
-    <button
-      class="primary-action"
+    <Button
+      variant="primary"
+      size="lg"
+      class="w-full"
       disabled={busy || pageChars === 0}
       onclick={() => void run("page")}
     >
       <SaveIcon class="icon-sm" aria-hidden="true" />
       Capture page
-    </button>
+    </Button>
     <div class="action-row">
-      <button
-        class="secondary-action"
+      <Button
+        variant="secondary"
+        size="lg"
+        class="flex-1"
         disabled={busy || selectionChars === 0}
         onclick={() => void run("selection")}
         title={selectionChars
@@ -623,22 +626,23 @@
           : "Select text on the page first"}
       >
         <SelectionIcon class="icon-sm" aria-hidden="true" />
-        <span
+        <span class="min-w-0 truncate"
           >{selectionChars
             ? `Save selection (${selectionChars.toLocaleString()})`
             : "Save selection"}</span
         >
-      </button>
-      <button
-        class="secondary-action"
-        type="button"
+      </Button>
+      <Button
+        variant="secondary"
+        size="lg"
+        class="flex-1"
         disabled={busy || pageChars === 0}
         onclick={() => void runHighlight()}
         title="Mark passages and save them as one note"
       >
         <HighlightIcon class="icon-sm" aria-hidden="true" />
         <span>Highlight</span>
-      </button>
+      </Button>
     </div>
   </section>
 
@@ -649,7 +653,7 @@
       {:else if resultKind === "err"}
         <FailedIcon class="icon-sm" aria-hidden="true" />
       {:else}
-        <LoaderIcon class="icon-sm spin" aria-hidden="true" />
+        <Spinner />
       {/if}
       <span>{resultText}</span>
     </div>
@@ -659,10 +663,10 @@
     <div class="queue {queue.authBlocked ? 'err' : ''}">
       <ClockIcon class="icon-sm" aria-hidden="true" />
       <span>{queueText(queue)}</span>
-      <button class="inline-action" type="button" onclick={() => void drainOutbox()}>
+      <Button variant="ghost" size="sm" onclick={() => void drainOutbox()}>
         <RetryIcon class="icon-sm" aria-hidden="true" />
         Retry
-      </button>
+      </Button>
     </div>
   {/if}
 
@@ -684,11 +688,11 @@
 
   {#if showOpen}
     <footer>
-      <button class="footer-link" type="button" onclick={openMem2}>
+      <Button variant="ghost" size="sm" onclick={openMem2}>
         <ExternalIcon class="icon-sm" aria-hidden="true" />
         Open mem2
-      </button>
-      <button class="footer-link" type="button" onclick={openWebSettings}>Account</button>
+      </Button>
+      <Button variant="ghost" size="sm" onclick={openWebSettings}>Account</Button>
     </footer>
   {/if}
 </main>
@@ -754,26 +758,6 @@
     text-transform: uppercase;
   }
 
-  .icon-button {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--dim);
-  }
-
-  .icon-button:not(:disabled):hover {
-    border-color: var(--line);
-    background: var(--panel-2);
-    color: var(--fg);
-    filter: none;
-  }
-
   main {
     display: flex;
     flex-direction: column;
@@ -810,21 +794,6 @@
     border-color: color-mix(in srgb, var(--err) 32%, var(--line));
     background: color-mix(in srgb, var(--err) 5%, var(--panel));
     color: var(--err);
-  }
-
-  .connection-action {
-    flex: none;
-    padding: 0;
-    background: none;
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .connection-action:not(:disabled):hover {
-    background: none;
-    filter: none;
-    text-decoration: underline;
   }
 
   .page {
@@ -1125,56 +1094,10 @@
     gap: 7px;
   }
 
-  .primary-action {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    width: 100%;
-    padding: 10px 14px;
-    border-radius: 8px;
-    background: var(--accent);
-    box-shadow: 0 8px 20px -12px color-mix(in srgb, var(--accent) 80%, transparent);
-    color: #0d1117;
-    font-size: 12px;
-    font-weight: 650;
-  }
-
-  .primary-action:disabled {
-    box-shadow: none;
-  }
-
   .action-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 7px;
-  }
-
-  .secondary-action {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-width: 0;
-    padding: 8px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--panel);
-    color: var(--fg);
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .secondary-action:not(:disabled):hover {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-    background: var(--panel-2);
-    filter: none;
-  }
-
-  .secondary-action span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .result {
@@ -1231,24 +1154,6 @@
     min-width: 0;
   }
 
-  .inline-action {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    gap: 4px;
-    padding: 0;
-    background: none;
-    color: var(--accent);
-    font-size: 10.5px;
-    font-weight: 600;
-  }
-
-  .inline-action:not(:disabled):hover {
-    background: none;
-    filter: none;
-    text-decoration: underline;
-  }
-
   .activity {
     display: flex;
     flex-direction: column;
@@ -1299,22 +1204,5 @@
     gap: 12px;
     padding-top: 10px;
     border-top: 1px solid var(--line);
-  }
-
-  .footer-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0;
-    background: none;
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .footer-link:not(:disabled):hover {
-    background: none;
-    filter: none;
-    text-decoration: underline;
   }
 </style>

@@ -3,7 +3,6 @@
 
 import Settle from "~icons/lucide/arrow-down-to-line";
 import Readability from "~icons/lucide/book-open";
-import Verbatim from "~icons/lucide/braces";
 import Age from "~icons/lucide/clock";
 import Visits from "~icons/lucide/eye";
 import Domain from "~icons/lucide/globe";
@@ -20,7 +19,6 @@ export const policyIcons: Record<PolicyNodeKind, typeof Entry> = {
   domain: Domain,
   url: Url,
   source: Source,
-  verbatim: Verbatim,
   readability: Readability,
   visits: Visits,
   age: Age,

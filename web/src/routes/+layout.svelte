@@ -69,7 +69,7 @@
           class={[
             "rounded-md px-2.5 py-1 text-sm transition-colors",
             isActive(link.href) ? "bg-panel text-ink" : "text-muted hover:bg-panel hover:text-ink",
-          ].join(" ")}
+          ]}
         >
           {link.label}
         </a>

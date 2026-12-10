@@ -1,24 +1,19 @@
 <script lang="ts">
+  import { Alert, Button, Panel } from "mem2-ui";
+
   import { api, failureText, jsonInit } from "../api";
   import { createTask } from "../task.svelte";
   import { SOURCE_TYPES } from "../types";
-  import Alert from "./Alert.svelte";
-  import Button from "./Button.svelte";
-  import Panel from "./Panel.svelte";
-
   interface Props {
     onCaptured?: () => void;
   }
-
   let { onCaptured }: Props = $props();
-
   let title = $state("");
   let url = $state("");
   let captureType = $state("note");
   let body = $state("");
   let status = $state("");
   let error = $state("");
-
   const captureTask = createTask({
     execute: (signal: AbortSignal, payload: Record<string, string>) =>
       api<{ status: string; id: string; chunk_count: number }>("/documents", {
@@ -37,9 +32,7 @@
       error = failureText(failure);
     },
   });
-
   let capturing = $derived(captureTask.isProcessing);
-
   function capture(event?: SubmitEvent): void {
     event?.preventDefault();
     if (!body.trim()) {
@@ -70,20 +63,17 @@
         {/each}
       </select>
     </div>
-
     <textarea
       class="field min-h-36 resize-y"
       placeholder="Paste the text you want to keep…"
       aria-label="Text to capture"
       bind:value={body}></textarea>
-
     <div class="flex flex-wrap items-center gap-2">
       <Button type="submit" variant="primary" disabled={capturing}>
         {capturing ? "Capturing…" : "Capture"}
       </Button>
       {#if status}<span class="text-ok text-sm">{status}</span>{/if}
     </div>
-
     {#if error}<Alert variant="error">{error}</Alert>{/if}
   </form>
 </Panel>

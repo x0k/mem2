@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
+  import { Button, Field, PanelHead, Switch } from "mem2-ui";
 
   import { icons } from "../icons";
   import type { FlowNode } from "../pipeline-ui";
   import PipelineEditor from "../PipelineEditor.svelte";
   import type { Registry } from "../types";
-  import PanelHead from "./PanelHead.svelte";
 
+  // `dirty` covers the capture pipeline plus the auto/delay fields.
+  // Registries save immediately and are excluded from it.
   let {
     auto = $bindable(false),
     delaySeconds = $bindable(""),
@@ -15,6 +17,7 @@
     edges = $bindable<Edge[]>([]),
     registries = [],
     active = true,
+    dirty = false,
     onsave,
     onreset,
     onuploadregistry,
@@ -27,6 +30,7 @@
     edges: Edge[];
     registries?: Registry[];
     active?: boolean;
+    dirty?: boolean;
     onsave: () => void;
     onreset: () => void;
     onuploadregistry?: (file: File) => void;
@@ -39,28 +43,25 @@
   const ResetIcon = icons.reset;
 </script>
 
-<PanelHead icon={CaptureIcon} title="Automatic capture" split>
+<PanelHead icon={CaptureIcon} title="Automatic capture" headingLevel={1} split>
   Choose when pages are read, then shape the rules that decide which pages are kept. Manual captures
   always work.
   {#snippet actions()}
-    <button class="with-icon" onclick={onsave}>
+    <Button variant="primary" size="lg" disabled={!dirty} onclick={onsave}>
       <SaveIcon class="icon-sm" aria-hidden="true" /> Save
-    </button>
+    </Button>
   {/snippet}
 </PanelHead>
 
 <div class="panel-body">
-  <label class="check switch-row">
-    <input type="checkbox" bind:checked={auto} />
-    <span>
-      <strong>Capture pages automatically when they finish loading</strong>
-      <span class="meta">Manual captures always work.</span>
-    </span>
-  </label>
+  <Switch
+    bind:checked={auto}
+    title="Capture pages automatically when they finish loading"
+    description="Manual captures always work."
+  />
 
   <div class="grid-2">
-    <label class="field">
-      Wait before reading
+    <Field label="Wait before reading" hint="Seconds, for client-rendered pages.">
       <input
         type="number"
         min="0"
@@ -69,11 +70,12 @@
         value={delaySeconds}
         oninput={(event) => (delaySeconds = event.currentTarget.value)}
       />
-      <span class="hint">Seconds, for client-rendered pages.</span>
-    </label>
+    </Field>
 
-    <label class="field">
-      New encounter after
+    <Field
+      label="New encounter after"
+      hint="Minutes of quiet between visits to the same page. Closer visits form one encounter bucket and capture once; 0 means once per browser session. mem2 also dedupes unchanged text."
+    >
       <input
         type="number"
         min="0"
@@ -81,11 +83,7 @@
         value={recaptureMinutes}
         oninput={(event) => (recaptureMinutes = event.currentTarget.value)}
       />
-      <span class="hint">
-        Minutes of quiet between visits to the same page. Closer visits form one encounter bucket
-        and capture once; 0 means once per browser session. mem2 also dedupes unchanged text.
-      </span>
-    </label>
+    </Field>
   </div>
 </div>
 
@@ -102,9 +100,9 @@
       </p>
     </div>
     <div class="actions section-actions">
-      <button class="secondary with-icon" onclick={onreset}>
+      <Button variant="secondary" size="lg" onclick={onreset}>
         <ResetIcon class="icon-sm" aria-hidden="true" /> Reset pipeline
-      </button>
+      </Button>
     </div>
   </div>
 
@@ -125,43 +123,10 @@
     gap: 16px;
   }
 
-  .check.switch-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    margin: 0;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-    color: var(--fg);
-  }
-
-  .check.switch-row span {
-    display: block;
-  }
-
-  .check.switch-row strong {
-    font-weight: 600;
-  }
-
   .grid-2 {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 0 18px;
-  }
-
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    color: var(--dim);
-    font-size: 13px;
-  }
-
-  .field input {
-    margin: 0;
   }
 
   .pipeline-section {

@@ -1,18 +1,5 @@
-@import "tailwindcss";
-
-@theme {
-  --color-canvas: #101014;
-  --color-panel: #17171d;
-  --color-panel-2: #1d1d26;
-  --color-line: #26262f;
-  --color-ink: #e6e6ec;
-  --color-muted: #9a9aa8;
-  --color-accent: #7fb4ff;
-  --color-accent-soft: #243650;
-  --color-ok: #9ee6a8;
-  --color-err: #ff9a9a;
-  --color-warn: #f4d38a;
-}
+@import "mem2-ui/tokens.css";
+@import "mem2-ui/theme.css";
 
 @layer base {
   html {

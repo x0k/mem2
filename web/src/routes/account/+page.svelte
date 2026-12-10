@@ -1,24 +1,20 @@
 <script lang="ts">
+  import { Alert, Button, Panel } from "mem2-ui";
+
   import { api, clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
-  import Alert from "#lib/components/Alert.svelte";
-  import Button from "#lib/components/Button.svelte";
   import KeysPanel from "#lib/components/KeysPanel.svelte";
-  import Panel from "#lib/components/Panel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { beginOidcLogin } from "#lib/oidc.ts";
   import { createQuery } from "#lib/task.svelte.ts";
   import type { Health, Me } from "#lib/types.ts";
-
   const healthQuery = createQuery({
     execute: (signal: AbortSignal) => api<Health>("/health", { signal }),
     deps: (): [] => [],
   });
-
   const meQuery = createQuery({
     execute: (signal: AbortSignal) => api<Me>("/api/me", { signal }),
     deps: (): [] => [],
   });
-
   let health = $derived(healthQuery.current ?? null);
   let healthError = $derived(healthQuery.error ? failureText(healthQuery.error) : "");
   let me = $derived(meQuery.current ?? null);
@@ -34,7 +30,9 @@
   let deletingAll = $state(false);
   let deleteAllError = $state("");
   let deleteAllResult = $state("");
-
+  let resettingReviews = $state(false);
+  let resetReviewsError = $state("");
+  let resetReviewsResult = $state("");
   async function signInWithToken(event?: SubmitEvent): Promise<void> {
     event?.preventDefault();
     saving = true;
@@ -49,7 +47,6 @@
       saving = false;
     }
   }
-
   async function forget(): Promise<void> {
     sessionError = "";
     try {
@@ -62,7 +59,6 @@
     meQuery.clear();
     meQuery.current = undefined;
   }
-
   async function oidc(): Promise<void> {
     signingIn = true;
     loginError = "";
@@ -73,7 +69,33 @@
       signingIn = false;
     }
   }
-
+  async function resetReviews(): Promise<void> {
+    const confirmed = await askConfirm(
+      "Make every deferred review due now? Deferred documents become eligible for review on the consolidation worker's next pass. Settled documents are not affected.",
+      {
+        title: "Reset deferred reviews",
+        confirmLabel: "Reset reviews",
+      },
+    );
+    if (!confirmed) return;
+    resettingReviews = true;
+    resetReviewsError = "";
+    resetReviewsResult = "";
+    try {
+      const result = await api<{ reset: number }>("/consolidation/reset-reviews", {
+        method: "POST",
+      });
+      const noun = result.reset === 1 ? "review" : "reviews";
+      resetReviewsResult =
+        result.reset === 0
+          ? "No deferred reviews to reset."
+          : `Reset ${result.reset} deferred ${noun}; due on the worker's next pass.`;
+    } catch (problem) {
+      resetReviewsError = failureText({ reason: "error", error: problem });
+    } finally {
+      resettingReviews = false;
+    }
+  }
   async function deleteAll(): Promise<void> {
     const confirmed = await askConfirm(
       "Delete every memory you captured? This removes all documents, chunks and embeddings from this account. It cannot be undone.",
@@ -132,7 +154,6 @@
       itself. API keys are for clients and the browser extension, not for web sign-in.
     </p>
   {/if}
-
   <form onsubmit={signInWithToken} class="mt-3 flex flex-wrap gap-2">
     <input
       type="password"
@@ -147,11 +168,9 @@
     </Button>
     <Button onclick={forget}>Sign out</Button>
   </form>
-
   {#if sessionError}
     <Alert variant="error" class="mt-3">{sessionError}</Alert>
   {/if}
-
   {#if meError}
     <Alert variant="error" class="mt-3">
       {meError}
@@ -165,9 +184,7 @@
     </Alert>
   {/if}
 </Panel>
-
 <KeysPanel />
-
 <Panel title="Instance">
   {#if healthError}
     <Alert variant="error" class="mt-3">{healthError}</Alert>
@@ -198,9 +215,24 @@
     </div>
   {/if}
 </Panel>
-
 <Panel title="Danger zone">
   <p class="text-muted text-sm leading-6">
+    Make every deferred review due now: documents whose consolidation deadline is in the future
+    become eligible for review on the worker's next pass. Settled documents and your API keys are
+    not affected.
+  </p>
+  <div class="mt-3 flex flex-wrap items-center gap-2">
+    <Button variant="danger" onclick={resetReviews} disabled={resettingReviews}>
+      {resettingReviews ? "Resetting…" : "Reset deferred reviews"}
+    </Button>
+  </div>
+  {#if resetReviewsError}
+    <Alert variant="error" class="mt-3">{resetReviewsError}</Alert>
+  {/if}
+  {#if resetReviewsResult}
+    <Alert variant="success" class="mt-3">{resetReviewsResult}</Alert>
+  {/if}
+  <p class="text-muted mt-6 text-sm leading-6">
     Remove every memory captured by this account: documents, chunks, embeddings and capture history.
     Other users and your API keys are not affected. This cannot be undone.
   </p>

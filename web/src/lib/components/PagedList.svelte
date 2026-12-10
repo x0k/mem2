@@ -1,5 +1,6 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { Alert, Badge, Button } from "mem2-ui";
   import { tick } from "svelte";
 
   import { failureText, isUnauthorized } from "../api";
@@ -7,11 +8,7 @@
   import { formatDateTime } from "../format";
   import { ExternalLink } from "../icons";
   import { createQuery } from "../task.svelte";
-  import Alert from "./Alert.svelte";
-  import Badge from "./Badge.svelte";
-  import Button from "./Button.svelte";
   import Highlight from "./Highlight.svelte";
-
   interface Props {
     /// Identity of the request behind the list: a change restarts it at page 0.
     requestKey: string;
@@ -21,35 +18,28 @@
     /// Terms to mark in titles and snippets, usually the current search query.
     highlightQuery?: string;
   }
-
   let { requestKey, loadPage, emptyText = "", highlightQuery = "" }: Props = $props();
-
   /// How close the sentinel gets to the viewport before the next page starts.
   const LOAD_MARGIN = 400;
-
   interface LoadedPage {
     offset: number;
     page: CardPage;
   }
-
   const emptyPage: LoadedPage = {
     offset: 0,
     page: { cards: [], count: 0, hasMore: true },
   };
-
   let items = $state<MemoryCard[]>([]);
   let summary = $state("");
   let notes = $state<string[]>([]);
   let hasMore = $state(true);
   let sentinel: HTMLDivElement | null = null;
-
   /// Incremented to request the next page; the query's deps turn it into a run.
   let pageToken = $state(0);
   /// Plain state: `execute` and `onSuccess` read and advance the cursor without
   /// making the deps effect re-run on every page.
   let activeKey = "";
   let nextOffset = 0;
-
   const pageQuery = createQuery({
     execute: async (signal: AbortSignal, runKey: string, _token: number) => {
       // A new request key starts at zero; the same key continues from the cursor.
@@ -79,7 +69,6 @@
       if (grew > 0) void fillViewport();
     },
   });
-
   let pageError = $derived.by(() => {
     const failure = pageQuery.error;
     if (!failure || failure.reason === "aborted") return "";
@@ -91,14 +80,12 @@
   let showEmpty = $derived(
     items.length === 0 && !pageQuery.isFailed && !pageQuery.isProcessing && emptyText !== "",
   );
-
   function loadMore(): void {
     if (pageQuery.isProcessing) return;
     // A failed page keeps its cursor, so the same call retries it.
     if (!hasMore && !pageQuery.isFailed) return;
     pageToken += 1;
   }
-
   /// A short first page on a tall screen leaves the sentinel in view, where no
   /// new intersection is reported. Top the viewport up explicitly.
   async function fillViewport(): Promise<void> {
@@ -108,7 +95,6 @@
       loadMore();
     }
   }
-
   function observeSentinel(node: HTMLDivElement): () => void {
     sentinel = node;
     const observer = new IntersectionObserver(
@@ -139,7 +125,6 @@
         <ExternalLink aria-hidden="true" class="h-4 w-4" />
       </a>
     {/if}
-
     <h3 class="pr-8 text-sm font-semibold break-words">
       <!-- The query rides along so the detail page can mark and scroll to it. -->
       <a
@@ -153,7 +138,6 @@
         <Highlight text={item.title || item.url || item.document_id} query={highlightQuery} />
       </a>
     </h3>
-
     <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
       {#if item.matched}
         <Badge>{item.matched}</Badge>
@@ -176,7 +160,6 @@
         <Badge variant="warn">not fully embedded</Badge>
       {/if}
     </div>
-
     {#if item.snippet}
       <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
         <Highlight text={item.snippet} query={highlightQuery} />
@@ -184,7 +167,6 @@
     {/if}
   </article>
 {/snippet}
-
 {#if pageError}
   <Alert variant="error" class="mt-3">
     {pageError}
@@ -193,14 +175,12 @@
     {/if}
   </Alert>
 {/if}
-
 {#if summary}
   <p class="text-muted mt-4 text-sm">{summary}</p>
 {/if}
 {#each notes as note, index (index)}
   <p class="border-accent/40 text-muted mt-2 border-l-2 pl-3 text-sm">{note}</p>
 {/each}
-
 {#if items.length === 0}
   {#if pageQuery.status === "idle" || pageQuery.isProcessing}
     <p class="text-muted mt-4 text-sm">loading…</p>
@@ -214,7 +194,6 @@
     {/each}
   </div>
 {/if}
-
 <div {@attach observeSentinel} class="mt-4 flex justify-center">
   {#if pageQuery.isProcessing && items.length > 0}
     <span class="text-muted text-sm" aria-live="polite">Loading…</span>

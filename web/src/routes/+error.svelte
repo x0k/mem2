@@ -1,8 +1,7 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-
-  import Panel from "#lib/components/Panel.svelte";
+  import { Panel } from "mem2-ui";
 </script>
 
 <Panel>

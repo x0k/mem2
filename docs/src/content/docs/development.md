@@ -22,7 +22,11 @@ mk ben      # offline 20 000-document benchmark
 The `mkfile` is just a list of those cargo and pnpm commands.
 
 The frontend is a SvelteKit (static adapter) + TypeScript workspace package in
-`web/`, styled with Tailwind CSS. The Rust service is a crate in `server/`, and
+`web/`, styled with Tailwind CSS. UI components shared with the extension live
+in the `mem2-ui` workspace package in `ui/` (`src/lib`, packaged to `dist/` by
+`@sveltejs/package`); both apps import from it and rebuild it before their own
+builds, and its `tokens.css`/`theme.css` are the single source for the shared
+palette. The Rust service is a crate in `server/`, and
 the repository root is a Cargo workspace with `server` as its default member, so
 `cargo run`, `cargo test` and `cargo clippy` still work from the root.
 `pnpm --filter mem2-web run verify` runs the

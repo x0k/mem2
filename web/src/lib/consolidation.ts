@@ -12,7 +12,6 @@ export type PolicyNodeKind =
   | "domain"
   | "url"
   | "source"
-  | "verbatim"
   | "readability"
   | "visits"
   | "age"
@@ -96,7 +95,6 @@ const POLICY_KINDS: readonly string[] = [
   "domain",
   "url",
   "source",
-  "verbatim",
   "readability",
   "visits",
   "age",
@@ -124,7 +122,7 @@ export interface NodeGroup {
 export const NODE_GROUPS: NodeGroup[] = [
   {
     label: "Checks",
-    kinds: ["domain", "url", "source", "verbatim", "readability", "visits", "age"],
+    kinds: ["domain", "url", "source", "readability", "visits", "age"],
   },
   { label: "Judgement", kinds: ["model"] },
   { label: "Outcomes", kinds: ["settle", "defer"] },
@@ -152,10 +150,6 @@ const OUTPUTS: Partial<Record<PolicyNodeKind, OutputHandle[]>> = {
   source: [
     { id: MATCH, label: "Matches" },
     { id: ELSE, label: "Otherwise" },
-  ],
-  verbatim: [
-    { id: MATCH, label: "Verbatim" },
-    { id: ELSE, label: "Prose" },
   ],
   visits: [
     { id: MATCH, label: "At least" },
@@ -190,8 +184,6 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "URL path";
     case "source":
       return "Source type";
-    case "verbatim":
-      return "Capture format";
     case "readability":
       return "Readability";
     case "visits":
@@ -237,8 +229,6 @@ export function nodeSummary(node: PolicyNode): string {
       const types = cleanList(node.sourceTypes ?? []);
       return types.length ? types.join(", ") : "no source types yet";
     }
-    case "verbatim":
-      return "verbatim or prose";
     case "readability": {
       const paragraphs = Math.trunc(Number(node.minParagraphs ?? 2));
       const density = Math.trunc(Number(node.maxLinkDensity ?? 55));
@@ -287,48 +277,29 @@ export function inputLabel(input: ModelInput | undefined): string {
 
 const DEFAULT_NODES: PolicyNode[] = [
   { id: "entry", kind: "entry", position: { x: 0, y: 240 } },
-  { id: "verbatim", kind: "verbatim", position: { x: 260, y: 240 } },
   {
     id: "age",
     kind: "age",
-    position: { x: 520, y: 240 },
+    position: { x: 340, y: 240 },
     ageDays: 7,
     ageSince: "last_capture",
   },
-  {
-    id: "hold",
-    kind: "defer",
-    position: { x: 780, y: 80 },
-    deferDays: MAX_DEFER_DAYS,
-    label: "Hold text",
-  },
-  { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 780, y: 240 } },
-  { id: "defer", kind: "defer", position: { x: 780, y: 400 }, deferDays: 7 },
+  { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 680, y: 240 } },
+  { id: "defer", kind: "defer", position: { x: 680, y: 480 }, deferDays: 7 },
 ];
 
-/** The server's default: hold verbatim captures, demote prose at age 7. */
+/** The server's default: demote prose at age 7. Verbatim captures never
+ * reach the graph; the worker settles them as-is. */
 export function defaultPolicy(): Policy {
   return {
     version: POLICY_VERSION,
     nodes: DEFAULT_NODES.map((node) => ({ ...node, position: { ...node.position } })),
     edges: [
       {
-        id: "entry-out-verbatim",
+        id: "entry-out-age",
         source: "entry",
-        target: "verbatim",
-        sourceHandle: ENTRY_OUT,
-      },
-      {
-        id: "verbatim-match-hold",
-        source: "verbatim",
-        target: "hold",
-        sourceHandle: MATCH,
-      },
-      {
-        id: "verbatim-else-age",
-        source: "verbatim",
         target: "age",
-        sourceHandle: ELSE,
+        sourceHandle: ENTRY_OUT,
       },
       {
         id: "age-match-settle",
