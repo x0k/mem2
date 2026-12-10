@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+@source "./";
+
+@theme {
+  --color-canvas: var(--mem2-canvas);
+  --color-panel: var(--mem2-panel);
+  --color-panel-2: var(--mem2-panel-2);
+  --color-line: var(--mem2-line);
+  --color-ink: var(--mem2-ink);
+  --color-muted: var(--mem2-muted);
+  --color-faint: var(--mem2-faint);
+  --color-accent: var(--mem2-accent);
+  --color-accent-soft: var(--mem2-accent-soft);
+  --color-ok: var(--mem2-ok);
+  --color-err: var(--mem2-err);
+  --color-warn: var(--mem2-warn);
+}

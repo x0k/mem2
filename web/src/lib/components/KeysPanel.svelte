@@ -1,33 +1,27 @@
 <script lang="ts">
+  import { Alert, Badge, Button, Panel } from "mem2-ui";
+
   import { api, failureText, isUnauthorized, jsonInit } from "../api";
   import { askConfirm } from "../confirm.svelte";
   import { formatDateTime } from "../format";
   import { createQuery, createTask } from "../task.svelte";
   import type { ApiKey, NewApiKey } from "../types";
-  import Alert from "./Alert.svelte";
-  import Badge from "./Badge.svelte";
-  import Button from "./Button.svelte";
-  import Panel from "./Panel.svelte";
-
   const keysQuery = createQuery({
     execute: (signal: AbortSignal) => api<{ keys: ApiKey[] }>("/api/keys", { signal }),
     initialValue: { keys: [] as ApiKey[] },
     deps: (): [] => [],
   });
-
   let keys = $derived(keysQuery.current.keys);
   let loading = $derived(keysQuery.isProcessing);
   let loadError = $derived(keysQuery.error ? failureText(keysQuery.error) : "");
   let authError = $derived(
     keysQuery.error?.reason === "error" && isUnauthorized(keysQuery.error.error),
   );
-
   let actionError = $state("");
   let name = $state("");
   let created = $state<NewApiKey | null>(null);
   let copied = $state(false);
   let revoking = $state("");
-
   const createKeyTask = createTask({
     execute: (signal: AbortSignal, keyName: string) =>
       api<NewApiKey>("/api/keys", {
@@ -44,7 +38,6 @@
       actionError = failureText(failure);
     },
   });
-
   const revokeTask = createTask({
     execute: (signal: AbortSignal, key: ApiKey) =>
       api(`/api/keys/${encodeURIComponent(key.id)}`, { method: "DELETE", signal }),
@@ -58,9 +51,7 @@
       actionError = failureText(failure);
     },
   });
-
   let creating = $derived(createKeyTask.isProcessing);
-
   function create(event?: SubmitEvent): void {
     event?.preventDefault();
     const keyName = name.trim();
@@ -72,7 +63,6 @@
     copied = false;
     createKeyTask.run(keyName);
   }
-
   async function copy(): Promise<void> {
     if (!created) return;
     try {
@@ -82,7 +72,6 @@
       copied = false;
     }
   }
-
   async function revoke(key: ApiKey): Promise<void> {
     const confirmed = await askConfirm(
       `Revoke “${key.name}”? Requests using it stop working immediately.`,
@@ -106,7 +95,6 @@
     A key is shown once. Revocation is immediate; the key list keeps a revoked entry so you can see
     what was used and when.
   </p>
-
   {#if loadError || actionError}
     <Alert variant="error" class="mt-3">
       {actionError || loadError}
@@ -115,7 +103,6 @@
       {/if}
     </Alert>
   {/if}
-
   {#if created}
     <div class="border-accent/40 bg-accent/10 mt-4 rounded-lg border p-4">
       <p class="text-ok text-sm">Copy this key now. It will not be shown again.</p>
@@ -128,7 +115,6 @@
       </div>
     </div>
   {/if}
-
   <form onsubmit={create} class="mt-4 mb-4 flex flex-wrap gap-2">
     <input
       class="field min-w-52 flex-1"
@@ -140,7 +126,6 @@
       {creating ? "Creating…" : "Create key"}
     </Button>
   </form>
-
   {#if loading}
     <p class="text-muted text-sm">loading…</p>
   {:else if keys.length === 0}

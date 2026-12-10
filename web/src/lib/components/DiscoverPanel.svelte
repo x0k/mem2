@@ -1,25 +1,18 @@
 <script lang="ts">
+  import { Alert, Badge, Button, Panel, PanelHead } from "mem2-ui";
+
   import { api, errorText, failureText, jsonInit } from "../api";
   import { abortPrevious, createTask } from "../task.svelte";
   import type { DiscoverResponse, DiscoverResult } from "../types";
-  import Alert from "./Alert.svelte";
-  import Badge from "./Badge.svelte";
-  import Button from "./Button.svelte";
-  import Panel from "./Panel.svelte";
-  import SectionHeader from "./SectionHeader.svelte";
-
   interface Props {
     onCaptured?: () => void;
   }
-
   let { onCaptured }: Props = $props();
-
   let query = $state("");
   let discover = $state<DiscoverResponse | null>(null);
   let error = $state("");
   let captureStates = $state<Record<string, { text: string; error: boolean }>>({});
   let capturing = $state<Record<string, boolean>>({});
-
   const discoverTask = createTask({
     execute: (signal: AbortSignal, query: string) =>
       api<DiscoverResponse>("/discover", {
@@ -36,9 +29,7 @@
       error = failureText(failure);
     },
   });
-
   let discovering = $derived(discoverTask.isProcessing);
-
   function runDiscover(event?: SubmitEvent): void {
     event?.preventDefault();
     if (!query.trim()) {
@@ -47,7 +38,6 @@
     }
     discoverTask.run(query.trim());
   }
-
   async function captureDiscovered(result: DiscoverResult): Promise<void> {
     // Each row captures independently and several can be in flight, so this
     // deliberately does not share one task: a task tracks only its latest run.
@@ -59,13 +49,11 @@
       };
       return;
     }
-
     captureStates = { ...captureStates, [result.url]: { text: "Capturing…", error: false } };
     capturing = { ...capturing, [result.url]: true };
     const payload: Record<string, string> = { body: text, source_type: "web" };
     if (result.title) payload.title = result.title;
     if (result.url) payload.url = result.url;
-
     try {
       const out = await api<{ status: string; id: string }>(
         "/documents",
@@ -100,22 +88,19 @@
       {discovering ? "Searching…" : "Discover"}
     </Button>
   </form>
-
   {#if error}
     <Alert variant="error" class="mt-3">{error}</Alert>
   {/if}
 </Panel>
-
 {#if discover}
   <section aria-labelledby="discover-results-title">
-    <SectionHeader
+    <PanelHead
       id="discover-results-title"
       title="Results"
       description={`${discover.results.length} ${
         discover.results.length === 1 ? "result" : "results"
       } · ${discover.took_ms} ms · not saved`}
     />
-
     <div class="space-y-3">
       {#each discover.results as result (result.url)}
         <article class="card-sm">
@@ -128,15 +113,12 @@
               {result.title || "Untitled result"}
             {/if}
           </h3>
-
           {#if result.score !== null}
             <div class="mt-1"><Badge>score {result.score.toFixed(3)}</Badge></div>
           {/if}
-
           <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
             {(result.content || "").slice(0, 600)}
           </p>
-
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <Button
               size="sm"

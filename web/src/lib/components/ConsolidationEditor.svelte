@@ -7,6 +7,7 @@
     type Connection,
     type Edge,
   } from "@xyflow/svelte";
+  import { Button, IconButton } from "mem2-ui";
 
   import "@xyflow/svelte/style.css";
 
@@ -28,7 +29,6 @@
   } from "#lib/consolidation.ts";
 
   import ConsolidationNode from "./ConsolidationNode.svelte";
-
   // The parent owns the graph while it is being edited. SvelteFlow updates the
   // bound arrays directly; loading or resetting replaces them from outside.
   let {
@@ -38,19 +38,16 @@
     nodes?: FlowNode[];
     edges?: Edge[];
   } = $props();
-
   const nodeTypes = { policy: ConsolidationNode };
   const selected = $derived(nodes.find((node) => node.selected) || null);
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   const errors = $derived(validatePolicy(pipeline));
-
   function selectNode(id: string | null): void {
     nodes = nodes.map((node) =>
       Boolean(node.selected) === (node.id === id) ? node : { ...node, selected: node.id === id },
     );
   }
-
   function updateNode(patch: Partial<PolicyNode>): void {
     if (!selected || !selectedNode) return;
     const id = selected.id;
@@ -60,7 +57,6 @@
       node.id === id ? { ...node, data: { ...node.data, node: updated } } : node,
     );
   }
-
   // Number fields delay write-back while empty/invalid: writing 0 on clear
   // would snap the input back and flash validation errors. The previous
   // value stays in the graph until a non-empty number parses, and the input
@@ -71,39 +67,30 @@
     if (!Number.isFinite(parsed)) return;
     updateNode(patch(parsed));
   }
-
   function updateVisits(value: string): void {
     updateNumber(value, (visits) => ({ visits }));
   }
-
   function updateAgeDays(value: string): void {
     updateNumber(value, (ageDays) => ({ ageDays }));
   }
-
   function updateDeferDays(value: string): void {
     updateNumber(value, (deferDays) => ({ deferDays }));
   }
-
   function updateDomains(value: string): void {
     updateNode({ domains: value.split(/\r?\n/).map((line) => line.trim()) });
   }
-
   function updatePaths(value: string): void {
     updateNode({ paths: value.split(/\r?\n/).map((line) => line.trim()) });
   }
-
   function updateMinChars(value: string): void {
     updateNumber(value, (minChars) => ({ minChars }));
   }
-
   function updateMinParagraphs(value: string): void {
     updateNumber(value, (minParagraphs) => ({ minParagraphs }));
   }
-
   function updateMaxLinkDensity(value: string): void {
     updateNumber(value, (maxLinkDensity) => ({ maxLinkDensity }));
   }
-
   function toggleSource(type: string): void {
     if (!selectedNode) return;
     const current = selectedNode.sourceTypes ?? [];
@@ -113,18 +100,15 @@
         : [...current, type],
     });
   }
-
   function isPinnedNode(node: PolicyNode): boolean {
     return node.kind === "entry";
   }
-
   function removeSelected(): void {
     const node = selected;
     if (!node || isPinnedNode(node.data.node)) return;
     nodes = nodes.filter((entry) => entry.id !== node.id);
     edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
   }
-
   function isValidConnection(connection: Connection | Edge): boolean {
     if (!connection.source || !connection.target) return false;
     if (connection.source === connection.target) return false;
@@ -141,7 +125,6 @@
         edge.source === connection.source && (edge.sourceHandle || "") === connection.sourceHandle,
     );
   }
-
   function beforeConnect(connection: Connection): Edge | null {
     if (!isValidConnection(connection)) return null;
     const { source, target, sourceHandle } = connection;
@@ -179,7 +162,6 @@
         <Controls />
       </SvelteFlow>
     </div>
-
     <aside
       class="border-line bg-panel flex max-h-[600px] flex-col overflow-hidden rounded-xl border"
     >
@@ -191,14 +173,10 @@
             </span>
             <h3 class="mt-0.5 text-sm font-semibold">{nodeLabel(selectedNode)}</h3>
           </div>
-          <button
-            type="button"
-            class="border-line text-muted hover:text-ink rounded-md border px-2 py-0.5 text-xs"
-            aria-label="Close node settings"
-            onclick={() => selectNode(null)}>×</button
+          <IconButton size="sm" aria-label="Close node settings" onclick={() => selectNode(null)}
+            >×</IconButton
           >
         </div>
-
         <div class="flex-1 space-y-3 overflow-y-auto p-3">
           {#if selectedNode.kind !== "entry"}
             <label class="block text-xs">
@@ -212,7 +190,6 @@
               />
             </label>
           {/if}
-
           {#if selectedNode.kind === "domain"}
             <label class="block text-xs">
               <span class="text-muted">Domains</span>
@@ -260,12 +237,6 @@
                 {/each}
               </div>
             </div>
-          {:else if selectedNode.kind === "verbatim"}
-            <p class="text-muted text-xs leading-5">
-              Matches a verbatim capture: bytes kept exactly, with no full-text row, chunks or
-              vectors. It is usually sent to a long Defer, because there is no index to downscale. A
-              Demote is refused for it rather than leaving a pointer nothing can find.
-            </p>
           {:else if selectedNode.kind === "readability"}
             <label class="block text-xs">
               <span class="text-muted">Minimum characters</span>
@@ -445,14 +416,9 @@
             {/if}
           {/if}
         </div>
-
         {#if !isPinnedNode(selectedNode)}
           <div class="border-line border-t p-3">
-            <button
-              type="button"
-              class="border-err/40 bg-err/10 text-err hover:bg-err/20 rounded-md border px-2.5 py-1 text-xs font-medium"
-              onclick={removeSelected}>Delete node</button
-            >
+            <Button variant="danger" size="sm" onclick={removeSelected}>Delete node</Button>
           </div>
         {/if}
       {:else}
@@ -471,7 +437,6 @@
       {/if}
     </aside>
   </div>
-
   {#if errors.length}
     <ul class="border-err/30 bg-err/5 text-err space-y-1 rounded-lg border p-3 text-xs">
       {#each errors as error, index (index)}
@@ -496,14 +461,12 @@
     --xy-selection-border: 1px dashed #7fb4ff;
     --xy-attribution-background-color: transparent;
   }
-
   .policy-canvas :global(.svelte-flow__controls) {
     border: 1px solid #26262f;
     border-radius: 8px;
     overflow: hidden;
     box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
   }
-
   .policy-canvas :global(.svelte-flow__controls-button) {
     width: 26px;
     height: 26px;
@@ -513,15 +476,12 @@
     background: #1d1d26;
     color: #cbd5e1;
   }
-
   .policy-canvas :global(.svelte-flow__controls-button:hover) {
     background: #26262f;
   }
-
   .policy-canvas :global(.svelte-flow__attribution) {
     background: transparent;
   }
-
   .policy-canvas :global(.svelte-flow__attribution a) {
     color: #475569;
   }

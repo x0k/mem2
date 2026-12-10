@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { Button, PanelHead, Spinner, Switch } from "mem2-ui";
+
   import { icons } from "../icons";
-  import PanelHead from "./PanelHead.svelte";
 
   let {
     onexport,
@@ -23,7 +24,6 @@
   const BackupIcon = icons.backup;
   const ExportIcon = icons.download;
   const ImportIcon = icons.upload;
-  const SyncIcon = icons.loading;
 
   let importFileInput = $state<HTMLInputElement>();
 
@@ -39,7 +39,7 @@
   }
 </script>
 
-<PanelHead icon={BackupIcon} title="Backup">
+<PanelHead icon={BackupIcon} title="Backup" headingLevel={1}>
   Move your pipeline, connection settings and uploaded site lists to another browser profile. The
   API key is never included in an export or a server backup.
 </PanelHead>
@@ -48,20 +48,12 @@
   <section class="group">
     <h2>Server</h2>
 
-    <label class="check switch-row">
-      <input
-        type="checkbox"
-        checked={autoSync}
-        onchange={(event) => onautosync(event.currentTarget.checked)}
-      />
-      <span>
-        <strong>Sync automatically</strong>
-        <span class="meta">
-          Upload after saving; adopt the server copy when Settings opens if it is newer. Off by
-          default; needs an API key.
-        </span>
-      </span>
-    </label>
+    <Switch
+      checked={autoSync}
+      onchange={(v) => onautosync(v)}
+      title="Sync automatically"
+      description="Upload after saving; adopt the server copy when Settings opens if it is newer. Off by default; needs an API key."
+    />
 
     <div class="action-card">
       <div class="action-copy">
@@ -72,13 +64,13 @@
           >. Backing up again replaces it in place. The API key is excluded.
         </span>
       </div>
-      <button class="secondary with-icon" type="button" disabled={syncing} onclick={onsyncpush}>
+      <Button variant="secondary" size="lg" disabled={syncing} onclick={onsyncpush}>
         {#if syncing}
-          <SyncIcon class="icon-sm spin" aria-hidden="true" /> Working…
+          <Spinner /> Working…
         {:else}
           <ImportIcon class="icon-sm" aria-hidden="true" /> Back up
         {/if}
-      </button>
+      </Button>
     </div>
 
     <div class="action-card">
@@ -89,13 +81,13 @@
           this profile is kept.
         </span>
       </div>
-      <button class="secondary with-icon" type="button" disabled={syncing} onclick={onsyncpull}>
+      <Button variant="secondary" size="lg" disabled={syncing} onclick={onsyncpull}>
         {#if syncing}
-          <SyncIcon class="icon-sm spin" aria-hidden="true" /> Working…
+          <Spinner /> Working…
         {:else}
           <ExportIcon class="icon-sm" aria-hidden="true" /> Restore
         {/if}
-      </button>
+      </Button>
     </div>
   </section>
 
@@ -110,9 +102,9 @@
           API key.
         </span>
       </div>
-      <button class="secondary with-icon" type="button" onclick={onexport}>
+      <Button variant="secondary" size="lg" onclick={onexport}>
         <ExportIcon class="icon-sm" aria-hidden="true" /> Export
-      </button>
+      </Button>
     </div>
 
     <div class="action-card">
@@ -123,9 +115,9 @@
           this profile is kept.
         </span>
       </div>
-      <button class="secondary with-icon" type="button" onclick={pickFile}>
+      <Button variant="secondary" size="lg" onclick={pickFile}>
         <ImportIcon class="icon-sm" aria-hidden="true" /> Import
-      </button>
+      </Button>
       <input
         type="file"
         accept="application/json,.json"
@@ -154,26 +146,6 @@
     margin: 0;
     font-size: 18px;
     line-height: 1.25;
-  }
-
-  .check.switch-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    margin: 0;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-    color: var(--fg);
-  }
-
-  .check.switch-row span {
-    display: block;
-  }
-
-  .check.switch-row strong {
-    font-weight: 600;
   }
 
   .action-card {

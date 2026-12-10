@@ -1,13 +1,11 @@
 <script lang="ts">
   import { beforeNavigate, goto } from "$app/navigation";
   import type { Edge } from "@xyflow/svelte";
+  import { Alert, Button, Panel } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { api, failureText, jsonInit } from "#lib/api.ts";
-  import Alert from "#lib/components/Alert.svelte";
-  import Button from "#lib/components/Button.svelte";
   import ConsolidationEditor from "#lib/components/ConsolidationEditor.svelte";
-  import Panel from "#lib/components/Panel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import {
     NODE_GROUPS,
@@ -24,11 +22,9 @@
     type PolicyNode,
   } from "#lib/consolidation.ts";
   import { policyIcons } from "#lib/policy-icons.ts";
-
   interface PolicyResponse {
     pipeline: Policy;
   }
-
   const initial = flowFromPolicy(defaultPolicy());
   // SvelteFlow updates the bound arrays in place, so the policy is a plain
   // derivation and only loading or resetting replaces them from outside.
@@ -44,7 +40,6 @@
   const isDefault = $derived(
     savedCanonical !== null && savedCanonical === canonicalPolicy(defaultPolicy()),
   );
-
   let loading = $state(true);
   let saving = $state(false);
   let resetting = $state(false);
@@ -52,7 +47,6 @@
   let actionError = $state("");
   let status = $state("");
   let menuOpen = $state(false);
-
   function addNode(kind: PolicyNode["kind"]): void {
     const selected = nodes.find((node) => node.selected);
     const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
@@ -70,14 +64,12 @@
     ];
     if (menuOpen) menuOpen = false;
   }
-
   function apply(policy: Policy): void {
     const flow = flowFromPolicy(policy);
     nodes = flow.nodes;
     edges = flow.edges;
     savedCanonical = canonicalPolicy(policy);
   }
-
   $effect(() => {
     if (!menuOpen) return;
     const handler = (event: KeyboardEvent) => {
@@ -86,23 +78,17 @@
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   });
-
-  $effect(() => {
-    if (!dirty) return;
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => {
-      window.removeEventListener("beforeunload", handler);
-    };
-  });
-
   let allowLeave = false;
   beforeNavigate(async (navigation) => {
     if (allowLeave || !dirty) return;
     const to = navigation.to;
     if (!to || to.route.id === navigation.from?.route.id) return;
+    // Leaving the app (closing the tab / navigating to another document):
+    // cancel() triggers the native unload confirmation dialog.
+    if (navigation.type === "leave") {
+      navigation.cancel();
+      return;
+    }
     navigation.cancel();
     const ok = await askConfirm("You have unsaved policy changes. Leave without saving them?", {
       title: "Unsaved changes",
@@ -110,11 +96,18 @@
     });
     if (!ok) return;
     allowLeave = true;
-    // eslint-disable-next-line svelte/no-navigation-without-resolve -- destination is the intercepted navigation's own URL, not a static route
-    await goto(to.url);
-    allowLeave = false;
+    try {
+      if (to.route.id === null) {
+        // Not a SvelteKit route: goto() would reject, so unload the document.
+        window.location.href = to.url.href;
+      } else {
+        // eslint-disable-next-line svelte/no-navigation-without-resolve -- destination is the intercepted navigation's own URL, not a static route
+        await goto(to.url);
+      }
+    } finally {
+      allowLeave = false;
+    }
   });
-
   onMount(async () => {
     try {
       const body = await api<PolicyResponse>("/consolidation");
@@ -125,7 +118,6 @@
       loading = false;
     }
   });
-
   async function save(): Promise<void> {
     // SvelteFlow mutates the $state.raw bound arrays in place, so the derived
     // `pipeline`/`errors` may lag the canvas. Recompute from the current
@@ -148,10 +140,9 @@
       saving = false;
     }
   }
-
   async function reset(): Promise<void> {
     const confirmed = await askConfirm(
-      "Drop this policy and return to the automatic rules: verbatim captures are held in full, and other pages are demoted to a pointer once they are seven days old.",
+      "Drop this policy and return to the automatic rules: pages are held in full and demoted to a pointer once they are seven days old; verbatim captures stay in full as-is.",
       { title: "Reset retention policy", confirmLabel: "Reset policy" },
     );
     if (!confirmed) return;
@@ -193,7 +184,7 @@
               {group.label}
             </span>
             {#each group.kinds as kind (kind)}
-              {@const KindIcon = policyIcons[kind]}
+              {const KindIcon = $derived(policyIcons[kind])}
               <button
                 type="button"
                 role="menuitem"
@@ -209,20 +200,7 @@
       </div>
     </details>
     <span class="flex-1"></span>
-    {#if dirty}
-      <span class="text-warn text-sm">Unsaved changes</span>
-      <span class="text-muted" aria-hidden="true">·</span>
-    {/if}
-    <span
-      class={[
-        "inline-flex items-center gap-1.5 text-sm",
-        errors.length ? "text-err" : "text-ok",
-      ].join(" ")}
-    >
-      <span
-        class={["size-1.5 rounded-full", errors.length ? "bg-err" : "bg-ok"].join(" ")}
-        aria-hidden="true"
-      ></span>
+    <span class={errors.length ? "text-err text-sm font-medium" : "text-ok text-sm font-medium"}>
       {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Graph ready"}
     </span>
     {#if !isDefault && !loadError}
@@ -238,7 +216,6 @@
       {saving ? "Saving…" : "Save policy"}
     </Button>
   </div>
-
   {#if loadError}
     <Alert variant="error">{loadError}</Alert>
   {:else if loading}
@@ -248,7 +225,6 @@
       <ConsolidationEditor bind:nodes bind:edges />
     {/key}
   {/if}
-
   {#if actionError}
     <Alert variant="error" class="mt-3">{actionError}</Alert>
   {/if}
@@ -256,7 +232,6 @@
     <Alert variant="success" class="mt-3">{status}</Alert>
   {/if}
 </Panel>
-
 <Panel title="How the decision runs">
   <div class="text-muted grid gap-3 text-sm leading-6 md:grid-cols-3">
     <div>
@@ -264,17 +239,16 @@
       <p>
         The worker never drops text without a gist and never leaves a document invisible at the
         pointer tier. A missing summary or incomplete vectors postpone the decision and retry later.
-        Verbatim captures have neither by design, so the graph routes them through its Verbatim
-        check; a chunkless record is never demoted.
+        Verbatim captures have neither by design, so they are settled as-is without running the
+        graph; a chunkless record is never demoted.
       </p>
     </div>
     <div>
       <h3 class="text-ink mb-1 font-medium">Age is a node</h3>
       <p>
-        The default holds a verbatim capture and checks age for prose, demoting at seven days. A
-        younger row goes to Defer, which keeps the text and runs the graph again later, so age is
-        the retention gate and there is no second setting to keep in sync. Visit count is available
-        as another explicit check.
+        The default checks age for prose, demoting at seven days. A younger row goes to Defer, which
+        keeps the text and runs the graph again later, so age is the retention gate and there is no
+        second setting to keep in sync. Visit count is available as another explicit check.
       </p>
     </div>
     <div>

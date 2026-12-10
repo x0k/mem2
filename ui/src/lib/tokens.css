@@ -1,0 +1,19 @@
+/* Design tokens shared by the web UI and the extension pages.
+   One palette, two variable spellings: --mem2-* for the shared components,
+   and each app keeps its own legacy names (--color-* in web's Tailwind
+   @theme, --bg/--fg/... in the extension's style.css) as aliases below. */
+:root {
+  color-scheme: dark;
+  --mem2-canvas: #101014;
+  --mem2-panel: #17171d;
+  --mem2-panel-2: #1d1d26;
+  --mem2-line: #26262f;
+  --mem2-ink: #e6e6ec;
+  --mem2-muted: #9a9aa8;
+  --mem2-faint: #6b6b7a;
+  --mem2-accent: #7fb4ff;
+  --mem2-accent-soft: #243650;
+  --mem2-ok: #9ee6a8;
+  --mem2-err: #ff9a9a;
+  --mem2-warn: #f4d38a;
+}

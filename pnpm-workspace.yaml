@@ -1,6 +1,7 @@
 packages:
   - web
   - extension
+  - ui
   - docs
 
 minimumReleaseAgeExclude:

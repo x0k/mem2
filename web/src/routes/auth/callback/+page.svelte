@@ -1,16 +1,13 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { Alert, Panel } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { errorText } from "#lib/api.ts";
-  import Alert from "#lib/components/Alert.svelte";
-  import Panel from "#lib/components/Panel.svelte";
   import { completeOidcLogin } from "#lib/oidc.ts";
-
   let error = $state("");
   let done = $state(false);
-
   onMount(async () => {
     try {
       await completeOidcLogin(location.search);

@@ -5,7 +5,6 @@ import {
   ENTRY_OUT,
   KEEP,
   MATCH,
-  MAX_DEFER_DAYS,
   NODE_GROUPS,
   UNSURE,
   canonicalPolicy,
@@ -114,21 +113,17 @@ describe("consolidation policy", () => {
     expect(policyFromFlow(flow.nodes, flow.edges)).toEqual(policy);
   });
 
-  it("defaults to a verbatim hold, an explicit age check and a defer branch", () => {
+  it("defaults to an explicit age check and a defer branch", () => {
     const policy = defaultPolicy();
-    const verbatim = policy.nodes.find((node) => node.kind === "verbatim");
     const age = policy.nodes.find((node) => node.kind === "age");
     const defer = policy.nodes.find((node) => node.id === "defer");
-    const hold = policy.nodes.find((node) => node.id === "hold");
-    expect(verbatim).toBeDefined();
     expect(age?.ageDays).toBe(7);
     expect(age?.ageSince).toBe("last_capture");
     expect(defer?.deferDays).toBe(7);
-    expect(hold?.deferDays).toBe(MAX_DEFER_DAYS);
     expect(policy.edges).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ source: "verbatim", target: "hold", sourceHandle: MATCH }),
-        expect.objectContaining({ source: "verbatim", target: "age", sourceHandle: ELSE }),
+        expect.objectContaining({ source: "entry", target: "age", sourceHandle: ENTRY_OUT }),
+        expect.objectContaining({ source: "age", target: "settle", sourceHandle: MATCH }),
         expect.objectContaining({ source: "age", target: "defer", sourceHandle: ELSE }),
       ]),
     );

@@ -1,9 +1,8 @@
 <script lang="ts">
-  import Button from "./components/Button.svelte";
+  import { Button } from "mem2-ui";
+
   import { answerConfirm, confirmState } from "./confirm.svelte";
-
   let dialog = $state<HTMLDialogElement | null>(null);
-
   $effect(() => {
     const element = dialog;
     if (!element) return;
@@ -13,12 +12,10 @@
       element.close();
     }
   });
-
   function cancel(event?: Event): void {
     event?.preventDefault();
     answerConfirm(false);
   }
-
   function accept(): void {
     answerConfirm(true);
   }

@@ -2,11 +2,11 @@
   import type { Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
 
+  // Tailwind theme tokens from --mem2-* (theme.css); see Button.svelte.
   type Variant = "error" | "success" | "warning" | "info";
 
   interface Props extends HTMLAttributes<HTMLDivElement> {
     variant?: Variant;
-    class?: string;
     children: Snippet;
   }
 
@@ -22,7 +22,7 @@
 
 <div
   role={variant === "error" ? "alert" : "status"}
-  class={["rounded-md border px-3 py-2 text-sm", styles[variant], extra].join(" ")}
+  class={["rounded-md border px-3 py-2 text-sm", styles[variant], extra]}
   {...rest}
 >
   {@render children()}

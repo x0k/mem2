@@ -229,6 +229,46 @@ export function normalisePipeline(pipeline: Pipeline): Pipeline {
   };
 }
 
+/**
+ * Canonical comparison form for dirty detection, insensitive to node/edge
+ * array order (each side is sorted by id). Positions are included (parity
+ * with the web retention editor — dragging a node counts as a change).
+ * Both sides of the comparison go through here: the saved settings'
+ * pipeline and the editor's derived pipeline.
+ */
+export function canonicalPipeline(pipeline: Pipeline): string {
+  const normalised = normalisePipeline(pipeline);
+  const nodes = normalised.nodes
+    .map((node) => {
+      const out: Record<string, unknown> = {
+        id: node.id,
+        kind: node.kind,
+        x: node.position.x,
+        y: node.position.y,
+      };
+      if (node.label) out.label = node.label;
+      if (node.kind === "url") out.patterns = node.patterns;
+      if (node.kind === "quality") {
+        out.minChars = node.minChars;
+        out.minParagraphs = node.minParagraphs;
+        out.maxLinkDensity = node.maxLinkDensity;
+      }
+      if (node.kind === "decision" && node.prompt) out.prompt = node.prompt;
+      if (node.kind === "skip" && node.reason) out.reason = node.reason;
+      return out;
+    })
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const edges = normalised.edges
+    .map((edge) => ({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: edge.sourceHandle ?? "",
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify({ nodes, edges });
+}
+
 function cleanList(value: string[]): string[] {
   return [...new Set(value.map((entry) => String(entry).trim()).filter(Boolean))];
 }

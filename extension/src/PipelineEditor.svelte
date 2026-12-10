@@ -7,6 +7,7 @@
     type Connection,
     type Edge,
   } from "@xyflow/svelte";
+  import { Button, IconButton } from "mem2-ui";
 
   import "@xyflow/svelte/style.css";
   import FlowFit from "./FlowFit.svelte";
@@ -168,9 +169,9 @@
     <div class="site-lists-head">
       <strong>Site lists</strong>
       {#if onuploadregistry}
-        <button type="button" class="link-button with-icon" onclick={() => registryInput?.click()}>
-          <UploadIcon class="icon-sm" aria-hidden="true" /> Upload</button
-        >
+        <Button variant="ghost" size="sm" onclick={() => registryInput?.click()}>
+          <UploadIcon class="icon-sm" aria-hidden="true" /> Upload
+        </Button>
       {/if}
     </div>
     {#if registries.length}
@@ -183,15 +184,14 @@
                 : "s"}
             </span>
             {#if onremoveregistry}
-              <button
-                type="button"
-                class="icon-button tiny"
+              <IconButton
+                size="sm"
                 aria-label={`Remove ${registry.name}`}
                 title="Remove this site list"
                 onclick={() => onremoveregistry?.(registry.id)}
               >
                 <CloseIcon class="icon-sm" aria-hidden="true" />
-              </button>
+              </IconButton>
             {/if}
           </li>
         {/each}
@@ -220,7 +220,7 @@
           <div class="add-group">
             <span class="add-group-label">{group.label}</span>
             {#each group.kinds as kind (kind)}
-              {@const KindIcon = nodeIcons[kind]}
+              {const KindIcon = $derived(nodeIcons[kind])}
               <button type="button" role="menuitem" onclick={() => addNode(kind)}>
                 <KindIcon class="menu-icon" aria-hidden="true" />
                 <span>{kindLabel(kind)}</span>
@@ -234,7 +234,6 @@
     <span class="toolbar-spacer"></span>
 
     <span class="validation {errors.length ? 'err' : 'ok'}">
-      <span class="validation-dot" aria-hidden="true"></span>
       {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Pipeline ready"}
     </span>
   </div>
@@ -269,15 +268,14 @@
             <span class="config-kind">{kindLabel(selectedNode.kind)}</span>
             <h3>{nodeLabel(selectedNode)}</h3>
           </div>
-          <button
-            type="button"
-            class="icon-button"
+          <IconButton
+            size="sm"
             aria-label="Close node settings"
             title="Close node settings"
             onclick={() => selectNode(null)}
           >
             <CloseIcon class="icon-sm" aria-hidden="true" />
-          </button>
+          </IconButton>
         </div>
 
         <div class="config-body">
@@ -403,9 +401,9 @@
 
         <div class="config-foot">
           {#if !isPinnedNode(selectedNode)}
-            <button type="button" class="danger" onclick={removeSelected}>
+            <Button variant="danger" size="sm" onclick={removeSelected}>
               <DeleteIcon class="icon-sm" aria-hidden="true" /> Delete node
-            </button>
+            </Button>
           {/if}
         </div>
       {:else}
@@ -535,41 +533,20 @@
     color: var(--accent);
   }
 
+  /* Plain colored text, like the web retention toolbar. Unsaved state is
+     carried by the Save button's enabled state, not a separate label. */
   .validation {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 9px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    color: var(--dim);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
-  }
-
-  .validation-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--dim);
+    color: var(--dim);
   }
 
   .validation.ok {
-    border-color: #2e5c37;
     color: var(--ok);
   }
 
-  .validation.ok .validation-dot {
-    background: var(--ok);
-  }
-
   .validation.err {
-    border-color: #5c2e2e;
     color: var(--err);
-  }
-
-  .validation.err .validation-dot {
-    background: var(--err);
   }
 
   .pipeline-workspace {
@@ -664,32 +641,6 @@
     margin: 2px 0 0;
     color: var(--fg);
     font-size: 14px;
-  }
-
-  .icon-button {
-    flex: none;
-    display: inline-grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: transparent;
-    color: var(--dim);
-    font-size: 13px;
-    font-weight: 400;
-  }
-
-  .icon-button:hover {
-    background: color-mix(in srgb, var(--err) 14%, transparent);
-    color: var(--err);
-  }
-
-  .icon-button.tiny {
-    width: 22px;
-    height: 22px;
-    font-size: 10px;
   }
 
   .config-body {
@@ -798,16 +749,6 @@
 
   .legend-dot.fail {
     background: #fbbf24;
-  }
-
-  .danger {
-    border: 1px solid #5c2e2e;
-    background: transparent;
-    color: var(--err);
-  }
-
-  .danger:hover {
-    background: color-mix(in srgb, var(--err) 12%, transparent);
   }
 
   .pipeline-errors {

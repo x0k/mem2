@@ -45,6 +45,7 @@ reload works.
 | `GET /consolidation` | The caller's retention graph. |
 | `PUT /consolidation` | `{"pipeline": …}`: validate and store a retention graph. |
 | `DELETE /consolidation` | Reset the stored graph to the built-in default. |
+| `POST /consolidation/reset-reviews` | Make every deferred review due now (future `consolidate_after` becomes now); settled documents are untouched. Returns `{"reset": n}`; session-only. |
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
@@ -139,8 +140,8 @@ Every document has a `storage_tier`, and the ladder only moves forward:
 
 A document may only leave `full` once every chunk has a vector; otherwise
 consolidation defers it and retries later. A chunkless (`verbatim`) document is
-never demoted for the same reason; the graph's `verbatim` branch normally holds
-it with a long `defer`. `GET /documents/{id}` returns `"body": null` once the text
+never demoted for the same reason; the worker settles it as-is without running
+the graph. `GET /documents/{id}` returns `"body": null` once the text
 is gone; `storage_tier` says which case applies.
 
 Consolidation settles a document at `semantic` when the caller's retention graph
@@ -173,7 +174,6 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `domain` | branches on hostnames; a subdomain matches its parent |
 | `url` | branches on `paths`: substrings matched case-sensitively against the URL past the host (path and query) |
 | `source` | branches on `source_type` |
-| `verbatim` | branches on the capture format: `match` for chunkless (verbatim) captures, `else` for prose |
 | `readability` | branches on the capture's reported readability numbers: `minChars` (0 = any), `minParagraphs`, `maxLinkDensity` (percent); `match` is labelled **Readable** |
 | `visits` | branches on `visits` (minimum captures): `match` or `else` |
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
@@ -184,7 +184,7 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 Nodes are `{"id", "kind", "position", …}` and edges are
 `{"id", "source", "target", "sourceHandle"}`. A conditional node must connect
 every output it exposes (the branching kinds — `domain`, `url`, `source`,
-`verbatim`, `readability`, `visits` and `age` — use `match` and `else`; a
+`readability`, `visits` and `age` — use `match` and `else`; a
 model uses `keep`, `demote` and `unsure`); a terminal has no outputs.
 The server validates and normalises the graph, so a hand-written
 request cannot store something the worker could not evaluate. `visits` must be

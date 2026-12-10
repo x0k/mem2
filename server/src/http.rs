@@ -148,6 +148,10 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             "/consolidation",
             axum::routing::put(put_consolidation::<E>).delete(reset_consolidation::<E>),
         )
+        .route(
+            "/consolidation/reset-reviews",
+            axum::routing::post(reset_deferred_reviews::<E>),
+        )
         .route_layer(axum::middleware::from_fn(require_session));
 
     // axum 0.8 path syntax is `{param}`.
@@ -1074,6 +1078,21 @@ async fn reset_consolidation<E: EmbedSource>(
         .save_consolidation_pipeline(user.0, json)
         .await?;
     Ok(Json(ConsolidationResponse { pipeline }).into_response())
+}
+
+/// `POST /consolidation/reset-reviews` — make every deferred review of the
+/// caller due now (`consolidate_after` in the future becomes now), so the
+/// worker picks them up on its next pass instead of waiting out the defer.
+/// Settled documents stay settled. Returns `{"reset": n}`.
+async fn reset_deferred_reviews<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let reset = state
+        .store
+        .reset_deferred_reviews(user.0, crate::time::now_iso())
+        .await?;
+    Ok(Json(serde_json::json!({ "reset": reset })).into_response())
 }
 
 #[derive(Serialize)]

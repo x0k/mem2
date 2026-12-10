@@ -1597,6 +1597,21 @@ pub fn delete_all_documents(conn: &Connection, user_id: i64) -> Result<u64> {
     Ok(deleted as u64)
 }
 
+/// Makes every deferred review of one user due now: rows whose
+/// `consolidate_after` is still in the future are set to `now`. Settled rows
+/// (null deadline) and already-due rows are untouched, so settled documents
+/// are not pulled back into the review queue. Returns the rows reset.
+pub fn reset_deferred_reviews(conn: &Connection, user_id: i64, now: &str) -> Result<u64> {
+    let reset = conn
+        .execute(
+            "UPDATE document SET consolidate_after = ?1
+             WHERE user_id = ?2 AND consolidate_after IS NOT NULL AND consolidate_after > ?1",
+            params![now, user_id],
+        )
+        .context("reset deferred reviews")?;
+    Ok(reset as u64)
+}
+
 /// Requeues one user's chunks and empties their vectors, for a model or dimension
 /// change. Other users' work is left alone.
 pub fn requeue_user(conn: &Connection, user_id: i64) -> Result<usize> {

@@ -559,13 +559,43 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             )
             .await?
     );
+    // Defer it far into the future, then reset deferred reviews: only the
+    // deferred row is pulled back to the reset instant and becomes due again.
+    assert!(
+        store
+            .schedule_consolidation(
+                enc.result.id.clone(),
+                Some("2999-06-01T00:00:00.000Z".into()),
+                claimed.consolidate_after.clone(),
+                claimed.seq,
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .reset_deferred_reviews(alice.id, "2999-01-01T00:00:00.000Z".into())
+            .await?,
+        1
+    );
+    let resurrected: Vec<_> = store
+        .claim_consolidation(100, "2999-02-01T00:00:00.000Z".into())
+        .await?
+        .into_iter()
+        .filter(|doc| doc.id == enc.result.id)
+        .collect();
+    assert_eq!(resurrected.len(), 1, "a reset deferred review is due again");
+    let resurrected = resurrected.into_iter().next().unwrap();
+    assert_eq!(
+        resurrected.consolidate_after.as_deref(),
+        Some("2999-01-01T00:00:00.000Z")
+    );
     assert!(
         store
             .schedule_consolidation(
                 enc.result.id.clone(),
                 None,
-                claimed.consolidate_after.clone(),
-                claimed.seq,
+                resurrected.consolidate_after.clone(),
+                resurrected.seq,
             )
             .await?
     );

@@ -114,6 +114,11 @@ pub trait Store: TextIndex + VectorIndex {
     /// Deletes every document owned by `user_id`, with their chunks, vectors
     /// and idempotency records. Returns the number of documents removed.
     async fn delete_all_documents(&self, user_id: i64) -> Result<u64>;
+    /// Makes every deferred review of `user_id` due now: rows whose
+    /// `consolidate_after` is still in the future are set to `now`. Settled
+    /// rows (`consolidate_after` is null) and already-due rows are untouched.
+    /// Returns the number of rows reset.
+    async fn reset_deferred_reviews(&self, user_id: i64, now: String) -> Result<u64>;
     async fn requeue_user(&self, user_id: i64) -> Result<usize>;
     async fn counts(&self) -> Result<Counts>;
 

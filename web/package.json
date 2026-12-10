@@ -7,15 +7,18 @@
     "#lib/*": "./src/lib/*"
   },
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build",
+    "dev": "pnpm --filter mem2-ui run package && vite dev",
+    "build": "pnpm --filter mem2-ui run package && vite build",
     "preview": "vite preview",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check": "pnpm --filter mem2-ui run package && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint . --max-warnings=0",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "test": "vitest run",
+    "test": "pnpm --filter mem2-ui run package && vitest run",
     "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run test && pnpm run build"
+  },
+  "dependencies": {
+    "mem2-ui": "workspace:*"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

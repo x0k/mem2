@@ -21,13 +21,11 @@ import Highlighter from "~icons/lucide/highlighter";
 import Info from "~icons/lucide/info";
 import KeyRound from "~icons/lucide/key-round";
 import Link from "~icons/lucide/link";
-import Loader from "~icons/lucide/loader";
 import Plug from "~icons/lucide/plug";
 import Plus from "~icons/lucide/plus";
 import RotateCcw from "~icons/lucide/rotate-ccw";
 import Save from "~icons/lucide/save";
 import ScanEye from "~icons/lucide/scan-eye";
-import Server from "~icons/lucide/server";
 import Settings from "~icons/lucide/settings";
 import ShieldCheck from "~icons/lucide/shield-check";
 import Sparkles from "~icons/lucide/sparkles";
@@ -74,7 +72,6 @@ export const icons = {
   check: Check,
   failed: Failed,
   info: Info,
-  loading: Loader,
   external: ExternalLink,
   reset: RotateCcw,
   upload: Upload,
@@ -82,7 +79,6 @@ export const icons = {
   up: ChevronUp,
   down: ChevronDown,
   key: KeyRound,
-  server: Server,
   privacy: ShieldCheck,
   youtube: Youtube,
 };

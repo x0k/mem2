@@ -24,6 +24,7 @@ jobs:
           version: 0.23.2
       - run: pnpm run release:check
       - run: pnpm run test:scripts
+      - run: pnpm --filter mem2-ui run verify
       - run: pnpm --filter mem2-web run format:check
       - run: pnpm --filter mem2-web run check
       - run: pnpm --filter mem2-web run lint
