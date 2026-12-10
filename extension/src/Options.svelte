@@ -670,7 +670,7 @@
 <div class="options-shell">
   <div class="tabs" role="tablist" aria-label="Settings sections">
     {#each TABS as entry, index (entry.id)}
-      {@const TabIcon = entry.icon}
+      {const TabIcon = $derived(entry.icon)}
       <button
         id={`tab-${entry.id}`}
         class:active={tab === entry.id}

@@ -85,7 +85,7 @@
   </div>
 
   {#if testResult}
-    {@const ResultIcon = testResult.ok ? CheckIcon : FailedIcon}
+    {const ResultIcon = $derived(testResult.ok ? CheckIcon : FailedIcon)}
     <!-- col-span-full alongside span-all: see the Field note above. -->
     <Alert variant={testResult.ok ? "success" : "error"} class="span-all col-span-full">
       <div class="test-row">

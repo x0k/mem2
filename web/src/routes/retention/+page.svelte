@@ -184,7 +184,7 @@
               {group.label}
             </span>
             {#each group.kinds as kind (kind)}
-              {@const KindIcon = policyIcons[kind]}
+              {const KindIcon = $derived(policyIcons[kind])}
               <button
                 type="button"
                 role="menuitem"

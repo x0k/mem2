@@ -220,7 +220,7 @@
           <div class="add-group">
             <span class="add-group-label">{group.label}</span>
             {#each group.kinds as kind (kind)}
-              {@const KindIcon = nodeIcons[kind]}
+              {const KindIcon = $derived(nodeIcons[kind])}
               <button type="button" role="menuitem" onclick={() => addNode(kind)}>
                 <KindIcon class="menu-icon" aria-hidden="true" />
                 <span>{kindLabel(kind)}</span>
