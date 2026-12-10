@@ -64,6 +64,9 @@ export interface SearchResponse {
   took_ms: number;
   degraded: boolean;
   total: number;
+  /// `total` split by match kind over the full answer set, before paging.
+  /// Optional so an older backend still renders (summary just omits the split).
+  counts?: { text: number; semantic: number; both: number };
   results: Hit[];
   notes: string[];
 }

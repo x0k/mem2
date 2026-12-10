@@ -1,43 +1,61 @@
 <script lang="ts">
-  import { Alert, Badge, Button, Panel, PanelHead } from "mem2-ui";
+  import { Alert, Badge, Button, PanelHead } from "mem2-ui";
 
   import { api, errorText, failureText, jsonInit } from "../api";
-  import { abortPrevious, createTask } from "../task.svelte";
+  import { createQuery, debounce } from "../task.svelte";
   import type { DiscoverResponse, DiscoverResult } from "../types";
+  import Highlight from "./Highlight.svelte";
+
   interface Props {
+    /// The search box's query: discover runs for the same words as memory search.
+    query: string;
+    /// Opt-in and off by default. While false no web search runs and nothing renders.
+    enabled: boolean;
     onCaptured?: () => void;
   }
-  let { onCaptured }: Props = $props();
-  let query = $state("");
-  let discover = $state<DiscoverResponse | null>(null);
-  let error = $state("");
+  let { query, enabled, onCaptured }: Props = $props();
+
+  let trimmed = $derived(query.trim());
   let captureStates = $state<Record<string, { text: string; error: boolean }>>({});
   let capturing = $state<Record<string, boolean>>({});
-  const discoverTask = createTask({
-    execute: (signal: AbortSignal, query: string) =>
+  // Debounced like the memory search's first page, but longer: this is a remote
+  // web-search call, so every pause in typing should not fire one. Aborting the
+  // previous run cancels the pending call (see `debounce` in task.svelte.ts).
+  const fetchDiscover = debounce(
+    (signal: AbortSignal, q: string) =>
       api<DiscoverResponse>("/discover", {
-        ...jsonInit("POST", { query, max_results: 5 }),
+        ...jsonInit("POST", { query: q, max_results: 5 }),
         signal,
       }),
-    combinator: abortPrevious,
-    onSuccess: (data) => {
-      discover = data;
-      error = "";
-    },
-    onFailure: (failure) => {
-      discover = null;
-      error = failureText(failure);
-    },
+    () => 600,
+  );
+  const discoverQuery = createQuery({
+    execute: (signal: AbortSignal, on: boolean, q: string) =>
+      on && q ? fetchDiscover(signal, q) : Promise.resolve(null),
+    // The server allows the proxy 20s (MEM2_DISCOVER_TIMEOUT_SECS); the 8s task
+    // default would cut slow web searches off before they answered.
+    timeoutMs: 25_000,
+    initialValue: null as DiscoverResponse | null,
+    deps: (): [boolean, string] => [enabled, trimmed],
   });
-  let discovering = $derived(discoverTask.isProcessing);
-  function runDiscover(event?: SubmitEvent): void {
-    event?.preventDefault();
-    if (!query.trim()) {
-      error = "Type something to discover.";
-      return;
+  /// Previous results stay on screen while a new query is in flight; they are
+  /// replaced only when the new search answers, as in the paged memory list.
+  let discover = $derived(discoverQuery.current);
+  let discovering = $derived(discoverQuery.isProcessing);
+  let discoverError = $derived.by(() => {
+    const failure = discoverQuery.error;
+    if (!failure || failure.reason === "aborted") return "";
+    return failureText(failure);
+  });
+  let description = $derived.by(() => {
+    if (discover) {
+      const count = discover.results.length;
+      return `${count} ${count === 1 ? "result" : "results"} · ${discover.took_ms} ms · not saved`;
     }
-    discoverTask.run(query.trim());
-  }
+    if (discovering) return "Searching the web…";
+    return "Web results are not saved until you capture one.";
+  });
+
   async function captureDiscovered(result: DiscoverResult): Promise<void> {
     // Each row captures independently and several can be in flight, so this
     // deliberately does not share one task: a task tracks only its latest run.
@@ -75,68 +93,57 @@
   }
 </script>
 
-<Panel title="Discover" description="Search the web. Results are not saved until you capture one.">
-  <form onsubmit={runDiscover} class="flex flex-wrap gap-2">
-    <input
-      type="search"
-      class="field min-w-52 flex-1"
-      placeholder="Search the web…"
-      aria-label="Discover on the web"
-      bind:value={query}
-    />
-    <Button type="submit" disabled={discovering}>
-      {discovering ? "Searching…" : "Discover"}
-    </Button>
-  </form>
-  {#if error}
-    <Alert variant="error" class="mt-3">{error}</Alert>
-  {/if}
-</Panel>
-{#if discover}
+{#if enabled && trimmed}
   <section aria-labelledby="discover-results-title">
-    <PanelHead
-      id="discover-results-title"
-      title="Results"
-      description={`${discover.results.length} ${
-        discover.results.length === 1 ? "result" : "results"
-      } · ${discover.took_ms} ms · not saved`}
-    />
-    <div class="space-y-3">
-      {#each discover.results as result (result.url)}
-        <article class="card-sm">
-          <h3 class="text-sm font-semibold break-words">
-            {#if result.url}
-              <a href={result.url} rel="external noreferrer noopener" target="_blank">
-                {result.title || result.url}
-              </a>
-            {:else}
-              {result.title || "Untitled result"}
+    <PanelHead id="discover-results-title" title="Discover" {description} />
+    {#if discoverError}
+      <Alert variant="error" class="mt-3">{discoverError}</Alert>
+    {/if}
+    {#if discover}
+      <div class="mt-3 space-y-3">
+        {#each discover.results as result (result.url)}
+          <article class="card-sm">
+            <h3 class="text-sm font-semibold break-words">
+              {#if result.url}
+                <a href={result.url} rel="external noreferrer noopener" target="_blank">
+                  <Highlight text={result.title || result.url} query={trimmed} />
+                </a>
+              {:else}
+                <Highlight text={result.title || "Untitled result"} query={trimmed} />
+              {/if}
+            </h3>
+            {#if result.score !== null}
+              <div class="mt-1"><Badge>score {result.score.toFixed(3)}</Badge></div>
             {/if}
-          </h3>
-          {#if result.score !== null}
-            <div class="mt-1"><Badge>score {result.score.toFixed(3)}</Badge></div>
-          {/if}
-          <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
-            {(result.content || "").slice(0, 600)}
-          </p>
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              disabled={capturing[result.url] ?? false}
-              onclick={() => void captureDiscovered(result)}
-            >
-              {capturing[result.url] ? "Capturing…" : "Capture"}
-            </Button>
-            {#if captureStates[result.url]}
-              <span
-                class={captureStates[result.url].error ? "text-err text-sm" : "text-ok text-sm"}
+            <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
+              <Highlight text={(result.content || "").slice(0, 600)} query={trimmed} />
+            </p>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={capturing[result.url] ?? false}
+                onclick={() => void captureDiscovered(result)}
               >
-                {captureStates[result.url].text}
-              </span>
-            {/if}
-          </div>
-        </article>
-      {/each}
-    </div>
+                {capturing[result.url] ? "Capturing…" : "Capture"}
+              </Button>
+              {#if captureStates[result.url]}
+                <span
+                  class={captureStates[result.url].error ? "text-err text-sm" : "text-ok text-sm"}
+                >
+                  {captureStates[result.url].text}
+                </span>
+              {/if}
+            </div>
+          </article>
+        {/each}
+        {#if discover.results.length === 0 && !discovering}
+          <p class="text-muted text-sm">No web results.</p>
+        {/if}
+      </div>
+    {:else if discovering}
+      <p class="sr-only" aria-live="polite">Searching the web…</p>
+    {:else if !discoverError}
+      <p class="text-muted mt-3 text-sm">No web results.</p>
+    {/if}
   </section>
 {/if}
