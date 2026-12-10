@@ -169,7 +169,12 @@
         onbeforeconnect={beforeConnect}
         {isValidConnection}
       >
-        <Background gap={20} size={1.2} bgColor="#101014" patternColor="#2b2b38" />
+        <Background
+          gap={20}
+          size={1.2}
+          bgColor="var(--mem2-canvas)"
+          patternColor="var(--mem2-line)"
+        />
         <Controls />
       </SvelteFlow>
     </div>
@@ -509,40 +514,40 @@
 <style>
   .policy-canvas {
     height: clamp(520px, 68vh, 760px);
-    border: 1px solid #26262f;
+    border: 1px solid var(--mem2-line);
     border-radius: 12px;
     overflow: hidden;
-    background: #101014;
-    --xy-background-color: #101014;
-    --xy-edge-stroke: #7fb4ff;
-    --xy-edge-stroke-selected: #a9ccff;
-    --xy-connectionline-stroke: #7fb4ff;
-    --xy-selection-background-color: rgb(127 180 255 / 12%);
-    --xy-selection-border: 1px dashed #7fb4ff;
+    background: var(--mem2-canvas);
+    --xy-background-color: var(--mem2-canvas);
+    --xy-edge-stroke: var(--mem2-accent);
+    --xy-edge-stroke-selected: color-mix(in srgb, var(--mem2-accent) 65%, var(--mem2-ink));
+    --xy-connectionline-stroke: var(--mem2-accent);
+    --xy-selection-background-color: color-mix(in srgb, var(--mem2-accent) 12%, transparent);
+    --xy-selection-border: 1px dashed var(--mem2-accent);
     --xy-attribution-background-color: transparent;
   }
   .policy-canvas :global(.svelte-flow__controls) {
-    border: 1px solid #26262f;
+    border: 1px solid var(--mem2-line);
     border-radius: 8px;
     overflow: hidden;
-    box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--mem2-ink) 22%, transparent);
   }
   .policy-canvas :global(.svelte-flow__controls-button) {
     width: 26px;
     height: 26px;
     padding: 4px;
     border-radius: 0;
-    border-bottom: 1px solid #26262f;
-    background: #1d1d26;
-    color: #cbd5e1;
+    border-bottom: 1px solid var(--mem2-line);
+    background: var(--mem2-panel-2);
+    color: var(--mem2-ink);
   }
   .policy-canvas :global(.svelte-flow__controls-button:hover) {
-    background: #26262f;
+    background: var(--mem2-line);
   }
   .policy-canvas :global(.svelte-flow__attribution) {
     background: transparent;
   }
   .policy-canvas :global(.svelte-flow__attribution a) {
-    color: #475569;
+    color: var(--mem2-faint);
   }
 </style>

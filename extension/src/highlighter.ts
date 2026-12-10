@@ -69,6 +69,22 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
     button:disabled { opacity: 0.45; cursor: default; }
     .status { color: #9ee6a8; font-size: 12px; max-width: 220px; }
     .status.err { color: #ff9a9a; }
+    /* The toolbar floats on arbitrary pages, so it follows the page's (the
+       OS's) scheme rather than the extension pages' stored preference —
+       which a serialised page-side function cannot read synchronously. */
+    @media (prefers-color-scheme: light) {
+      .bar {
+        border-color: #d6d6df;
+        background: #ffffff;
+        color: #17171d;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+      }
+      .count { color: #5d5d6e; }
+      button { border-color: #d6d6df; color: #17171d; }
+      button[data-act="save"] { border-color: #1c63d8; background: #1c63d8; color: #ffffff; }
+      .status { color: #14713c; }
+      .status.err { color: #bb1d1d; }
+    }
   `;
   try {
     const sheet = new CSSStyleSheet();

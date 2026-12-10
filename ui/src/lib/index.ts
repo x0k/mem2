@@ -8,6 +8,17 @@ export { default as Panel } from "./Panel.svelte";
 export { default as PanelHead } from "./PanelHead.svelte";
 export { default as Spinner } from "./Spinner.svelte";
 export { default as Switch } from "./Switch.svelte";
+export { default as ThemeToggle } from "./ThemeToggle.svelte";
 export { default as Toast } from "./Toast.svelte";
 
+export {
+  applyThemePreference,
+  isThemePreference,
+  resolveTheme,
+  systemResolvedTheme,
+  themePreferenceFromDataset,
+  type ResolvedTheme,
+  type ThemePreference,
+} from "./theme";
+export { themeManager, type ThemeAdapter, type ThemeManager } from "./theme.svelte.js";
 export type { UiIcon } from "./types";

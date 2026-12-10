@@ -148,8 +148,8 @@
       {/if}
       <span class="text-muted ml-auto flex flex-wrap items-center gap-1.5">
         <span>{formatDateTime(item.captured_at)}</span>
-        {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
-          <span>· chunk {item.chunk_ordinal}</span>
+        {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined && item.chunk_ordinal > 0}
+          <span>· chunk {item.chunk_ordinal + 1}</span>
         {/if}
         {#if item.word_count !== undefined}
           <span>· {item.word_count} words</span>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, IconButton, Spinner } from "mem2-ui";
+  import { Button, IconButton, Spinner, ThemeToggle } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons } from "./icons";
@@ -492,14 +492,17 @@
       <span>Capture</span>
     </span>
   </div>
-  <IconButton
-    size="md"
-    onclick={openSettings}
-    title="Extension settings"
-    aria-label="Extension settings"
-  >
-    <SettingsIcon class="icon-sm" aria-hidden="true" />
-  </IconButton>
+  <div class="topbar-actions">
+    <ThemeToggle />
+    <IconButton
+      size="md"
+      onclick={openSettings}
+      title="Extension settings"
+      aria-label="Extension settings"
+    >
+      <SettingsIcon class="icon-sm" aria-hidden="true" />
+    </IconButton>
+  </div>
 </header>
 
 <main>
@@ -712,6 +715,13 @@
     backdrop-filter: blur(12px);
   }
 
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
   .brand {
     display: flex;
     align-items: center;
@@ -725,10 +735,10 @@
     flex: none;
     width: 30px;
     height: 30px;
-    border: 1px solid #343d4e;
+    border: 1px solid var(--line);
     border-radius: 9px;
-    background: linear-gradient(145deg, #252b3a, #14171f);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+    background: linear-gradient(145deg, var(--panel-2), var(--panel));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg) 12%, transparent);
     color: var(--fg);
     font:
       700 11px/1 ui-monospace,

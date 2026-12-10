@@ -118,19 +118,26 @@ fn placeholder() -> &'static str {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="mem2-token-required" content="__TOKEN_REQUIRED__" />
     <title>mem2 — SPA not built</title>
     <script>
       window.MEM2_TOKEN_REQUIRED = "__TOKEN_REQUIRED__" === "true";
     </script>
     <style>
-      :root { color-scheme: dark; }
-      body { margin: 0; background: #101014; color: #e6e6ec;
+      :root { color-scheme: light dark;
+              --bg: #101014; --fg: #e6e6ec; --panel: #17171d;
+              --line: #26262f; --accent: #7fb4ff; }
+      @media (prefers-color-scheme: light) {
+        :root { --bg: #f4f4f6; --fg: #17171d; --panel: #ffffff;
+                --line: #d6d6df; --accent: #1c63d8; }
+      }
+      body { margin: 0; background: var(--bg); color: var(--fg);
              font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
       main { max-width: 640px; margin: 10vh auto; padding: 24px; }
       code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
-      pre { background: #17171d; border: 1px solid #26262f; border-radius: 8px; padding: 12px; }
-      a { color: #7fb4ff; }
+      pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+      a { color: var(--accent); }
     </style>
   </head>
   <body>

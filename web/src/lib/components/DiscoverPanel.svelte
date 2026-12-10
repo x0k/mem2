@@ -2,6 +2,8 @@
   import { Alert, Badge, Button, PanelHead } from "mem2-ui";
 
   import { api, errorText, failureText, jsonInit } from "../api";
+  import { ExternalLink } from "../icons";
+  import { sourceIcon } from "../source-icons";
   import { createQuery, debounce } from "../task.svelte";
   import type { DiscoverResponse, DiscoverResult } from "../types";
   import Highlight from "./Highlight.svelte";
@@ -14,6 +16,10 @@
     onCaptured?: () => void;
   }
   let { query, enabled, onCaptured }: Props = $props();
+
+  // Leading chip mirrors MemoryCard's so the two search columns' text aligns;
+  // discovered pages capture as source_type "web".
+  const SourceIcon = sourceIcon("web");
 
   let trimmed = $derived(query.trim());
   let captureStates = $state<Record<string, { text: string; error: boolean }>>({});
@@ -102,38 +108,66 @@
     {#if discover}
       <div class="mt-3 space-y-3">
         {#each discover.results as result (result.url)}
-          <article class="card-sm">
-            <h3 class="text-sm font-semibold break-words">
-              {#if result.url}
-                <a href={result.url} rel="external noreferrer noopener" target="_blank">
-                  <Highlight text={result.title || result.url} query={trimmed} />
-                </a>
-              {:else}
-                <Highlight text={result.title || "Untitled result"} query={trimmed} />
-              {/if}
-            </h3>
-            {#if result.score !== null}
-              <div class="mt-1"><Badge>score {result.score.toFixed(3)}</Badge></div>
-            {/if}
-            <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
-              <Highlight text={(result.content || "").slice(0, 600)} query={trimmed} />
-            </p>
-            <div class="mt-3 flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                disabled={capturing[result.url] ?? false}
-                onclick={() => void captureDiscovered(result)}
-              >
-                {capturing[result.url] ? "Capturing…" : "Capture"}
-              </Button>
-              {#if captureStates[result.url]}
-                <span
-                  class={captureStates[result.url].error ? "text-err text-sm" : "text-ok text-sm"}
-                >
-                  {captureStates[result.url].text}
+          <article class="card-sm flex gap-3">
+            <span
+              role="img"
+              aria-label="web"
+              title="web"
+              class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
+            >
+              <SourceIcon class="size-4" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <h3 class="text-base leading-snug font-semibold break-words">
+                {#if result.url}
+                  <a href={result.url} rel="external noreferrer noopener" target="_blank">
+                    <Highlight text={result.title || result.url} query={trimmed} />
+                  </a>
+                {:else}
+                  <Highlight text={result.title || "Untitled result"} query={trimmed} />
+                {/if}
+              </h3>
+              <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
+                <Highlight text={(result.content || "").slice(0, 600)} query={trimmed} />
+              </p>
+              <!-- Footer mirrors MemoryCard's: chips left, actions right. Always
+                   rendered (Capture is always there); only the score Badge is conditional. -->
+              <div class="border-line/60 mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5">
+                {#if result.score !== null}
+                  <Badge title="Relevance score">score {result.score.toFixed(3)}</Badge>
+                {/if}
+                <span class="ml-auto flex items-center gap-2">
+                  {#if captureStates[result.url]}
+                    <span
+                      class={captureStates[result.url].error
+                        ? "text-err text-sm"
+                        : "text-ok text-sm"}
+                    >
+                      {captureStates[result.url].text}
+                    </span>
+                  {/if}
+                  <Button
+                    size="sm"
+                    disabled={capturing[result.url] ?? false}
+                    onclick={() => void captureDiscovered(result)}
+                  >
+                    {capturing[result.url] ? "Capturing…" : "Capture"}
+                  </Button>
                 </span>
-              {/if}
+              </div>
             </div>
+            {#if result.url}
+              <a
+                href={result.url}
+                rel="external noreferrer noopener"
+                target="_blank"
+                title="Open original"
+                aria-label="Open original"
+                class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
+              >
+                <ExternalLink aria-hidden="true" class="h-4 w-4" />
+              </a>
+            {/if}
           </article>
         {/each}
         {#if discover.results.length === 0 && !discovering}

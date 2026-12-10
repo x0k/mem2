@@ -1,10 +1,16 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import { ThemeToggle, themeManager } from "mem2-ui";
 
   import ConfirmDialog from "#lib/ConfirmDialog.svelte";
+  import { themeAdapter } from "#lib/theme.ts";
 
   import "../app.css";
+
+  // The inline script in app.html already stamped data-theme, so this only
+  // syncs the manager's state and starts persistence.
+  void themeManager.init(themeAdapter);
 
   let { children } = $props();
   let current = $derived(page.url.pathname);
@@ -60,20 +66,25 @@
       </span>
       <span class="text-xl font-semibold tracking-tight">{title}</span>
     </a>
-    <nav aria-label="Main" class="flex flex-wrap gap-1">
-      {#each links as link (link.href)}
-        <a
-          href={resolve(link.href)}
-          aria-current={isActive(link.href) ? "page" : undefined}
-          class={[
-            "rounded-md px-2.5 py-1 text-sm transition-colors",
-            isActive(link.href) ? "bg-panel text-ink" : "text-muted hover:bg-panel hover:text-ink",
-          ]}
-        >
-          {link.label}
-        </a>
-      {/each}
-    </nav>
+    <div class="flex flex-wrap items-center gap-2">
+      <nav aria-label="Main" class="flex flex-wrap gap-1">
+        {#each links as link (link.href)}
+          <a
+            href={resolve(link.href)}
+            aria-current={isActive(link.href) ? "page" : undefined}
+            class={[
+              "rounded-md px-2.5 py-1 text-sm transition-colors",
+              isActive(link.href)
+                ? "bg-panel text-ink"
+                : "text-muted hover:bg-panel hover:text-ink",
+            ]}
+          >
+            {link.label}
+          </a>
+        {/each}
+      </nav>
+      <ThemeToggle />
+    </div>
   </header>
 
   <main id="main" class="space-y-4">

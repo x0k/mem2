@@ -22,14 +22,15 @@
       : undefined,
   );
 
+  // Mid-tone and token accents read on both themes.
   const accents: Record<string, string> = {
-    entry: "#7fb4ff",
-    url: "#f472b6",
-    seen: "#94a3b8",
-    quality: "#fbbf24",
-    decision: "#c084fc",
-    capture: "#9ee6a8",
-    skip: "#fbbf24",
+    entry: "var(--mem2-accent)",
+    url: "#ec4899",
+    seen: "#64748b",
+    quality: "#f59e0b",
+    decision: "#a855f7",
+    capture: "var(--mem2-ok)",
+    skip: "#f59e0b",
   };
 </script>
 

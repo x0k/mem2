@@ -3,7 +3,21 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Stamp the theme preference before any stylesheet paints, so an
+         explicit light/dark choice never flashes the OS theme. "system"
+         (or an unreadable store) leaves the choice to tokens.css, whose
+         prefers-color-scheme block follows the OS live. The key must match
+         THEME_STORAGE_KEY in src/lib/theme.ts. -->
+    <script>
+      try {
+        var theme = window.localStorage.getItem("mem2-theme");
+        document.documentElement.dataset.theme =
+          theme === "light" || theme === "dark" || theme === "system" ? theme : "system";
+      } catch {
+        document.documentElement.dataset.theme = "system";
+      }
+    </script>
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
     <title>mem2 — a private, searchable second memory</title>
     <!-- The Rust server replaces the placeholder with `MEM2_TITLE`. During

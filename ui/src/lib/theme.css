@@ -12,6 +12,7 @@
   --color-faint: var(--mem2-faint);
   --color-accent: var(--mem2-accent);
   --color-accent-soft: var(--mem2-accent-soft);
+  --color-on-accent: var(--mem2-on-accent);
   --color-ok: var(--mem2-ok);
   --color-err: var(--mem2-err);
   --color-warn: var(--mem2-warn);

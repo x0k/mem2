@@ -1,9 +1,16 @@
 /* Design tokens shared by the web UI and the extension pages.
    One palette, two variable spellings: --mem2-* for the shared components,
    and each app keeps its own legacy names (--color-* in web's Tailwind
-   @theme, --bg/--fg/... in the extension's style.css) as aliases below. */
+   @theme, --bg/--fg/... in the extension's style.css) as aliases below.
+
+   The theme is selected by `data-theme` on <html> ("system" | "light" |
+   "dark", set before first paint by each app — see theme.ts). "system"
+   leaves the choice to the OS: the media query below follows
+   prefers-color-scheme live, with no JavaScript involved. The dark palette
+   is the default (:root) so a page with no preference — or no JS — still
+   paints correctly. Keep the two light blocks in sync. */
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   --mem2-canvas: #101014;
   --mem2-panel: #17171d;
   --mem2-panel-2: #1d1d26;
@@ -13,7 +20,50 @@
   --mem2-faint: #6b6b7a;
   --mem2-accent: #7fb4ff;
   --mem2-accent-soft: #243650;
+  --mem2-on-accent: #101014;
   --mem2-ok: #9ee6a8;
   --mem2-err: #ff9a9a;
   --mem2-warn: #f4d38a;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --mem2-canvas: #f4f4f6;
+  --mem2-panel: #ffffff;
+  --mem2-panel-2: #e9e9ef;
+  --mem2-line: #d6d6df;
+  --mem2-ink: #17171d;
+  --mem2-muted: #5d5d6e;
+  --mem2-faint: #6d6d7e;
+  --mem2-accent: #1c63d8;
+  --mem2-accent-soft: #d9e6fd;
+  --mem2-on-accent: #ffffff;
+  --mem2-ok: #14713c;
+  --mem2-err: #bb1d1d;
+  --mem2-warn: #946000;
+}
+
+/* "system" (and no preference at all) follows the OS. An explicit dark
+   choice is excluded so it wins over a light OS preference. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --mem2-canvas: #f4f4f6;
+    --mem2-panel: #ffffff;
+    --mem2-panel-2: #e9e9ef;
+    --mem2-line: #d6d6df;
+    --mem2-ink: #17171d;
+    --mem2-muted: #5d5d6e;
+    --mem2-faint: #6d6d7e;
+    --mem2-accent: #1c63d8;
+    --mem2-accent-soft: #d9e6fd;
+    --mem2-on-accent: #ffffff;
+    --mem2-ok: #14713c;
+    --mem2-err: #bb1d1d;
+    --mem2-warn: #946000;
+  }
 }
