@@ -200,6 +200,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (13, migration_13),
     (14, migration_14),
     (15, migration_15),
+    (16, migration_16),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -729,6 +730,31 @@ fn migration_15(conn: &Connection, _expect: &Expect) -> Result<()> {
         rusqlite::params![default, crate::time::now_iso()],
     )
     .context("seed consolidation policies for existing users")?;
+    Ok(())
+}
+
+/// Per-document categories from the fixed-question categorization job (topic,
+/// durability, language — one label per kind). Existing prose documents still
+/// at `full` get a pending job so the corpus categorizes itself; rows without
+/// text are `skipped`, mirroring the summary backfill in migration 9. Labels
+/// have no `created_at`: they are replaced wholesale on every refresh, so a
+/// timestamp would only ever describe the latest run.
+fn migration_16(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE document_category (
+           document_id TEXT NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+           kind        TEXT NOT NULL,
+           label       TEXT NOT NULL,
+           PRIMARY KEY (document_id, kind)
+         );
+         CREATE INDEX document_category_label ON document_category (kind, label);
+         INSERT INTO document_job (document_id, kind, status)
+           SELECT id, 'categorize',
+                  CASE WHEN word_count > 0 AND storage_tier = 'full'
+                       THEN 'pending' ELSE 'skipped' END
+           FROM document;",
+    )
+    .context("add document categories")?;
     Ok(())
 }
 
@@ -1283,6 +1309,24 @@ impl Store for SqliteStore {
             store::finish_summary(conn, &document_id, &body_hash, &summary)
         })
         .await
+    }
+
+    async fn finish_categories(
+        &self,
+        document_id: String,
+        body_hash: String,
+        categories: Vec<crate::store::Category>,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::finish_categories(conn, &document_id, &body_hash, &categories)
+        })
+        .await
+    }
+
+    async fn category_counts(&self, user_id: i64) -> Result<Vec<crate::store::CategoryCount>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| store::category_counts(conn, user_id)).await
     }
 
     async fn fail_job(

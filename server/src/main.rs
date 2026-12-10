@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use mem2::Shared;
+use mem2::categorize::Worker as CategorizeWorker;
 use mem2::config::{CaptureDecisions, Config, DbBackend};
 use mem2::consolidate::Worker as ConsolidationWorker;
 use mem2::decide::{DecisionSource, DecisionsClient};
@@ -184,6 +185,29 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: summaries are disabled");
     }
 
+    // Categorization shares the decisions endpoint but not its budget: the
+    // capture/consolidation client uses the short interactive timeout, this
+    // background job gets the longer one. Like summaries it is a convenience:
+    // without a key jobs stay pending and documents simply have no labels
+    // (a `category` retention node then only ever sees its `else` edge).
+    if cfg.categorize && cfg.embeddings_available() {
+        match DecisionsClient::with_timeout(&cfg, cfg.categorize_timeout) {
+            Ok(source) => {
+                let worker =
+                    CategorizeWorker::new(source, store.clone(), cfg.clone(), shutdown_rx.clone());
+                tokio::spawn(worker.run());
+                tracing::info!("categorize worker started");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not build the categorize client; categorization is disabled");
+            }
+        }
+    } else if !cfg.categorize {
+        tracing::info!("categorization disabled by MEM2_CATEGORIZE");
+    } else {
+        tracing::warn!("OPENAI_API_KEY is not set: categorization is disabled");
+    }
+
     // Consolidation is the retention decision: keep the text or reduce the row
     // to a pointer. The default policy needs no key; a model node with no
     // model configured (or a failed call) keeps the text rather than
@@ -194,6 +218,7 @@ async fn main() -> Result<()> {
             decision_client,
             cfg.consolidate_interval,
             cfg.consolidate_retry,
+            cfg.categorize,
             shutdown_rx.clone(),
         );
         tokio::spawn(worker.run());

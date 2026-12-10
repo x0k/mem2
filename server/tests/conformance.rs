@@ -16,7 +16,7 @@ use mem2::postgres::PostgresStore;
 use mem2::schema::Expect;
 use mem2::search::{Filters, SearchQuery, SearchRequest};
 use mem2::sqlite::{self, SqliteStore, open_in_memory};
-use mem2::store::{JOB_SUMMARY, MatchedBy};
+use mem2::store::{Category, CategoryCount, JOB_CATEGORIZE, JOB_SUMMARY, MatchedBy};
 use mem2::vec;
 
 const MODEL: &str = "test-model";
@@ -267,6 +267,110 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
         Some("A note about sensorless motor control.")
     );
 
+    // Categories ride the same queue under their own kind, with the same
+    // body-hash guard, and the accepted labels land on document reads and
+    // narrow listings alike.
+    let cat_claim = store.claim_jobs(JOB_CATEGORIZE.to_string(), 1).await?;
+    let pending = cat_claim.first().expect("one uncategorized document");
+    assert!(
+        !store
+            .finish_categories(
+                pending.document_id.clone(),
+                "not-the-claimed-hash".into(),
+                vec![Category {
+                    kind: "topic".into(),
+                    label: "technology".into(),
+                }],
+            )
+            .await?
+    );
+    store.reset_running_jobs().await?;
+    let cat_claim = store.claim_jobs(JOB_CATEGORIZE.to_string(), 1).await?;
+    let pending = cat_claim.first().expect("the failed claim is retried");
+    let labels = vec![
+        Category {
+            kind: "topic".into(),
+            label: "technology".into(),
+        },
+        Category {
+            kind: "durability".into(),
+            label: "evergreen".into(),
+        },
+    ];
+    assert!(
+        store
+            .finish_categories(
+                pending.document_id.clone(),
+                pending.body_hash.clone(),
+                labels.clone(),
+            )
+            .await?
+    );
+    let doc = store
+        .get_document(alice.id, first.result.id.clone())
+        .await?
+        .expect("the categorized document");
+    let mut stored = doc.categories.clone();
+    stored.sort_by(|a, b| a.kind.cmp(&b.kind));
+    let mut wanted = labels;
+    wanted.sort_by(|a, b| a.kind.cmp(&b.kind));
+    assert_eq!(stored, wanted);
+    let matching = store
+        .list_documents(
+            alice.id,
+            10,
+            0,
+            Filters {
+                categories: vec![Category {
+                    kind: "durability".into(),
+                    label: "evergreen".into(),
+                }],
+                ..Filters::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        matching.len(),
+        1,
+        "the category filter selects the document"
+    );
+    let excluding = store
+        .list_documents(
+            alice.id,
+            10,
+            0,
+            Filters {
+                categories: vec![Category {
+                    kind: "durability".into(),
+                    label: "ephemeral".into(),
+                }],
+                ..Filters::default()
+            },
+        )
+        .await?;
+    assert!(excluding.is_empty(), "an unmatched label selects nothing");
+    let counts = store.category_counts(alice.id).await?;
+    assert_eq!(
+        counts,
+        vec![
+            CategoryCount {
+                kind: "durability".into(),
+                label: "evergreen".into(),
+                count: 1,
+            },
+            CategoryCount {
+                kind: "topic".into(),
+                label: "technology".into(),
+                count: 1,
+            },
+        ],
+        "counts list exactly the used labels"
+    );
+    assert!(
+        store.category_counts(bob.id).await?.is_empty(),
+        "counts are scoped to the owner"
+    );
+
     // A keyed refresh replaces the body and allocates a new `seq`.
     let refreshed = store
         .capture(
@@ -292,6 +396,15 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .summary,
         None,
         "a recapture clears the summary of the old body"
+    );
+    assert!(
+        store
+            .get_document(alice.id, first.result.id.clone())
+            .await?
+            .expect("the refreshed document")
+            .categories
+            .is_empty(),
+        "a recapture clears the categories of the old body"
     );
 
     let old = store.text_search(alice.id, request("brushless")).await?;

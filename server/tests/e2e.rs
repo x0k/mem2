@@ -6,7 +6,7 @@
 //!
 //! By default the service is started without embeddings, so the whole run is
 //! offline and deterministic. Set `MEM2_E2E_EMBEDDINGS=1` together with
-//! `OPENAI_API_KEY` to exercise semantic search, discovery and tagging against
+//! `OPENAI_API_KEY` to exercise semantic search, discovery and categorization against
 //! a real OpenAI-compatible endpoint. The model and width are taken from the
 //! same environment the server reads (`EMBED_MODEL`, `EMBED_DIM`).
 //!

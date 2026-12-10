@@ -241,6 +241,41 @@ describe("consolidation policy", () => {
     expect(validatePolicy(policy).join("\n")).toContain("paragraph");
   });
 
+  it("validates category nodes like the server", () => {
+    const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
+    const check = newNode("category", { x: 200, y: 0 });
+    expect(check).toMatchObject({ categoryKind: "durability", categoryLabels: [] });
+    const settle = newNode("settle", { x: 300, y: 0 });
+    const defer = newNode("defer", { x: 300, y: 100 });
+    const policy = graph(
+      [entry, check, settle, defer],
+      [
+        edge("entry", ENTRY_OUT, check.id),
+        edge(check.id, MATCH, settle.id),
+        edge(check.id, ELSE, defer.id),
+      ],
+    );
+    expect(outputsFor(check).map((output) => output.id)).toEqual([MATCH, ELSE]);
+    expect(validatePolicy(policy).join("\n")).toContain("category label");
+
+    check.categoryLabels = ["Ephemeral"];
+    expect(validatePolicy(policy)).toEqual([]);
+    expect(nodeSummary(check)).toBe("durability: Ephemeral");
+
+    check.categoryKind = "mood";
+    expect(validatePolicy(policy).join("\n")).toContain("category kind");
+    check.categoryKind = "durability";
+    check.categoryLabels = ["not a slug"];
+    expect(validatePolicy(policy).join("\n")).toContain("category labels");
+
+    // Normalisation lowercases like the server.
+    check.categoryLabels = [" EPHEMERAL "];
+    const normalised = normalisePolicy(policy);
+    expect(normalised.nodes.find((node) => node.id === check.id)?.categoryLabels).toEqual([
+      "ephemeral",
+    ]);
+  });
+
   it("rejects unknown kinds and invalid model/age enum values", () => {
     const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
     const settle = { id: "settle", kind: "settle", position: { x: 300, y: 0 } } as const;

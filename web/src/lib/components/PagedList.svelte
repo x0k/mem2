@@ -7,12 +7,15 @@
   import Globe from "~icons/lucide/globe";
   import Layers from "~icons/lucide/layers";
   import StickyNote from "~icons/lucide/sticky-note";
+  import Tags from "~icons/lucide/tags";
 
   import { failureText, isUnauthorized } from "../api";
   import type { CardPage, MemoryCard } from "../cards";
+  import { categoryIcons } from "../category-icons";
   import { formatDateTime } from "../format";
   import { ExternalLink } from "../icons";
   import { createQuery } from "../task.svelte";
+  import type { Category } from "../types";
   import Highlight from "./Highlight.svelte";
   interface Props {
     /// Identity of the request behind the list: a change restarts it at page 0.
@@ -22,8 +25,25 @@
     emptyText?: string;
     /// Terms to mark in titles and snippets, usually the current search query.
     highlightQuery?: string;
+    /// Applies a category filter when a category chip is clicked.
+    onCategoryClick: (category: Category) => void;
+    /// Applies a domain filter when a domain chip is clicked.
+    onDomainClick: (domain: string) => void;
+    /// Categories currently active in the filters; a matching chip renders selected.
+    selectedCategories: Category[];
+    /// Domain currently in the Domain filter; a matching domain chip renders selected.
+    selectedDomain: string;
   }
-  let { requestKey, loadPage, emptyText = "", highlightQuery = "" }: Props = $props();
+  let {
+    requestKey,
+    loadPage,
+    emptyText = "",
+    highlightQuery = "",
+    onCategoryClick,
+    onDomainClick,
+    selectedCategories,
+    selectedDomain,
+  }: Props = $props();
   /// Per-source glyph shown in the card's leading chip.
   const sourceIcons: Record<string, typeof FileText> = {
     note: StickyNote,
@@ -157,7 +177,9 @@
           <Highlight text={item.snippet} query={highlightQuery} />
         </p>
       {/if}
-      <div class="border-line/60 mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs">
+      <div
+        class="border-line/60 relative z-10 mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs"
+      >
         {#if item.matched}
           <Badge
             variant="accent"
@@ -167,8 +189,44 @@
           >
         {/if}
         {#if item.domain}
-          <Badge>{item.domain}</Badge>
+          {const domain = $derived(item.domain ?? "")}
+          {const domainSelected = $derived(selectedDomain !== "" && selectedDomain === domain)}
+          <button
+            type="button"
+            class="group cursor-pointer"
+            aria-label={`Filter by domain ${domain}`}
+            onclick={() => onDomainClick(domain)}
+          >
+            <Badge
+              class={domainSelected
+                ? "border-accent bg-accent text-canvas font-semibold"
+                : "group-hover:border-accent/50 group-hover:text-accent transition-colors"}
+              ><Globe class="size-3.5" aria-hidden="true" />{item.domain}</Badge
+            >
+          </button>
         {/if}
+        {#each item.categories ?? [] as category (category.kind)}
+          {const CategoryIcon = $derived(categoryIcons[category.kind] ?? Tags)}
+          {const categorySelected = $derived(
+            selectedCategories.some(
+              (entry) => entry.kind === category.kind && entry.label === category.label,
+            ),
+          )}
+          <button
+            type="button"
+            class="group cursor-pointer"
+            aria-label={`Filter by ${category.kind}: ${category.label}`}
+            onclick={() => onCategoryClick(category)}
+          >
+            <Badge
+              title={category.kind}
+              class={categorySelected
+                ? "border-accent bg-accent text-canvas font-semibold"
+                : "group-hover:border-accent/50 group-hover:text-accent transition-colors"}
+              ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
+            >
+          </button>
+        {/each}
         {#if item.embedded === false}
           <Badge variant="warn">not fully embedded</Badge>
         {/if}

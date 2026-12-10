@@ -12,7 +12,9 @@
   import "@xyflow/svelte/style.css";
 
   import {
+    CATEGORY_KINDS,
     SOURCE_TYPES,
+    categoryKindDef,
     flowEdgeFor,
     inputLabel,
     kindLabel,
@@ -98,6 +100,15 @@
       sourceTypes: current.includes(type)
         ? current.filter((entry) => entry !== type)
         : [...current, type],
+    });
+  }
+  function toggleCategoryLabel(label: string): void {
+    if (!selectedNode) return;
+    const current = selectedNode.categoryLabels ?? [];
+    updateNode({
+      categoryLabels: current.includes(label)
+        ? current.filter((entry) => entry !== label)
+        : [...current, label],
     });
   }
   function isPinnedNode(node: PolicyNode): boolean {
@@ -236,6 +247,45 @@
                   </label>
                 {/each}
               </div>
+            </div>
+          {:else if selectedNode.kind === "category"}
+            <label class="block text-xs">
+              <span class="text-muted">Categorize by</span>
+              <select
+                class="field mt-1"
+                value={selectedNode.categoryKind ?? "durability"}
+                onchange={(event) =>
+                  updateNode({
+                    categoryKind: event.currentTarget.value,
+                    categoryLabels: [],
+                  })}
+              >
+                {#each CATEGORY_KINDS as def (def.kind)}
+                  <option value={def.kind}>{def.label}</option>
+                {/each}
+              </select>
+            </label>
+            <div class="text-xs">
+              <span class="text-muted">Labels</span>
+              <div class="mt-1.5 grid gap-1.5">
+                {#each categoryKindDef(selectedNode.categoryKind ?? "durability")?.variants ?? [] as label (label)}
+                  <label
+                    class="border-line bg-canvas flex items-center gap-2 rounded-md border px-2.5 py-1.5"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={(selectedNode.categoryLabels ?? []).includes(label)}
+                      onchange={() => toggleCategoryLabel(label)}
+                    />
+                    <span class="font-mono">{label}</span>
+                  </label>
+                {/each}
+              </div>
+              <span class="text-muted mt-1 block text-[11px] leading-5">
+                Labels are assigned by the background categorization job. The review waits for
+                categorization to finish before this node runs. A document whose label is missing or
+                unmatched takes the Otherwise edge.
+              </span>
             </div>
           {:else if selectedNode.kind === "readability"}
             <label class="block text-xs">

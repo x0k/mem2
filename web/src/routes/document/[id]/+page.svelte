@@ -3,8 +3,11 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Alert, Badge, Button, Panel } from "mem2-ui";
+  import Globe from "~icons/lucide/globe";
+  import Tags from "~icons/lucide/tags";
 
   import { api, failureText, isUnauthorized } from "#lib/api.ts";
+  import { categoryIcons } from "#lib/category-icons.ts";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
@@ -102,8 +105,14 @@
             {tier.label}
           </Badge>
           {#if doc.domain}
-            <Badge>{doc.domain}</Badge>
+            <Badge><Globe class="size-3.5" aria-hidden="true" />{doc.domain}</Badge>
           {/if}
+          {#each doc.categories ?? [] as category (category.kind)}
+            {const CategoryIcon = $derived(categoryIcons[category.kind] ?? Tags)}
+            <Badge title={category.kind}
+              ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
+            >
+          {/each}
           <span>{formatDateTime(doc.captured_at)}</span>
           <span>· {doc.word_count} words</span>
           <span>· {doc.embedded_count}/{doc.chunk_count} embedded</span>

@@ -24,8 +24,8 @@ use crate::capture::{CaptureOutcome, Prepared};
 use crate::config::Config;
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, Session, Staged,
-    User,
+    ApiKey, Category, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob,
+    Session, Staged, User,
 };
 use crate::vec::Match as VectorMatch;
 
@@ -153,6 +153,15 @@ pub trait Store: TextIndex + VectorIndex {
         body_hash: String,
         summary: String,
     ) -> Result<bool>;
+    /// Finishes a `categorize` job and replaces the document's category labels.
+    async fn finish_categories(
+        &self,
+        document_id: String,
+        body_hash: String,
+        categories: Vec<Category>,
+    ) -> Result<bool>;
+    /// Category labels in use by this user, with document counts.
+    async fn category_counts(&self, user_id: i64) -> Result<Vec<crate::store::CategoryCount>>;
     async fn fail_job(
         &self,
         document_id: String,

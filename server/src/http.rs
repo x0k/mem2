@@ -161,6 +161,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
         .route("/consolidation", get(get_consolidation::<E>))
+        .route("/categories", get(list_categories::<E>))
         .merge(consolidation_write)
         .route(
             "/documents",
@@ -656,6 +657,7 @@ async fn spa_or_not_found<E: EmbedSource>(
         "/discover",
         "/decide",
         "/documents",
+        "/categories",
         // Retired in the encounter redesign. Kept here so stale clients get
         // a JSON 404 instead of SPA HTML they cannot parse.
         "/tags",
@@ -1157,6 +1159,16 @@ fn list_filter_failure(err: search::SearchError) -> ApiError {
             ApiError::internal("list documents failed")
         }
     }
+}
+
+/// `GET /categories` — the caller's used category labels with document
+/// counts, for the search filter's pill row. Unused labels are absent.
+async fn list_categories<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let categories = state.store.category_counts(user.0).await?;
+    Ok(Json(serde_json::json!({ "categories": categories })).into_response())
 }
 
 async fn get_document<E: EmbedSource>(

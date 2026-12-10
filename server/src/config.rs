@@ -50,6 +50,14 @@ const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
 /// better from the tail of a long article, and the opening is what a preview needs.
 const DEFAULT_SUMMARY_MAX_CHARS: usize = 6_000;
 
+/// Budget for one categorization call, like the summary budget: background
+/// work nobody is waiting on, with margin for a cold model.
+const DEFAULT_CATEGORIZE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How much of the body is sent to the decisions endpoint for categorization.
+/// The topic is almost always visible in the opening, as with the summary.
+const DEFAULT_CATEGORIZE_MAX_CHARS: usize = 6_000;
+
 /// How often the consolidation worker looks for documents due for review.
 const DEFAULT_CONSOLIDATE_INTERVAL: Duration = Duration::from_secs(3_600);
 
@@ -211,6 +219,14 @@ pub struct Config {
     /// Optional model id sent to the chat-completions endpoint used for
     /// summaries. `None` lets the proxy choose its default.
     pub summary_model: Option<String>,
+    /// Whether the background categorizer may run. On by default; set
+    /// `MEM2_CATEGORIZE=0` to keep documents uncategorized (a `category`
+    /// retention node then only ever sees its `else` edge).
+    pub categorize: bool,
+    /// Body characters sent to the decisions endpoint for categorization.
+    pub categorize_max_chars: usize,
+    /// Timeout for one categorization call.
+    pub categorize_timeout: Duration,
     /// Whether automatic capture may ask the decision model about a candidate.
     pub capture_decisions: CaptureDecisions,
     /// Timeout for one capture-decision call.
@@ -326,6 +342,9 @@ impl Config {
             summary_max_chars: num("MEM2_SUMMARY_MAX_CHARS", DEFAULT_SUMMARY_MAX_CHARS)?,
             summary_timeout: dur("MEM2_SUMMARY_TIMEOUT_SECS", DEFAULT_SUMMARY_TIMEOUT)?,
             summary_model: var("MEM2_SUMMARY_MODEL"),
+            categorize: parse_bool("MEM2_CATEGORIZE", var("MEM2_CATEGORIZE").as_deref(), true)?,
+            categorize_max_chars: num("MEM2_CATEGORIZE_MAX_CHARS", DEFAULT_CATEGORIZE_MAX_CHARS)?,
+            categorize_timeout: dur("MEM2_CATEGORIZE_TIMEOUT_SECS", DEFAULT_CATEGORIZE_TIMEOUT)?,
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
             consolidation: parse_bool(
@@ -468,6 +487,12 @@ impl Config {
             bail!(
                 "MEM2_SUMMARY_MAX_CHARS must be between 500 and 50000 (got {})",
                 self.summary_max_chars
+            );
+        }
+        if !(500..=50_000).contains(&self.categorize_max_chars) {
+            bail!(
+                "MEM2_CATEGORIZE_MAX_CHARS must be between 500 and 50000 (got {})",
+                self.categorize_max_chars
             );
         }
         if self.session_idle > self.session_max {
@@ -627,6 +652,9 @@ impl std::fmt::Debug for Config {
             .field("summary_max_chars", &self.summary_max_chars)
             .field("summary_timeout", &self.summary_timeout)
             .field("summary_model", &self.summary_model)
+            .field("categorize", &self.categorize)
+            .field("categorize_max_chars", &self.categorize_max_chars)
+            .field("categorize_timeout", &self.categorize_timeout)
             .field("capture_decisions", &self.capture_decisions)
             .field("decide_timeout", &self.decide_timeout)
             .field("cors_origins", &self.cors_origins)
@@ -747,6 +775,9 @@ mod tests {
         assert_eq!(c.summary_timeout, DEFAULT_SUMMARY_TIMEOUT);
         assert_eq!(c.summary_model, None);
         assert_eq!(c.chat_url(), "https://api.openai.com/v1/chat/completions");
+        assert!(c.categorize);
+        assert_eq!(c.categorize_max_chars, 6_000);
+        assert_eq!(c.categorize_timeout, DEFAULT_CATEGORIZE_TIMEOUT);
     }
 
     #[test]
@@ -805,6 +836,32 @@ mod tests {
             .summary_model
             .as_deref(),
             Some("small-model")
+        );
+    }
+
+    #[test]
+    fn categorization_can_be_switched_off_and_is_bounded() {
+        assert!(env(&TOKEN).categorize);
+        assert!(
+            !env(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_CATEGORIZE", "off")
+            ])
+            .categorize
+        );
+        assert!(
+            err(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_CATEGORIZE", "maybe")
+            ])
+            .contains("MEM2_CATEGORIZE")
+        );
+        assert!(
+            err(&[
+                ("MEM2_TOKEN", "t-token-long-enough"),
+                ("MEM2_CATEGORIZE_MAX_CHARS", "100")
+            ])
+            .contains("MEM2_CATEGORIZE_MAX_CHARS")
         );
     }
 

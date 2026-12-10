@@ -1,4 +1,4 @@
-import type { DocumentSummary, Hit } from "./types";
+import type { Category, DocumentSummary, Hit } from "./types";
 
 /// One row in a paged memory list, whether it came from search or the archive.
 export interface MemoryCard {
@@ -16,6 +16,8 @@ export interface MemoryCard {
   chunk_ordinal?: number | null;
   word_count?: number;
   embedded?: boolean;
+  /// Labels from the categorization job, shown as context chips.
+  categories?: Category[];
 }
 
 /// One page of rows plus how the list should present it.
@@ -42,6 +44,7 @@ export function documentCard(doc: DocumentSummary): MemoryCard {
     snippet: doc.summary ?? undefined,
     word_count: doc.word_count,
     embedded: doc.embedded,
+    categories: doc.categories,
   };
 }
 
@@ -58,6 +61,7 @@ export function hitCard(hit: Hit): MemoryCard {
     // The server returns the excerpt and the stored summary as separate fields;
     // when the text is gone the summary is the useful line to show.
     snippet: hit.snippet || hit.summary || undefined,
+    categories: hit.categories,
     distance: hit.distance,
     chunk_ordinal: hit.chunk_ordinal,
   };

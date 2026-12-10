@@ -24,6 +24,7 @@ pub const STATUS_DEAD: &str = "dead";
 /// Document job kinds. A job is one background stage for one document; adding a
 /// stage is a new kind, not another set of columns on `document`.
 pub const JOB_SUMMARY: &str = "summary";
+pub const JOB_CATEGORIZE: &str = "categorize";
 
 /// Document job states. A job starts `pending`; a worker takes it to `running`,
 /// then `done` or back to `failed` for a later attempt, and finally `dead` when
@@ -55,12 +56,32 @@ pub struct JobPolicy {
 
 pub fn job_policy(kind: &str) -> Result<JobPolicy> {
     match kind {
-        JOB_SUMMARY => Ok(JobPolicy {
+        JOB_SUMMARY | JOB_CATEGORIZE => Ok(JobPolicy {
             max_attempts: JOB_MAX_ATTEMPTS,
             backoff_secs: JOB_BACKOFF_SECS,
         }),
         other => Err(anyhow!("unknown document job kind {other:?}")),
     }
+}
+
+/// One assigned category: a fixed question (`kind`: `topic`, `durability` or
+/// `language`, see [`crate::categorize`]) and the label chosen for it. At most
+/// one label per kind per document — the categorization worker replaces the
+/// whole set atomically on a refresh, so a kind never carries two answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Category {
+    pub kind: String,
+    pub label: String,
+}
+
+/// One used category label and how many of the owner's documents carry it.
+/// Only labels in actual use appear — the search filter UI renders exactly
+/// this list (with counts) and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CategoryCount {
+    pub kind: String,
+    pub label: String,
+    pub count: i64,
 }
 
 /// The identity static-token requests map to. The schema inserts this row
@@ -545,6 +566,10 @@ pub struct Doc {
     /// at every tier, and the only readable text left once a document is
     /// `semantic` or `stub`.
     pub summary: Option<String>,
+    /// Labels from the categorization job (`topic`/`durability`/`language`),
+    /// empty until that job has run. Kept at every tier like the summary.
+    #[serde(default)]
+    pub categories: Vec<Category>,
 }
 
 /// `document` plus its body, when one is still stored.
@@ -568,6 +593,9 @@ pub struct DocBody {
     pub embedded: bool,
     pub storage_tier: StorageTier,
     pub summary: Option<String>,
+    /// See [`Doc::categories`].
+    #[serde(default)]
+    pub categories: Vec<Category>,
 }
 
 /// Monotonic document sequence, allocated inside the caller's transaction.
@@ -710,6 +738,25 @@ pub fn insert_rows(
         params![id, JOB_SUMMARY, job_status],
     )
     .context("reset summary job")?;
+
+    // Categorization derives from the body exactly like the summary, so a
+    // refresh resets its job and drops the previous labels in the same
+    // transaction. Verbatim captures are `skipped`: they have no searchable
+    // surface and never reach the retention graph either.
+    tx.execute(
+        "INSERT INTO document_job (document_id, kind, status, attempts)
+         VALUES (?1, ?2, ?3, 0)
+         ON CONFLICT (document_id, kind) DO UPDATE SET
+           status       = excluded.status,
+           attempts     = 0,
+           next_attempt = NULL,
+           error        = NULL,
+           body_hash    = NULL",
+        params![id, JOB_CATEGORIZE, job_status],
+    )
+    .context("reset categorize job")?;
+    tx.execute("DELETE FROM document_category WHERE document_id = ?1", [id])
+        .context("clear stale categories")?;
 
     if doc.processing == Processing::Prose {
         // FTS5 (like every virtual table) rejects `ON CONFLICT`: SQLite answers
@@ -872,6 +919,14 @@ pub struct Staged {
     pub quality_chars: Option<i64>,
     pub quality_link_density: Option<f64>,
     pub quality_paragraphs: Option<i64>,
+    /// Labels from the categorization job, for a `category` policy node and
+    /// for the state a `model` node may see. Empty while that job has not run.
+    pub categories: Vec<Category>,
+    /// Whether the document's `categorize` job is still pending, running or
+    /// failed (not yet done/skipped/dead). A graph with a `category` node
+    /// waits for it rather than branching on labels that do not exist yet;
+    /// see the consolidation worker.
+    pub categorize_pending: bool,
 }
 
 /// Longest body prefix loaded with a review claim. It is small enough that a
@@ -925,8 +980,11 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
                     d.summary, substr(d.body, 1, ?3), d.chunk_count,
                     d.embedded_count, d.storage_tier, d.quality_root,
                     d.quality_chars, d.quality_link_density, d.quality_paragraphs,
-                    d.seq, d.consolidate_after
+                    d.seq, d.consolidate_after,
+                    (cj.status IN ('pending', 'running', 'failed'))
                FROM document d
+               LEFT JOIN document_job cj
+                 ON cj.document_id = d.id AND cj.kind = 'categorize'
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= ?1
               ORDER BY d.consolidate_after, d.seq
@@ -960,12 +1018,23 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
                     quality_chars: r.get(16)?,
                     quality_link_density: r.get(17)?,
                     quality_paragraphs: r.get(18)?,
+                    categories: Vec::new(),
+                    categorize_pending: r.get::<_, Option<i64>>(21)?.unwrap_or(0) != 0,
                 })
             },
         )
         .context("read consolidation claim")?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .context("collect consolidation claim")
+    let mut staged: Vec<Staged> = rows
+        .collect::<Result<Vec<_>, _>>()
+        .context("collect consolidation claim")?;
+    let ids: Vec<String> = staged.iter().map(|doc| doc.id.clone()).collect();
+    let by_document = categories_for(conn, &ids)?;
+    for doc in &mut staged {
+        if let Some(found) = by_document.get(&doc.id) {
+            doc.categories = found.clone();
+        }
+    }
+    Ok(staged)
 }
 
 /// Sets the review deadline, compare-and-swap on the claimed snapshot.
@@ -1298,6 +1367,72 @@ pub fn counts(conn: &Connection) -> Result<Counts> {
     Ok(c)
 }
 
+/// Batch-reads the stored categories of many documents (one query for a page
+/// of documents, never one per row). Documents without labels are absent.
+pub fn categories_for(
+    conn: &Connection,
+    document_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<Category>>> {
+    if document_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let placeholders = document_ids
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT document_id, kind, label FROM document_category
+          WHERE document_id IN ({placeholders}) ORDER BY document_id, kind"
+    );
+    let mut stmt = conn.prepare(&sql).context("prepare category lookup")?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(document_ids.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Category {
+                    kind: r.get(1)?,
+                    label: r.get(2)?,
+                },
+            ))
+        })
+        .context("read categories")?;
+    let mut out: std::collections::HashMap<String, Vec<Category>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let (document_id, category) = row.context("read category row")?;
+        out.entry(document_id).or_default().push(category);
+    }
+    Ok(out)
+}
+
+/// Every category label in use by one user, with its document count,
+/// ordered by kind then label. Unused labels never appear.
+pub fn category_counts(conn: &Connection, user_id: i64) -> Result<Vec<CategoryCount>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.kind, c.label, count(*)
+               FROM document_category c
+               JOIN document d ON d.id = c.document_id
+              WHERE d.user_id = ?1
+              GROUP BY c.kind, c.label
+              ORDER BY c.kind, c.label",
+        )
+        .context("prepare category counts")?;
+    let rows = stmt
+        .query_map([user_id], |r| {
+            Ok(CategoryCount {
+                kind: r.get(0)?,
+                label: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })
+        .context("read category counts")?;
+    rows.collect::<Result<_, _>>()
+        .context("collect category counts")
+}
+
 /// Lists one user's documents, newest first, narrowed by `filters`.
 pub fn list_documents(
     conn: &Connection,
@@ -1333,6 +1468,22 @@ pub fn list_documents(
     sql.push_str(&format!(" AND (?{index} IS NULL OR d.url = ?{index})"));
     args.push(Box::new(filters.url.clone()));
     index += 1;
+    // Facet semantics (see `Filters::passes`): OR within a kind, AND across.
+    for (kind, labels) in filters.category_groups() {
+        let placeholders = (0..labels.len())
+            .map(|offset| format!("?{}", index + 1 + offset))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM document_category c
+                          WHERE c.document_id = d.id AND c.kind = ?{index} AND c.label IN ({placeholders}))"
+        ));
+        args.push(Box::new(kind));
+        for label in labels {
+            args.push(Box::new(label));
+        }
+        index = args.len() + 1;
+    }
     sql.push_str(&format!(
         " ORDER BY d.seq DESC LIMIT ?{index} OFFSET ?{}",
         index + 1
@@ -1344,7 +1495,18 @@ pub fn list_documents(
     let rows = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), map_doc)
         .context("run document list")?;
-    rows.collect::<Result<_, _>>().context("read document list")
+    let mut documents: Vec<Doc> = rows
+        .collect::<Result<_, _>>()
+        .context("read document list")?;
+    drop(stmt);
+    let ids: Vec<String> = documents.iter().map(|doc| doc.id.clone()).collect();
+    let by_document = categories_for(conn, &ids)?;
+    for doc in &mut documents {
+        if let Some(found) = by_document.get(&doc.id) {
+            doc.categories = found.clone();
+        }
+    }
+    Ok(documents)
 }
 
 fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
@@ -1367,6 +1529,7 @@ fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         summary: r.get(13)?,
+        categories: Vec::new(),
     })
 }
 
@@ -1403,11 +1566,19 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
                     embedded: embedded_count == chunk_count,
                     storage_tier,
                     summary: r.get(14)?,
+                    categories: Vec::new(),
                 })
             },
         )
         .optional()
         .context("look up document")?;
+    let mut row = row;
+    if let Some(doc) = &mut row {
+        let by_document = categories_for(conn, std::slice::from_ref(&doc.id))?;
+        if let Some(found) = by_document.get(&doc.id) {
+            doc.categories = found.clone();
+        }
+    }
     Ok(row)
 }
 
@@ -1557,12 +1728,14 @@ pub fn set_tier(
     // A claim already in flight is left alone: its result is still valid, and its
     // hash guard is checked by `finish_summary`.
     if matches!(target, StorageTier::Semantic | StorageTier::Stub) {
-        tx.execute(
-            "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
-             WHERE document_id = ?1 AND kind = ?2 AND status IN ('pending', 'failed')",
-            params![id, JOB_SUMMARY],
-        )
-        .context("skip summary job without text")?;
+        for kind in [JOB_SUMMARY, JOB_CATEGORIZE] {
+            tx.execute(
+                "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
+                 WHERE document_id = ?1 AND kind = ?2 AND status IN ('pending', 'failed')",
+                params![id, kind],
+            )
+            .with_context(|| format!("skip {kind} job without text"))?;
+        }
     }
     tx.commit().context("commit tier change")?;
     Ok(Some(target))
@@ -1778,6 +1951,44 @@ pub fn finish_summary(
     )
     .context("store document summary")?;
     tx.commit().context("commit summary finish")?;
+    Ok(true)
+}
+
+/// Stores a claimed document's categories, unless its body changed while the
+/// decisions call was in flight. Returns `false` when the guard rejected the
+/// write. The previous labels are replaced wholesale: one label per kind, and
+/// a kind the model did not answer simply has no row.
+pub fn finish_categories(
+    conn: &Connection,
+    document_id: &str,
+    body_hash: &str,
+    categories: &[Category],
+) -> Result<bool> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("begin categories finish")?;
+    if !finish_job(&tx, document_id, JOB_CATEGORIZE, body_hash)? {
+        tx.commit().context("commit skipped categories finish")?;
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM document_category WHERE document_id = ?1",
+        [document_id],
+    )
+    .context("clear previous categories")?;
+    let mut insert = tx
+        .prepare(
+            "INSERT INTO document_category (document_id, kind, label)
+             VALUES (?1, ?2, ?3)",
+        )
+        .context("prepare category insert")?;
+    for category in categories {
+        insert
+            .execute(params![document_id, category.kind, category.label])
+            .with_context(|| format!("store {} category", category.kind))?;
+    }
+    drop(insert);
+    tx.commit().context("commit categories finish")?;
     Ok(true)
 }
 

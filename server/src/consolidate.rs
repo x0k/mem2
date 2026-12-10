@@ -39,7 +39,7 @@ use tokio::sync::watch;
 
 use crate::decide::DecisionSource;
 use crate::persistence::Store;
-use crate::policy::{self, Outcome, Pipeline};
+use crate::policy::{self, Kind, Outcome, Pipeline};
 use crate::store::Staged;
 use crate::tier::StorageTier;
 use crate::time;
@@ -123,8 +123,19 @@ pub struct Worker {
     model: Option<Arc<dyn DecisionSource>>,
     interval: Duration,
     retry: Duration,
+    /// Whether the categorize worker runs at all (its config switch). When it
+    /// does not, jobs stay pending forever by design, and gating a `category`
+    /// graph on them would freeze those documents — so the gate is skipped
+    /// and a missing label simply takes the node's `else` edge.
+    categorize_enabled: bool,
     shutdown: watch::Receiver<bool>,
 }
+
+/// How soon a document whose graph needs categories is rechecked while its
+/// `categorize` job is still running. Categorization takes about a second
+/// once claimed, so minutes — not the day-scale settle retry — is the right
+/// scale; the tick interval still bounds how often this can actually fire.
+const CATEGORIZE_WAIT_SECS: i64 = 300;
 
 impl Worker {
     pub fn new(
@@ -132,6 +143,7 @@ impl Worker {
         model: Option<Arc<dyn DecisionSource>>,
         interval: Duration,
         retry: Duration,
+        categorize_enabled: bool,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         Self {
@@ -139,6 +151,7 @@ impl Worker {
             model,
             interval,
             retry,
+            categorize_enabled,
             shutdown,
         }
     }
@@ -193,6 +206,21 @@ impl Worker {
             }
 
             let pipeline = self.pipeline_for(doc.user_id, &mut policies).await?;
+            // A `category` node branches on labels the categorize job has not
+            // written yet: evaluating now would take the `else` edge for a
+            // document that may match. Wait briefly and recheck, like the
+            // gist/embedding guards below — but only for graphs that actually
+            // use categories, so the default graph never waits on this job.
+            if self.categorize_enabled
+                && doc.categorize_pending
+                && pipeline
+                    .nodes
+                    .iter()
+                    .any(|node| node.kind == Kind::Category)
+            {
+                self.defer_soon(&doc).await?;
+                continue;
+            }
             let model: Option<&dyn DecisionSource> =
                 budgeted.as_ref().map(|b| b as &dyn DecisionSource);
             let outcome = policy::evaluate(&pipeline, &doc, model).await;
@@ -282,6 +310,13 @@ impl Worker {
         self.schedule_review(doc, Some(until)).await.map(|_| ())
     }
 
+    /// A document waiting on its `categorize` job is rechecked in minutes,
+    /// not on the day-scale settle retry: the job finishes long before that.
+    async fn defer_soon(&self, doc: &Staged) -> Result<()> {
+        let until = time::in_secs(CATEGORIZE_WAIT_SECS);
+        self.schedule_review(doc, Some(until)).await.map(|_| ())
+    }
+
     /// A `defer` node keeps the text and asks the graph again after its delay.
     async fn defer_for(&self, doc: &Staged, days: i64) -> Result<()> {
         let until = time::in_secs(days.saturating_mul(86_400));
@@ -339,6 +374,8 @@ mod tests {
             quality_chars: None,
             quality_link_density: None,
             quality_paragraphs: None,
+            categories: Vec::new(),
+            categorize_pending: false,
         }
     }
 
@@ -637,6 +674,7 @@ mod tests {
             None,
             Duration::from_secs(3600),
             Duration::from_secs(60),
+            true,
             shutdown_rx,
         );
         assert_eq!(worker.tick().await.unwrap(), 1);
@@ -664,5 +702,174 @@ mod tests {
             .unwrap();
         assert_eq!(due_later.len(), 1);
         assert_eq!(due_later[0].id, gistless.result.id);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_category_graph_waits_for_the_categorize_job() {
+        use crate::schema::Expect;
+        use crate::sqlite::{SqliteStore, open_in_memory, shared};
+        use crate::store::Category;
+
+        let cfg = Arc::new(
+            crate::config::Config::from_lookup(|key| {
+                Some(match key {
+                    "MEM2_TOKEN" => "tick-test-token".to_string(),
+                    "EMBED_MODEL" => "test-model".to_string(),
+                    "EMBED_DIM" => "4".to_string(),
+                    _ => return None,
+                })
+            })
+            .unwrap(),
+        );
+        let expect = Expect::new("test-model", 4);
+        let store: Arc<dyn Store> =
+            Arc::new(SqliteStore::new(shared(open_in_memory(&expect).unwrap())));
+        let user = store
+            .ensure_user("test".into(), "dave".into(), "Dave".into())
+            .await
+            .unwrap();
+
+        // durability=ephemeral settles immediately; anything else defers.
+        let mut check = Node::new("check", Kind::Category, 1.0, 0.0);
+        check.category_kind = "durability".into();
+        check.category_labels = vec!["ephemeral".into()];
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
+        hold.defer_days = 7;
+        let graph = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                check,
+                hold,
+                Node::new("settle", Kind::Settle, 2.0, 0.0),
+            ],
+            vec![
+                edge("entry", policy::ENTRY_OUT, "check"),
+                edge("check", policy::MATCH, "settle"),
+                edge("check", policy::ELSE, "hold"),
+            ],
+        );
+        store
+            .save_consolidation_pipeline(user.id, serde_json::to_string(&graph).unwrap())
+            .await
+            .unwrap();
+
+        let prepared = crate::capture::prepare(
+            &cfg,
+            &crate::capture::Request {
+                body: "A tick memory about quartz.".to_string(),
+                title: Some("Tick".into()),
+                url: Some("https://example.test/cat".into()),
+                source_type: Some("web".into()),
+                external_id: Some("page:cat".into()),
+                processing: None,
+                idempotency_key: None,
+                quality: None,
+            },
+        )
+        .unwrap();
+        let body_hash = prepared.body_hash.clone();
+        let captured = store.capture(cfg.clone(), user.id, prepared).await.unwrap();
+        let id = captured.result.id.clone();
+
+        // Ready to settle in every other respect: embedded, gist written.
+        // Its categorize job is still pending, as capture queued it.
+        let vector = crate::vec::quantize(&[1.0, 0.0, 0.0, 0.0]);
+        let chunks = store.claim_chunks(100).await.unwrap();
+        for chunk in &chunks {
+            store.mark_running(vec![chunk.clone()]).await.unwrap();
+            assert!(
+                store
+                    .finish_chunk(chunk.clone(), vector.clone())
+                    .await
+                    .unwrap()
+            );
+        }
+        let job = store
+            .claim_jobs("summary".into(), 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.document_id == id)
+            .expect("pending summary job");
+        assert_eq!(job.body_hash, body_hash);
+        assert!(
+            store
+                .finish_summary(job.document_id, job.body_hash, "A quartz memory.".into())
+                .await
+                .unwrap()
+        );
+
+        let (_tx, shutdown_rx) = watch::channel(false);
+        let worker = Worker::new(
+            store.clone(),
+            None,
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            true,
+            shutdown_rx,
+        );
+        // The categorize job has not run: the graph must not branch on the
+        // missing label. The row stays at full, rechecked soon.
+        assert_eq!(worker.tick().await.unwrap(), 0);
+        let kept = store
+            .get_document(user.id, id.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.storage_tier, StorageTier::Full);
+        assert!(kept.categories.is_empty());
+
+        // Once the labels land (ephemeral), the same graph settles. Make the
+        // row due again first: the short defer pushed it minutes out.
+        let cat_job = store
+            .claim_jobs("categorize".into(), 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.document_id == id)
+            .expect("pending categorize job");
+        assert!(
+            store
+                .finish_categories(
+                    cat_job.document_id,
+                    cat_job.body_hash,
+                    vec![Category {
+                        kind: "durability".into(),
+                        label: "ephemeral".into(),
+                    }],
+                )
+                .await
+                .unwrap()
+        );
+        let staged = store
+            .claim_consolidation(10, time::in_secs(3600))
+            .await
+            .unwrap();
+        let mine = staged
+            .iter()
+            .find(|doc| doc.id == id)
+            .expect("deferred row");
+        assert!(!mine.categorize_pending);
+        assert!(
+            store
+                .schedule_consolidation(
+                    id.clone(),
+                    Some("2020-01-01T00:00:00.000Z".into()),
+                    mine.consolidate_after.clone(),
+                    mine.seq,
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(worker.tick().await.unwrap(), 1);
+        let settled = store.get_document(user.id, id).await.unwrap().unwrap();
+        assert_eq!(settled.storage_tier, StorageTier::Semantic);
+        assert_eq!(
+            settled.categories,
+            vec![Category {
+                kind: "durability".into(),
+                label: "ephemeral".into(),
+            }]
+        );
     }
 }

@@ -104,6 +104,7 @@ export default defineConfig(({ mode }) => {
           "/discover",
           "/decide",
           "/consolidation",
+          "/categories",
           "/documents",
           "/api",
           "/admin",

@@ -24,6 +24,7 @@
 
 pub mod auth;
 pub mod capture;
+pub mod categorize;
 pub mod chunk;
 pub mod config;
 pub mod consolidate;
