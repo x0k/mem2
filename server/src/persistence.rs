@@ -118,7 +118,19 @@ pub trait Store: TextIndex + VectorIndex {
         target: crate::tier::StorageTier,
         expected_seq: Option<i64>,
     ) -> Result<Option<crate::tier::StorageTier>>;
-    async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>>;
+    /// Deletes one document with its chunks, vectors and FTS row. When
+    /// `expected_seq` is given, the delete only lands if the row is still
+    /// at that `seq` — the consolidation worker passes the seq it claimed,
+    /// so a re-capture between the claim and the delete is never removed
+    /// on a stale decision (the same guard `set_tier` applies). `None`
+    /// deletes unconditionally, for an explicit user delete. Returns the
+    /// removed row's `seq`, or `None` when the row was absent or superseded.
+    async fn delete_document(
+        &self,
+        user_id: i64,
+        id: String,
+        expected_seq: Option<i64>,
+    ) -> Result<Option<i64>>;
     /// Deletes every document owned by `user_id`, with their chunks, vectors
     /// and idempotency records. Returns the number of documents removed.
     async fn delete_all_documents(&self, user_id: i64) -> Result<u64>;

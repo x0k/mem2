@@ -2062,7 +2062,7 @@ mod tests {
                 .total,
             1
         );
-        store::delete_document(&conn.lock().unwrap(), DEFAULT_USER_ID, &id).unwrap();
+        store::delete_document(&conn.lock().unwrap(), DEFAULT_USER_ID, &id, None).unwrap();
         assert_eq!(
             search(&conn, DEFAULT_USER_ID, &req("searchable"), None)
                 .unwrap()

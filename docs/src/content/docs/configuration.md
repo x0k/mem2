@@ -149,7 +149,10 @@ settle as-is at `full` without running the graph), with `defer(7 days)` on the
 chunks and vectors stay; the body does not), while an earlier review keeps the
 text and checks again later. A domain, source type, category, visit count, age or model
 review can hold a source at `full` with a long `defer`, and no model is called
-unless the graph contains a `model` node. A document with no summary or
+unless the graph contains a `model` node. A branch can instead end at a
+**Remove document** node, which deletes matched documents entirely and
+permanently — no gist or vectors required — while chunkless verbatim captures
+never reach the graph and so are never removed by it. A document with no summary or
 incomplete embeddings is retried rather than reduced, and every capture makes the
 row due again. There is no separate holding-period setting: the `age` node is the
 gate, and a `defer` node sets each later review.

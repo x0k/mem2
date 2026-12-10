@@ -1583,11 +1583,32 @@ pub fn get_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<
 }
 
 /// Deletes one of a user's documents, its chunks, its vectors and its FTS row.
-pub fn delete_document(conn: &Connection, user_id: i64, id: &str) -> Result<Option<i64>> {
-    let Some((seq, _)) = find_document(conn, user_id, id)? else {
+///
+/// When `expected_seq` is given, the delete only lands if the row is still
+/// at that `seq`; the check runs inside the delete transaction, mirroring
+/// `set_tier`, so a re-capture cannot slip between the check and the delete.
+/// A mismatched or missing row deletes nothing and returns `None`.
+pub fn delete_document(
+    conn: &Connection,
+    user_id: i64,
+    id: &str,
+    expected_seq: Option<i64>,
+) -> Result<Option<i64>> {
+    let tx = conn.unchecked_transaction().context("begin delete")?;
+    let seq: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM document WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .context("read document for delete")?;
+    let Some(seq) = seq else {
         return Ok(None);
     };
-    let tx = conn.unchecked_transaction().context("begin delete")?;
+    if expected_seq.is_some_and(|expected| expected != seq) {
+        return Ok(None);
+    }
     delete_chunk_rows(&tx, id)?;
     tx.execute("DELETE FROM document_fts WHERE rowid = ?1", [seq])
         .context("delete fts row")?;

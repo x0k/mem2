@@ -12,6 +12,7 @@ import Entry from "~icons/lucide/play";
 import Url from "~icons/lucide/route";
 import Model from "~icons/lucide/sparkles";
 import Category from "~icons/lucide/tags";
+import Remove from "~icons/lucide/trash";
 
 import type { PolicyNodeKind } from "./consolidation";
 
@@ -26,5 +27,6 @@ export const policyIcons: Record<PolicyNodeKind, typeof Entry> = {
   age: Age,
   model: Model,
   settle: Settle,
+  remove: Remove,
   defer: Defer,
 };

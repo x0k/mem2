@@ -165,7 +165,7 @@
 
 <Panel
   title="Retention"
-  description="Every capture starts with its full text. On each review this graph decides whether to keep it, defer it for a later review, or settle at a pointer with the URL, title, gist and vectors."
+  description="Every capture starts with its full text. On each review this graph decides whether to keep it, defer it for a later review, settle at a pointer with the URL, title, gist and vectors, or remove the document entirely."
 >
   <div class="mb-3 flex flex-wrap items-center gap-2">
     <details class="relative" bind:open={menuOpen}>
@@ -175,11 +175,11 @@
         + Add node
       </summary>
       <div
-        class="border-line bg-panel absolute top-[calc(100%+6px)] left-0 z-20 flex w-max min-w-52 flex-col gap-1 rounded-lg border p-1.5 shadow-2xl"
+        class="border-line bg-panel absolute top-[calc(100%+6px)] left-0 z-20 w-max max-w-[calc(100vw-2rem)] min-w-52 columns-1 gap-2 rounded-lg border p-1.5 shadow-2xl sm:w-[21rem] sm:columns-2"
         role="menu"
       >
         {#each NODE_GROUPS as group (group.label)}
-          <div class="flex flex-col gap-0.5">
+          <div class="mb-1 flex break-inside-avoid flex-col gap-0.5">
             <span class="text-muted px-2.5 pt-1.5 text-[10px] font-bold tracking-wider uppercase">
               {group.label}
             </span>
@@ -239,8 +239,10 @@
       <p>
         The worker never drops text without a gist and never leaves a document invisible at the
         pointer tier. A missing summary or incomplete vectors postpone the decision and retry later.
-        Verbatim captures have neither by design, so they are settled as-is without running the
-        graph; a chunkless record is never demoted.
+        The exception is a deliberate Remove document node: wiring a branch to it is the explicit
+        decision to forget, so it deletes the whole document — gist and vectors included — with no
+        such guard. Verbatim captures have neither by design, so they are settled as-is without
+        running the graph; a chunkless record is never demoted or removed by it.
       </p>
     </div>
     <div>

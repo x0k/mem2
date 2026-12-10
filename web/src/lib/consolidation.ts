@@ -22,6 +22,7 @@ export type PolicyNodeKind =
   | "age"
   | "model"
   | "settle"
+  | "remove"
   | "defer";
 
 /** Where a `settle` terminal puts the document: pointer (`semantic`) or `stub`. */
@@ -139,6 +140,7 @@ const POLICY_KINDS: readonly string[] = [
   "age",
   "model",
   "settle",
+  "remove",
   "defer",
 ];
 
@@ -164,7 +166,7 @@ export const NODE_GROUPS: NodeGroup[] = [
     kinds: ["domain", "url", "source", "category", "readability", "visits", "age"],
   },
   { label: "Judgement", kinds: ["model"] },
-  { label: "Outcomes", kinds: ["settle", "defer"] },
+  { label: "Outcomes", kinds: ["settle", "defer", "remove"] },
 ];
 
 export interface OutputHandle {
@@ -239,6 +241,8 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "Model review";
     case "settle":
       return "Settle document";
+    case "remove":
+      return "Remove document";
     case "defer":
       return "Defer review";
     default:
@@ -306,6 +310,8 @@ export function nodeSummary(node: PolicyNode): string {
     }
     case "settle":
       return node.settleTo === "stub" ? "title, URL and gist only" : "URL, title, gist and vectors";
+    case "remove":
+      return "nothing survives";
     case "defer": {
       const days = Math.trunc(Number(node.deferDays ?? 0));
       if (days <= 0) return "no delay yet";
@@ -391,6 +397,8 @@ export function newNode(kind: PolicyNodeKind, position: PolicyPosition): PolicyN
       return { ...base, deferDays: 7 };
     case "settle":
       return { ...base, settleTo: "semantic" };
+    case "remove":
+      return base;
     default:
       return base;
   }

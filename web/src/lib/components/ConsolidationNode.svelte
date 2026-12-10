@@ -22,13 +22,16 @@
     age: "#fb923c",
     model: "#c084fc",
     settle: "#f4d38a",
+    remove: "#f87171",
     defer: "#a3e6e0",
   };
   let { data, selected }: NodeProps = $props();
   const node = $derived((data as PolicyNodeData).node);
   // Unknown kinds (e.g. from a newer server) fall back instead of crashing.
   const Icon = $derived(policyIcons[node.kind] ?? policyIcons.entry);
-  const terminal = $derived(node.kind === "settle" || node.kind === "defer");
+  const terminal = $derived(
+    node.kind === "settle" || node.kind === "remove" || node.kind === "defer",
+  );
   // The kind caption only appears when a custom label replaced the default.
   const caption = $derived(
     node.kind !== "entry" && node.label && node.label !== kindLabel(node.kind)

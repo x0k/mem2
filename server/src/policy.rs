@@ -8,6 +8,11 @@
 //! - [`Kind::Settle`] settles it lower, at `semantic` (the pointer keeps the
 //!   gist and vectors) or at `stub` (chunks and vectors are discarded too),
 //!   per its `settle_to` setting;
+//! - [`Kind::Remove`] deletes the document entirely — row, chunks, vectors
+//!   and gist. It is the explicit forget: unlike a settle it needs no gist
+//!   and no vectors, because nothing is left to find. Like settle it never
+//!   applies to a chunkless (verbatim) capture, which never reaches the
+//!   graph (see [`crate::consolidate`]);
 //! - [`Kind::Defer`] keeps the text and schedules another review.
 //!
 //! There is no separate "keep forever" terminal: a long `defer` is that choice,
@@ -94,6 +99,8 @@ pub enum Kind {
     Model,
     /// Terminal: settle the document at the tier `settle_to` names.
     Settle,
+    /// Terminal: delete the document entirely (row, chunks, vectors, gist).
+    Remove,
     Defer,
 }
 
@@ -218,6 +225,9 @@ pub enum Outcome {
     Demote,
     /// Settle at `stub`: chunks and vectors are discarded too.
     Stub,
+    /// Delete the document entirely. The explicit forget: no gist or vector
+    /// coverage is required first, because nothing remains to be found.
+    Remove,
     /// Keep the text and run the graph again after `days`.
     Defer {
         days: i64,
@@ -380,7 +390,7 @@ pub fn handles(kind: Kind) -> &'static [&'static str] {
         Kind::Visits => &[MATCH, ELSE],
         Kind::Age => &[MATCH, ELSE],
         Kind::Model => &[MODEL_KEEP, MODEL_DEMOTE, MODEL_UNSURE],
-        Kind::Settle | Kind::Defer => &[],
+        Kind::Settle | Kind::Remove | Kind::Defer => &[],
     }
 }
 
@@ -868,6 +878,18 @@ pub async fn evaluate(
                     }
                 };
             }
+            Kind::Remove => {
+                // Same chunkless guard as settle: a verbatim capture has no
+                // index to downscale and never reaches the graph in the
+                // worker. If evaluated directly, keep its bytes rather than
+                // deleting them on a graph's say-so; an explicit delete
+                // through the API remains the way to remove one.
+                return if doc.chunks == 0 {
+                    Outcome::Keep
+                } else {
+                    Outcome::Remove
+                };
+            }
             Kind::Defer => {
                 return Outcome::Defer {
                     days: node.defer_days,
@@ -1270,6 +1292,36 @@ mod tests {
         let mut verbatim = staged();
         verbatim.chunks = 0;
         verbatim.embedded = 0;
+        assert_eq!(evaluate(&policy, &verbatim, None).await, Outcome::Keep);
+    }
+
+    #[tokio::test]
+    async fn a_remove_node_deletes_prose_but_refuses_chunkless_documents() {
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::new("remove", Kind::Remove, 1.0, 0.0),
+            ],
+            vec![edge("entry", ENTRY_OUT, "remove")],
+        );
+        assert!(validate(&policy).is_ok());
+        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Remove);
+
+        // A gistless, unembedded prose row is still removable: removal is
+        // the explicit forget, so the guards that gate a settle (which
+        // leaves a pointer to find) do not apply to it.
+        let mut gistless = staged();
+        gistless.summary = None;
+        gistless.embedded = 0;
+        assert_eq!(evaluate(&policy, &gistless, None).await, Outcome::Remove);
+
+        // A chunkless (verbatim) capture keeps its bytes, exactly as with
+        // settle: the worker never runs the graph on one in the first
+        // place, and evaluating directly must not bypass that.
+        let mut verbatim = staged();
+        verbatim.chunks = 0;
+        verbatim.embedded = 0;
+        verbatim.summary = None;
         assert_eq!(evaluate(&policy, &verbatim, None).await, Outcome::Keep);
     }
 
