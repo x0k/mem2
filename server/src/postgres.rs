@@ -131,7 +131,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -623,6 +623,27 @@ async fn apply_migration(
             .await
             .context("seed consolidation policies for existing users")?;
         }
+        16 => {
+            // Per-document categories from the fixed-question categorization
+            // job (see the sqlite migration with the same number).
+            sqlx::raw_sql(
+                "CREATE TABLE document_category (
+                   document_id text NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+                   kind        text NOT NULL,
+                   label       text NOT NULL,
+                   PRIMARY KEY (document_id, kind)
+                 );
+                 CREATE INDEX document_category_label ON document_category (kind, label);
+                 INSERT INTO document_job (document_id, kind, status)
+                   SELECT id, 'categorize',
+                          CASE WHEN word_count > 0 AND storage_tier = 'full'
+                               THEN 'pending' ELSE 'skipped' END
+                   FROM document;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add document categories")?;
+        }
         other => bail!("unknown migration {other}"),
     }
     Ok(())
@@ -906,6 +927,15 @@ impl TextIndex for PostgresStore {
             sql.push_str(&format!(" AND url = ${index}"));
             index += 1;
         }
+        // Facet semantics (see `Filters::passes`): OR within a kind, AND across.
+        for _ in req.filters.category_groups() {
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM document_category c
+                              WHERE c.document_id = document.id AND c.kind = ${index} AND c.label = ANY(${}))",
+                index + 1
+            ));
+            index += 2;
+        }
         sql.push_str(&format!(
             " ORDER BY
                 (CASE WHEN coalesce(title, '') ILIKE ANY ($2::text[]) THEN 1 ELSE 0 END) DESC,
@@ -934,6 +964,9 @@ impl TextIndex for PostgresStore {
         }
         if let Some(value) = &req.filters.url {
             statement = statement.bind(value);
+        }
+        for (kind, labels) in req.filters.category_groups() {
+            statement = statement.bind(kind).bind(labels);
         }
         statement = statement
             .bind(&query)
@@ -1407,7 +1440,7 @@ impl Store for PostgresStore {
         offset: i64,
         filters: Filters,
     ) -> Result<Vec<Doc>> {
-        let rows = sqlx::query(
+        let mut sql = String::from(
             "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                     d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
                     d.storage_tier, d.summary
@@ -1418,22 +1451,52 @@ impl Store for PostgresStore {
                AND ($4::text IS NULL OR d.captured_at >= $4)
                AND ($5::text IS NULL OR d.captured_at <= $5)
                AND ($6::text IS NULL OR d.external_id = $6)
-               AND ($7::text IS NULL OR d.url = $7)
-             ORDER BY d.seq DESC LIMIT $8 OFFSET $9",
-        )
-        .bind(user_id)
-        .bind(filters.domain)
-        .bind(filters.source_type)
-        .bind(filters.since)
-        .bind(filters.until)
-        .bind(filters.external_id)
-        .bind(filters.url)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await
-        .context("list documents")?;
-        rows.into_iter().map(doc_from_row).collect()
+               AND ($7::text IS NULL OR d.url = $7)",
+        );
+        let mut index = 8;
+        for _ in filters.category_groups() {
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM document_category c
+                              WHERE c.document_id = d.id AND c.kind = ${index} AND c.label = ANY(${}))",
+                index + 1
+            ));
+            index += 2;
+        }
+        sql.push_str(&format!(
+            " ORDER BY d.seq DESC LIMIT ${index} OFFSET ${}",
+            index + 1
+        ));
+
+        let groups = filters.category_groups();
+        let mut statement = sqlx::query(&sql)
+            .bind(user_id)
+            .bind(filters.domain)
+            .bind(filters.source_type)
+            .bind(filters.since)
+            .bind(filters.until)
+            .bind(filters.external_id)
+            .bind(filters.url);
+        for (kind, labels) in &groups {
+            statement = statement.bind(kind).bind(labels);
+        }
+        let rows = statement
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .context("list documents")?;
+        let mut documents: Vec<Doc> = rows
+            .into_iter()
+            .map(doc_from_row)
+            .collect::<Result<_, _>>()?;
+        let ids: Vec<String> = documents.iter().map(|doc| doc.id.clone()).collect();
+        let by_document = categories_for(&self.pool, &ids).await?;
+        for doc in &mut documents {
+            if let Some(found) = by_document.get(&doc.id) {
+                doc.categories = found.clone();
+            }
+        }
+        Ok(documents)
     }
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
@@ -1448,7 +1511,14 @@ impl Store for PostgresStore {
         .fetch_optional(&self.pool)
         .await
         .context("look up document")?;
-        row.map(doc_body_from_row).transpose()
+        let mut document = row.map(doc_body_from_row).transpose()?;
+        if let Some(doc) = &mut document {
+            let by_document = categories_for(&self.pool, std::slice::from_ref(&doc.id)).await?;
+            if let Some(found) = by_document.get(&doc.id) {
+                doc.categories = found.clone();
+            }
+        }
+        Ok(document)
     }
 
     async fn set_tier(
@@ -1568,13 +1638,14 @@ impl Store for PostgresStore {
         if matches!(target, StorageTier::Semantic | StorageTier::Stub) {
             sqlx::query(
                 "UPDATE document_job SET status = 'skipped', next_attempt = NULL, error = NULL
-                 WHERE document_id = $1 AND kind = $2 AND status IN ('pending', 'failed')",
+                 WHERE document_id = $1 AND kind IN ($2, $3) AND status IN ('pending', 'failed')",
             )
             .bind(&id)
             .bind(store::JOB_SUMMARY)
+            .bind(store::JOB_CATEGORIZE)
             .execute(&mut *tx)
             .await
-            .context("skip summary job without text")?;
+            .context("skip text-derived jobs without text")?;
         }
         tx.commit().await.context("commit tier change")?;
         Ok(Some(target))
@@ -1684,8 +1755,11 @@ impl Store for PostgresStore {
                     left(d.body, $3::int) AS body_excerpt,
                     d.chunk_count, d.embedded_count, d.storage_tier,
                     d.quality_root, d.quality_chars, d.quality_link_density,
-                    d.quality_paragraphs, d.seq, d.consolidate_after
+                    d.quality_paragraphs, d.seq, d.consolidate_after,
+                    (cj.status IN ('pending', 'running', 'failed')) AS categorize_pending
                FROM document d
+               LEFT JOIN document_job cj
+                 ON cj.document_id = d.id AND cj.kind = 'categorize'
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= $1
               ORDER BY d.consolidate_after, d.seq
@@ -1697,7 +1771,8 @@ impl Store for PostgresStore {
         .fetch_all(&self.pool)
         .await
         .context("claim consolidation")?;
-        rows.into_iter()
+        let mut staged: Vec<Staged> = rows
+            .into_iter()
             .map(|row| {
                 let tier: String = row.try_get("storage_tier")?;
                 Ok(Staged {
@@ -1722,9 +1797,21 @@ impl Store for PostgresStore {
                     quality_chars: row.try_get("quality_chars")?,
                     quality_link_density: row.try_get("quality_link_density")?,
                     quality_paragraphs: row.try_get("quality_paragraphs")?,
+                    categories: Vec::new(),
+                    categorize_pending: row
+                        .try_get::<Option<bool>, _>("categorize_pending")?
+                        .unwrap_or(false),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        let ids: Vec<String> = staged.iter().map(|doc| doc.id.clone()).collect();
+        let by_document = categories_for(&self.pool, &ids).await?;
+        for doc in &mut staged {
+            if let Some(found) = by_document.get(&doc.id) {
+                doc.categories = found.clone();
+            }
+        }
+        Ok(staged)
     }
 
     async fn schedule_consolidation(
@@ -1850,6 +1937,64 @@ impl Store for PostgresStore {
             .context("store document summary")?;
         tx.commit().await.context("commit summary finish")?;
         Ok(true)
+    }
+
+    async fn finish_categories(
+        &self,
+        document_id: String,
+        body_hash: String,
+        categories: Vec<store::Category>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin categories finish")?;
+        if !finish_job(&mut tx, &document_id, store::JOB_CATEGORIZE, &body_hash).await? {
+            tx.commit()
+                .await
+                .context("commit skipped categories finish")?;
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM document_category WHERE document_id = $1")
+            .bind(&document_id)
+            .execute(&mut *tx)
+            .await
+            .context("clear previous categories")?;
+        for category in &categories {
+            sqlx::query(
+                "INSERT INTO document_category (document_id, kind, label)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(&document_id)
+            .bind(&category.kind)
+            .bind(&category.label)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("store {} category", category.kind))?;
+        }
+        tx.commit().await.context("commit categories finish")?;
+        Ok(true)
+    }
+
+    async fn category_counts(&self, user_id: i64) -> Result<Vec<store::CategoryCount>> {
+        let rows = sqlx::query(
+            "SELECT c.kind, c.label, count(*)::bigint AS count
+               FROM document_category c
+               JOIN document d ON d.id = c.document_id
+              WHERE d.user_id = $1
+              GROUP BY c.kind, c.label
+              ORDER BY c.kind, c.label",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("read category counts")?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(store::CategoryCount {
+                    kind: row.try_get("kind")?,
+                    label: row.try_get("label")?,
+                    count: row.try_get("count")?,
+                })
+            })
+            .collect()
     }
 
     async fn fail_job(
@@ -2080,8 +2225,16 @@ impl Store for PostgresStore {
                     source_type: row.try_get("source_type")?,
                     captured_at: row.try_get("captured_at")?,
                     summary: row.try_get("summary")?,
+                    categories: Vec::new(),
                 },
             );
+        }
+        let ids: Vec<String> = out.values().map(|doc| doc.id.clone()).collect();
+        let by_document = categories_for(&self.pool, &ids).await?;
+        for doc in out.values_mut() {
+            if let Some(found) = by_document.get(&doc.id) {
+                doc.categories = found.clone();
+            }
         }
         Ok(out)
     }
@@ -2321,6 +2474,30 @@ async fn insert_rows(
     .await
     .context("reset summary job")?;
 
+    // Categorization derives from the body like the summary: reset its job
+    // and drop the previous labels in the same transaction (see sqlite.rs).
+    sqlx::query(
+        "INSERT INTO document_job (document_id, kind, status, attempts)
+         VALUES ($1, $2, $3, 0)
+         ON CONFLICT (document_id, kind) DO UPDATE SET
+           status       = EXCLUDED.status,
+           attempts     = 0,
+           next_attempt = NULL,
+           error        = NULL,
+           body_hash    = NULL",
+    )
+    .bind(id)
+    .bind(store::JOB_CATEGORIZE)
+    .bind(job_status)
+    .execute(&mut **tx)
+    .await
+    .context("reset categorize job")?;
+    sqlx::query("DELETE FROM document_category WHERE document_id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .context("clear stale categories")?;
+
     for c in chunks {
         sqlx::query(
             "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
@@ -2423,6 +2600,34 @@ async fn refresh_embedded_count(
     Ok(())
 }
 
+/// Batch-reads stored categories for many documents, keyed by document id.
+async fn categories_for(
+    pool: &PgPool,
+    document_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<store::Category>>> {
+    if document_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT document_id, kind, label FROM document_category
+          WHERE document_id = ANY($1) ORDER BY document_id, kind",
+    )
+    .bind(document_ids)
+    .fetch_all(pool)
+    .await
+    .context("read categories")?;
+    let mut out: std::collections::HashMap<String, Vec<store::Category>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let document_id: String = row.try_get("document_id")?;
+        out.entry(document_id).or_default().push(store::Category {
+            kind: row.try_get("kind")?,
+            label: row.try_get("label")?,
+        });
+    }
+    Ok(out)
+}
+
 fn doc_from_row(row: PgRow) -> Result<Doc> {
     let chunk_count: i64 = row.try_get("chunk_count")?;
     let embedded_count: i64 = row.try_get("embedded_count")?;
@@ -2443,6 +2648,7 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         summary: row.try_get("summary")?,
+        categories: Vec::new(),
     })
 }
 
@@ -2471,6 +2677,7 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         summary: row.try_get("summary")?,
+        categories: Vec::new(),
     })
 }
 

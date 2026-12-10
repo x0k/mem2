@@ -20,6 +20,7 @@
 //! single-leg hit from being erased by a weak second opinion.
 
 use crate::persistence::Store;
+use crate::store::Category;
 use crate::time;
 use crate::url;
 use anyhow::{Context as _, Result};
@@ -85,7 +86,7 @@ impl Mode {
 
 /// The wire form of the filter fields, shared by `/search` and `/documents` so
 /// both accept the same `?domain=`, `?since=`, … names.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct FilterQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_type: Option<String>,
@@ -102,6 +103,12 @@ pub struct FilterQuery {
     /// client sent, so match it verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Assigned categories as `kind:label` entries (`topic:technology`,
+    /// `durability:ephemeral`, …). Repeatable in a query string
+    /// (`?category=…&category=…`), an array in JSON, or comma-separated in one
+    /// entry. Faceted: OR within a kind, AND across kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub category: Vec<String>,
 }
 
 /// The wire form: the same fields arrive as a query string (`GET /search`) or as a
@@ -132,7 +139,105 @@ pub struct Filters {
     pub external_id: Option<String>,
     /// Exact, case-sensitive provenance URL.
     pub url: Option<String>,
+    /// Required assigned categories, grouped by kind at match time:
+    /// OR within a kind, AND across kinds (see `category_groups`).
+    pub categories: Vec<Category>,
 }
+
+/// One `category` value however it arrives: a single string
+/// (`?category=topic:technology`, a JSON string) or a list (repeated query
+/// parameters buffered by `#[serde(flatten)]`, a JSON array). A derived
+/// `Vec<String>` field rejects the lone-string form ("expected a sequence").
+struct CategoryList(Vec<String>);
+
+impl<'de> Deserialize<'de> for CategoryList {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CategoryListVisitor;
+        impl<'de> serde::de::Visitor<'de> for CategoryListVisitor {
+            type Value = CategoryList;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a category string or a list of category strings")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<CategoryList, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(CategoryList(vec![value.to_string()]))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<CategoryList, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(CategoryList(vec![value]))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<CategoryList, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut out = Vec::new();
+                while let Some(entry) = seq.next_element::<String>()? {
+                    out.push(entry);
+                }
+                Ok(CategoryList(out))
+            }
+        }
+        deserializer.deserialize_any(CategoryListVisitor)
+    }
+}
+
+/// Hand-written because the derived visitor rejects a repeated `category`
+/// key ("duplicate field") — and repeated parameters are a documented form
+/// of the filter. Every other field keeps last-value-wins, unknown keys are
+/// ignored, exactly as the derived impl behaved for single occurrences.
+impl<'de> Deserialize<'de> for FilterQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct FilterQueryVisitor;
+        impl<'de> serde::de::Visitor<'de> for FilterQueryVisitor {
+            type Value = FilterQuery;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map of search filters")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<FilterQuery, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = FilterQuery::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "source_type" => out.source_type = map.next_value::<Option<String>>()?,
+                        "domain" => out.domain = map.next_value::<Option<String>>()?,
+                        "since" => out.since = map.next_value::<Option<String>>()?,
+                        "until" => out.until = map.next_value::<Option<String>>()?,
+                        "external_id" => out.external_id = map.next_value::<Option<String>>()?,
+                        "url" => out.url = map.next_value::<Option<String>>()?,
+                        "category" => out.category.extend(map.next_value::<CategoryList>()?.0),
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_any(FilterQueryVisitor)
+    }
+}
+
+/// Most `category` entries one request may carry. Three kinds exist, so ten
+/// already covers redundant spellings; more is a client bug, not a filter.
+const MAX_CATEGORY_FILTERS: usize = 10;
 
 impl Filters {
     /// The vector leg cannot filter in SQL: `vec0` only supports metadata equality
@@ -170,7 +275,35 @@ impl Filters {
                 return false;
             }
         }
+        // Facet semantics: OR within a kind (technology OR culture), AND
+        // across kinds (topic AND durability). A document carries one label
+        // per kind, so AND-ing two labels of the same kind could never match.
+        for (kind, labels) in self.category_groups() {
+            if !doc.categories.iter().any(|have| {
+                have.kind.eq_ignore_ascii_case(&kind)
+                    && labels
+                        .iter()
+                        .any(|label| label.eq_ignore_ascii_case(&have.label))
+            }) {
+                return false;
+            }
+        }
         true
+    }
+
+    /// The category filter grouped by kind, in first-seen kind order: one
+    /// `(kind, labels)` pair per kind the caller filtered on. Every SQL leg
+    /// and `passes` share this grouping so the facet semantics cannot drift
+    /// between backends or legs.
+    pub fn category_groups(&self) -> Vec<(String, Vec<String>)> {
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for category in &self.categories {
+            match groups.iter_mut().find(|(kind, _)| *kind == category.kind) {
+                Some((_, labels)) => labels.push(category.label.clone()),
+                None => groups.push((category.kind.clone(), vec![category.label.clone()])),
+            }
+        }
+        groups
     }
 
     /// Validates the filter fields shared by `/search` and `/documents`, so both
@@ -231,8 +364,58 @@ impl Filters {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            categories: parse_categories(&query.category)?,
         })
     }
+}
+
+/// Parses `category` entries (`kind:label`, optionally comma-joined) into the
+/// filter's required labels. The kind must be one of the fixed categorization
+/// questions; an unknown *label* is not an error — it simply matches nothing
+/// today, and stays meaningful if the vocabulary grows one later.
+fn parse_categories(raw: &[String]) -> Result<Vec<Category>, SearchError> {
+    let mut out: Vec<Category> = Vec::new();
+    for entry in raw {
+        for part in entry.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let Some((kind, label)) = part.split_once(':') else {
+                return Err(SearchError::Invalid(format!(
+                    "category {part:?} is not of the form kind:label (for example topic:technology)"
+                )));
+            };
+            let kind = kind.trim().to_ascii_lowercase();
+            let label = label.trim().to_ascii_lowercase();
+            if crate::categorize::kind_def(&kind).is_none() {
+                return Err(SearchError::Invalid(format!(
+                    "category kind {kind:?} is not one of: topic, durability, language"
+                )));
+            }
+            if label.is_empty()
+                || label.chars().count() > 32
+                || !label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(SearchError::Invalid(format!(
+                    "category label {label:?} must be lowercase letters, digits, '-' and '_'"
+                )));
+            }
+            let category = Category { kind, label };
+            if !out.contains(&category) {
+                out.push(category);
+            }
+        }
+    }
+    if out.len() > MAX_CATEGORY_FILTERS {
+        return Err(SearchError::Invalid(format!(
+            "at most {MAX_CATEGORY_FILTERS} category filters per request (got {})",
+            out.len()
+        )));
+    }
+    Ok(out)
 }
 
 /// A search request after validation.
@@ -307,6 +490,10 @@ pub struct Hit {
     /// field rather than folded into `snippet` so the fallback stays a display
     /// decision.
     pub summary: Option<String>,
+    /// Labels from the categorization job, shown as context chips. Empty
+    /// until that job has run for the document.
+    #[serde(default)]
+    pub categories: Vec<Category>,
     /// Cosine distance of the best matching chunk, when the semantic leg contributed.
     pub distance: Option<f64>,
     pub chunk_ordinal: Option<i64>,
@@ -464,6 +651,7 @@ pub async fn run(
                 .or_else(|| chunk.map(|c| preview(&c.text)).filter(|s| !s.is_empty()))
                 .unwrap_or_default(),
             summary: doc.summary.clone(),
+            categories: doc.categories.clone(),
             distance: candidate.distance,
             chunk_ordinal: chunk.map(|c| c.ordinal),
         });
@@ -528,6 +716,9 @@ pub struct DocMeta {
     /// Preview written by the summary worker; the only readable text left for a
     /// document whose body and chunk text are gone.
     pub(crate) summary: Option<String>,
+    /// Labels from the categorization job; the `?category=` filter and the
+    /// hit's context chips both read them.
+    pub(crate) categories: Vec<Category>,
 }
 
 /// Full text leg.
@@ -583,6 +774,24 @@ pub(crate) fn text_leg(
         sql.push_str(&format!(" AND captured_at <= ?{index}"));
         args.push(Box::new(until.clone()));
         index += 1;
+    }
+    for (kind, labels) in req.filters.category_groups() {
+        let placeholders = (0..labels.len())
+            .map(|offset| format!("?{}", index + 1 + offset))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!(
+            " AND rowid IN (SELECT d.seq FROM document d
+                             JOIN document_category c ON c.document_id = d.id
+                            WHERE c.kind = ?{index} AND c.label IN ({placeholders}))"
+        ));
+        args.push(Box::new(kind));
+        for label in labels {
+            args.push(Box::new(label));
+        }
+        // Parameters are 1-based and `args` is in order, so the next free
+        // parameter number is the argument count plus one.
+        index = args.len() + 1;
     }
     sql.push_str(" ORDER BY bm25(document_fts, 1.0, 2.0)");
     sql.push_str(&format!(" LIMIT ?{index}"));
@@ -784,12 +993,21 @@ pub(crate) fn documents(
                 source_type: r.get(6)?,
                 captured_at: r.get(7)?,
                 summary: r.get(8)?,
+                categories: Vec::new(),
             })
         })
         .context("read document metadata")?;
-    let out = rows
+    let mut out = rows
         .collect::<Result<Vec<_>, _>>()
         .context("collect document metadata")?;
+    drop(stmt);
+    let ids: Vec<String> = out.iter().map(|doc| doc.id.clone()).collect();
+    let by_document = crate::store::categories_for(conn, &ids)?;
+    for doc in &mut out {
+        if let Some(found) = by_document.get(&doc.id) {
+            doc.categories = found.clone();
+        }
+    }
     Ok(out.into_iter().map(|d| (d.seq, d)).collect())
 }
 
@@ -1166,6 +1384,168 @@ mod tests {
         let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
         assert_eq!(out.total, 1);
         assert_eq!(out.results[0].seq, 2);
+    }
+
+    #[test]
+    fn category_filters_apply_to_text_search_and_parse() {
+        let conn = db();
+        let tech = add(
+            &conn,
+            1,
+            "Motors",
+            "shared phrase here",
+            "https://a.example/m",
+            "web",
+            "2026-11-01T00:00:00.000Z",
+        );
+        let news = add(
+            &conn,
+            2,
+            "News",
+            "shared phrase here",
+            "https://b.example/n",
+            "web",
+            "2026-11-02T00:00:00.000Z",
+        );
+        for (id, kind, label) in [
+            (tech.as_str(), "topic", "technology"),
+            (tech.as_str(), "durability", "evergreen"),
+            (news.as_str(), "durability", "ephemeral"),
+        ] {
+            conn.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO document_category (document_id, kind, label) VALUES (?1, ?2, ?3)",
+                    params![id, kind, label],
+                )
+                .unwrap();
+        }
+
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["topic:technology,Durability:Evergreen".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        assert_eq!(out.total, 1, "only the technology/evergreen document");
+        assert_eq!(out.results[0].seq, 1);
+        assert_eq!(out.results[0].categories.len(), 2);
+        assert!(
+            out.results[0]
+                .categories
+                .iter()
+                .any(|c| c.kind == "topic" && c.label == "technology")
+        );
+
+        // Ephemeral alone selects the other document; unknown labels match
+        // nothing instead of erroring, unknown kinds do error.
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["durability:ephemeral".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        assert_eq!(out.total, 1);
+        assert_eq!(out.results[0].seq, 2);
+
+        // OR within a kind: evergreen OR ephemeral matches both documents
+        // (AND-ing them could never match — one label per kind per document).
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["durability:evergreen".into(), "durability:ephemeral".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        assert_eq!(out.total, 2, "either durability matches");
+
+        // ...but AND across kinds still narrows: technology AND ephemeral
+        // matches neither document here.
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["topic:technology".into(), "durability:ephemeral".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(&conn, DEFAULT_USER_ID, &request, None).unwrap();
+        assert_eq!(out.total, 0, "cross-kind filters intersect");
+
+        let bad_kind = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["mood:calm".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        );
+        assert!(bad_kind.is_err(), "unknown category kinds are rejected");
+        let malformed = SearchRequest::parse(
+            SearchQuery {
+                q: "shared phrase".into(),
+                filters: FilterQuery {
+                    category: vec!["technology".into()],
+                    ..FilterQuery::default()
+                },
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        );
+        assert!(malformed.is_err(), "entries must be kind:label");
+    }
+
+    #[test]
+    fn a_single_category_string_deserializes_like_a_list() {
+        // A lone `?category=topic:technology` (or a JSON string) must not fail
+        // with "expected a sequence"; repeated/array forms keep working.
+        let single: FilterQuery =
+            serde_json::from_str(r#"{"category":"topic:technology"}"#).unwrap();
+        assert_eq!(single.category, vec!["topic:technology".to_string()]);
+        let lowered = Filters::parse(&single).unwrap();
+        assert_eq!(
+            lowered.categories,
+            vec![Category {
+                kind: "topic".into(),
+                label: "technology".into(),
+            }]
+        );
+
+        let listed: FilterQuery =
+            serde_json::from_str(r#"{"category":["topic:technology","durability:evergreen"]}"#)
+                .unwrap();
+        assert_eq!(
+            Filters::parse(&listed).unwrap().categories.len(),
+            2,
+            "the array form still parses every entry"
+        );
     }
 
     #[test]

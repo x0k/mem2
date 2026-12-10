@@ -114,6 +114,25 @@ plain sentences per document. It runs while the body is still at the `full` tier
 and stores the result on `document.summary`, where it survives every later tier
 move; search returns it as a display fallback when no text excerpt is left.
 
+## Categorization
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `MEM2_CATEGORIZE` | `1` | `0` leaves documents uncategorized (a `category` retention node then only ever sees its `else` edge). |
+| `MEM2_CATEGORIZE_MAX_CHARS` | `6000` | Body characters sent to the decisions endpoint, 500–50 000. |
+| `MEM2_CATEGORIZE_TIMEOUT_SECS` | `20` | One categorization call. |
+
+The categorization worker needs `OPENAI_API_KEY` and asks the decisions proxy
+three fixed closed questions per prose document — `topic` (technology,
+science, health, money, culture, other), `durability` (evergreen, ephemeral)
+and `language` — storing the chosen labels on the document, where they
+survive every tier move. A `category` node on the Retention page branches on
+them deterministically, and `/search` and `/documents` accept a repeatable
+`category=kind:label` filter; hits and documents return the labels as
+`categories`. The vocabulary is fixed in the binary: there is no per-user
+taxonomy to edit, and without a key the jobs stay pending and documents are
+simply uncategorized.
+
 ## Encounter consolidation
 
 | Variable | Default | Notes |
@@ -128,7 +147,7 @@ runs `entry → age(last capture, 7 days) → settle (semantic)` (verbatim captu
 settle as-is at `full` without running the graph), with `defer(7 days)` on the
 `else` branch: at seven days the row moves to `semantic` (the source, title, gist,
 chunks and vectors stay; the body does not), while an earlier review keeps the
-text and checks again later. A domain, source type, visit count, age or model
+text and checks again later. A domain, source type, category, visit count, age or model
 review can hold a source at `full` with a long `defer`, and no model is called
 unless the graph contains a `model` node. A document with no summary or
 incomplete embeddings is retried rather than reduced, and every capture makes the

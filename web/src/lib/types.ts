@@ -20,6 +20,25 @@ export interface Health {
   } | null;
 }
 
+/** The fixed categorization kinds the server writes (`server/src/categorize.rs`). */
+export type CategoryKind = "topic" | "durability" | "language";
+
+/**
+ * One label from the categorization job: a fixed question (`topic`,
+ * `durability`, `language`) and the choice made for it. At most one per kind.
+ */
+export interface Category {
+  kind: CategoryKind;
+  label: string;
+}
+
+/** One used label and how many of the owner's documents carry it (`GET /categories`). */
+export interface CategoryCount {
+  kind: CategoryKind;
+  label: string;
+  count: number;
+}
+
 export interface Hit {
   document_id: string;
   seq: number;
@@ -32,6 +51,7 @@ export interface Hit {
   matched: "text" | "semantic" | "both";
   snippet: string;
   summary: string | null;
+  categories: Category[];
   distance: number | null;
   chunk_ordinal: number | null;
 }
@@ -65,6 +85,8 @@ export interface DocumentFilters {
   until?: string;
   external_id?: string;
   url?: string;
+  /** Required `kind:label` categories (repeatable); OR within a kind, AND across kinds. */
+  category?: string[];
 }
 
 export interface DocumentBody {
@@ -73,6 +95,7 @@ export interface DocumentBody {
   body: string | null;
   storage_tier: StorageTier;
   summary: string | null;
+  categories: Category[];
   title: string | null;
   url: string | null;
   external_id: string | null;
@@ -102,6 +125,7 @@ export interface DocumentSummary {
   embedded: boolean;
   storage_tier: StorageTier;
   summary: string | null;
+  categories: Category[];
 }
 
 export interface ApiKey {

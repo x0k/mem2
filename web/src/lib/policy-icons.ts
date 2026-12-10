@@ -11,6 +11,7 @@ import Source from "~icons/lucide/layers";
 import Entry from "~icons/lucide/play";
 import Url from "~icons/lucide/route";
 import Model from "~icons/lucide/sparkles";
+import Category from "~icons/lucide/tags";
 
 import type { PolicyNodeKind } from "./consolidation";
 
@@ -19,6 +20,7 @@ export const policyIcons: Record<PolicyNodeKind, typeof Entry> = {
   domain: Domain,
   url: Url,
   source: Source,
+  category: Category,
   readability: Readability,
   visits: Visits,
   age: Age,

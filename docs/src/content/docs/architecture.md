@@ -65,6 +65,7 @@ server and without a network.
 | `tier` | the storage ladder: tier order and allowed moves |
 | `policy` | the per-user consolidation graph: types, validation, default and evaluation |
 | `consolidate` | the retention decision: keep or reduce an encounter to a semantic row |
+| `categorize` | the fixed-question labeling job (topic/durability/language) on the `document_job` queue |
 | `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
 | `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
@@ -79,7 +80,7 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 15`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 16`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -96,7 +97,8 @@ stage; 10 adds the encounter columns (`seen_count`, `last_seen_at`,
 the unused event table; 13 adds `consolidation_policy` for the per-user graph;
 14 adds the capture quality columns (`quality_root`, `quality_chars`,
 `quality_link_density`, `quality_paragraphs`); 15 seeds a
-`consolidation_policy` row per user.
+`consolidation_policy` row per user; 16 adds `document_category` and queues a
+`categorize` job for every prose document still at `full`.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -127,6 +129,11 @@ recapture are identical on both backends.
   stage is kind `summary`; a future stage is another kind rather than another four
   columns on `document`. `(kind, status, next_attempt)` is the claim index, and the
   FK cascades on delete.
+- `document_category` — the labels the `categorize` job assigned: one row per
+  `(document_id, kind)` with `kind` one of the fixed `topic`/`durability`/
+  `language` questions and `label` the chosen variant. Replaced wholesale on
+  every refresh and every successful categorization, kept at every tier like
+  the summary, and indexed by `(kind, label)` for the `?category=` filter.
 - `chunk` — one row per chunk, `status` doubles as the embedding queue
   (`pending → running → embedded`, `running → failed → dead` at 8 attempts).
   Keeping the queue beside the text avoids a second copy of every chunk and makes
@@ -192,6 +199,7 @@ the **Retention** page. Its node kinds are deliberately few:
 | `domain` | branches on the captured host and its subdomains |
 | `url` | branches on substrings of the URL past the host (path and query), case-sensitively |
 | `source` | branches on the capture source type |
+| `category` | branches on a label the categorization job assigned (`categoryKind` + `categoryLabels`); missing labels take the `else` edge |
 | `readability` | branches on the readability numbers reported at capture (root element, characters, link density, paragraphs), using the same rule as the extension's capture gate |
 | `visits` | branches on `seen_count`: at least N captures, or fewer |
 | `age` | branches on whole days since the first or last capture |
@@ -240,6 +248,15 @@ direction.
 A user can hold a domain, source type, visit count or age at full text with a
 long `defer`, add a model review, or defer a branch, without changing any
 other document's treatment.
+
+A graph that contains a `category` node also waits outside the graph: while a
+document's `categorize` job is still pending, running or failed, the worker
+defers the review by minutes rather than branching on labels that do not exist
+yet (a missing label would otherwise read as a genuine `else`). Graphs without
+a `category` node are unaffected, and with `MEM2_CATEGORIZE=0` the wait is
+skipped entirely, so disabling the job cannot freeze an archive at `full`.
+The labels are also part of every `model` node's state, at every input level,
+so a model review branches on the same fixed vocabulary for free.
 
 Two safety rules stay outside the graph because they are not preferences:
 
@@ -448,6 +465,18 @@ A summary is a display fallback and the gist consolidation preserves, not an
 index: it is never written to FTS and never embedded. `/search` returns it as its
 own `summary` field beside `snippet`, and the client chooses what to show when a
 hit has no excerpt left.
+
+Categorization is the same shape of job under kind `categorize`, through the
+`/decisions` proxy instead of chat completions: one call asks the three fixed
+questions (`topic`, `durability`, `language`), the worker stores the chosen
+labels in `document_category` under the same claimed-`body_hash` guard, and
+the labels survive every tier. The vocabulary is fixed server-side — unlike
+the retired per-user taxonomy, there is nothing to edit, rename or orphan:
+changing a label set is a release, not a settings page. `/search` and
+`/documents` return the labels as `categories` and accept a repeatable
+`category=kind:label` filter (OR within a kind, AND across kinds); hits show them as
+chips. Without `OPENAI_API_KEY`, or with `MEM2_CATEGORIZE=0`, documents stay
+uncategorized and only a `category` retention node's `else` edge ever fires.
 
 ## Capture decisions
 

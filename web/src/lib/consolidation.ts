@@ -7,11 +7,16 @@
 // validation mirror, so it must not pull the SvelteFlow runtime into Node.
 import type { Edge, Node } from "@xyflow/svelte";
 
+import type { CategoryKind } from "./types";
+
+export { SOURCE_TYPES } from "./types";
+
 export type PolicyNodeKind =
   | "entry"
   | "domain"
   | "url"
   | "source"
+  | "category"
   | "readability"
   | "visits"
   | "age"
@@ -46,6 +51,10 @@ export interface PolicyNode {
   maxLinkDensity?: number;
   /** `source` nodes: capture source types. */
   sourceTypes?: string[];
+  /** `category` nodes: which fixed question to branch on. */
+  categoryKind?: string;
+  /** `category` nodes: labels of that kind that take the match branch. */
+  categoryLabels?: string[];
   /** `visits` nodes: minimum encounter count for the matching branch. */
   visits?: number;
   /** `age` nodes: minimum whole days since the chosen capture. */
@@ -87,14 +96,44 @@ export const MAX_DEFER_DAYS = 36_500;
 export const MAX_URL_PATHS = 100;
 export const MAX_READABILITY_CHARS = 10_000_000;
 export const MAX_READABILITY_PARAGRAPHS = 100_000;
+export const MAX_CATEGORY_LABELS = 12;
+export const MAX_CATEGORY_LABEL_CHARS = 32;
 
-export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
+/**
+ * The fixed categorization vocabulary, mirroring `server/src/categorize.rs`.
+ * The server owns these kinds and labels; the editor only offers them.
+ */
+export interface CategoryKindDef {
+  kind: CategoryKind;
+  label: string;
+  variants: string[];
+}
+
+export const CATEGORY_KINDS: CategoryKindDef[] = [
+  {
+    kind: "topic",
+    label: "Topic",
+    variants: ["technology", "science", "health", "money", "culture", "other"],
+  },
+  { kind: "durability", label: "Durability", variants: ["evergreen", "ephemeral"] },
+  {
+    kind: "language",
+    label: "Language",
+    variants: ["english", "german", "french", "spanish", "russian", "chinese", "other"],
+  },
+];
+
+/** The vocabulary entry for one kind slug, if the fixed set has one. */
+export function categoryKindDef(kind: string | undefined): CategoryKindDef | undefined {
+  return CATEGORY_KINDS.find((def) => def.kind === kind);
+}
 
 const POLICY_KINDS: readonly string[] = [
   "entry",
   "domain",
   "url",
   "source",
+  "category",
   "readability",
   "visits",
   "age",
@@ -122,7 +161,7 @@ export interface NodeGroup {
 export const NODE_GROUPS: NodeGroup[] = [
   {
     label: "Checks",
-    kinds: ["domain", "url", "source", "readability", "visits", "age"],
+    kinds: ["domain", "url", "source", "category", "readability", "visits", "age"],
   },
   { label: "Judgement", kinds: ["model"] },
   { label: "Outcomes", kinds: ["settle", "defer"] },
@@ -148,6 +187,10 @@ const OUTPUTS: Partial<Record<PolicyNodeKind, OutputHandle[]>> = {
     { id: ELSE, label: "Not readable" },
   ],
   source: [
+    { id: MATCH, label: "Matches" },
+    { id: ELSE, label: "Otherwise" },
+  ],
+  category: [
     { id: MATCH, label: "Matches" },
     { id: ELSE, label: "Otherwise" },
   ],
@@ -184,6 +227,8 @@ export function kindLabel(kind: PolicyNodeKind): string {
       return "URL path";
     case "source":
       return "Source type";
+    case "category":
+      return "Category";
     case "readability":
       return "Readability";
     case "visits":
@@ -228,6 +273,12 @@ export function nodeSummary(node: PolicyNode): string {
     case "source": {
       const types = cleanList(node.sourceTypes ?? []);
       return types.length ? types.join(", ") : "no source types yet";
+    }
+    case "category": {
+      const labels = cleanList(node.categoryLabels ?? []);
+      const kind = (node.categoryKind ?? "durability").trim().toLowerCase();
+      if (!labels.length) return `no ${kind} labels yet`;
+      return `${kind}: ${labels[0]}${labels.length > 1 ? ` +${labels.length - 1}` : ""}`;
     }
     case "readability": {
       const paragraphs = Math.trunc(Number(node.minParagraphs ?? 2));
@@ -328,6 +379,8 @@ export function newNode(kind: PolicyNodeKind, position: PolicyPosition): PolicyN
       return { ...base, minChars: 0, minParagraphs: 2, maxLinkDensity: 55 };
     case "source":
       return { ...base, sourceTypes: [] };
+    case "category":
+      return { ...base, categoryKind: "durability", categoryLabels: [] };
     case "visits":
       return { ...base, visits: 2 };
     case "age":
@@ -373,6 +426,12 @@ export function normalisePolicy(policy: Policy): Policy {
       if (out.kind === "source") {
         out.sourceTypes = distinct(
           (out.sourceTypes ?? []).map((type) => type.trim().toLowerCase()),
+        );
+      }
+      if (out.kind === "category") {
+        out.categoryKind = (out.categoryKind ?? "durability").trim().toLowerCase();
+        out.categoryLabels = distinct(
+          (out.categoryLabels ?? []).map((label) => label.trim().toLowerCase()),
         );
       }
       if (out.kind === "visits") {
@@ -432,6 +491,12 @@ export function canonicalPolicy(policy: Policy): string {
       if (node.domains?.length) out.domains = node.domains;
       if (node.paths?.length) out.paths = node.paths;
       if (node.sourceTypes?.length) out.sourceTypes = node.sourceTypes;
+      // The server serialises categoryKind ("durability") on every node, so
+      // it only counts on category nodes, like the readability scalars.
+      if (node.kind === "category") {
+        out.categoryKind = (node.categoryKind ?? "durability").trim().toLowerCase();
+        if (node.categoryLabels?.length) out.categoryLabels = node.categoryLabels;
+      }
       if (node.visits) out.visits = node.visits;
       if (node.ageDays) out.ageDays = node.ageDays;
       if (node.kind === "age") out.ageSince = node.ageSince ?? "last_capture";
@@ -545,6 +610,32 @@ export function validatePolicy(policy: Policy): string[] {
     }
     if (node.kind === "source" && !(node.sourceTypes ?? []).some((type) => type.trim())) {
       errors.push(`“${nodeLabel(node)}” needs at least one source type.`);
+    }
+    if (node.kind === "category") {
+      const kind = (node.categoryKind ?? "").trim().toLowerCase();
+      if (!categoryKindDef(kind)) {
+        errors.push(`“${nodeLabel(node)}” needs a category kind of topic, durability or language.`);
+      }
+      const labels = (node.categoryLabels ?? []).filter((label) => label.trim());
+      if (!labels.length) {
+        errors.push(`“${nodeLabel(node)}” needs at least one category label.`);
+      }
+      if (labels.length > MAX_CATEGORY_LABELS) {
+        errors.push(
+          `“${nodeLabel(node)}” may match at most ${MAX_CATEGORY_LABELS} category labels.`,
+        );
+      }
+      if (
+        labels.some(
+          (label) =>
+            [...label.trim()].length > MAX_CATEGORY_LABEL_CHARS ||
+            !/^[a-z0-9_-]+$/i.test(label.trim()),
+        )
+      ) {
+        errors.push(
+          `“${nodeLabel(node)}” category labels must be lowercase letters, digits, '-' and '_'.`,
+        );
+      }
     }
     if (node.kind === "visits") {
       const threshold = Math.trunc(Number(node.visits ?? 0));

@@ -42,6 +42,8 @@ pub const MAX_VISITS: i64 = 1_000_000;
 pub const MAX_AGE_DAYS: i64 = 36_500;
 pub const MAX_DEFER_DAYS: i64 = 36_500;
 pub const MAX_URL_PATHS: usize = 100;
+pub const MAX_CATEGORY_LABELS: usize = 12;
+pub const MAX_CATEGORY_LABEL_CHARS: usize = 32;
 pub const MAX_READABILITY_CHARS: i64 = 10_000_000;
 pub const MAX_READABILITY_PARAGRAPHS: i64 = 100_000;
 
@@ -83,6 +85,10 @@ pub enum Kind {
     /// Branches on the readability numbers reported at capture: whether the
     /// text reads like an article rather than a feed or an app shell.
     Readability,
+    /// Branches on a label the categorization job assigned (`topic`,
+    /// `durability` or `language`). An uncategorized document matches no
+    /// label and takes the `else` edge.
+    Category,
     Visits,
     Age,
     Model,
@@ -154,6 +160,13 @@ pub struct Node {
     /// `source` nodes: source types from [`crate::capture::SOURCE_TYPES`].
     #[serde(default)]
     pub source_types: Vec<String>,
+    /// `category` nodes: which fixed question to branch on (`topic`,
+    /// `durability` or `language`, see [`crate::categorize::KINDS`]).
+    #[serde(default)]
+    pub category_kind: String,
+    /// `category` nodes: labels of that kind that take the `match` edge.
+    #[serde(default)]
+    pub category_labels: Vec<String>,
     /// `visits` nodes: minimum encounter count for the `match` branch.
     #[serde(default)]
     pub visits: i64,
@@ -224,6 +237,10 @@ impl Node {
             min_paragraphs: 2,
             max_link_density: 55,
             source_types: Vec::new(),
+            // `durability` is the kind a retention rule most often branches
+            // on, so a fresh node starts there; the editor offers all three.
+            category_kind: "durability".to_string(),
+            category_labels: Vec::new(),
             visits: 0,
             age_days: 0,
             age_since: AgeBasis::LastCapture,
@@ -316,6 +333,13 @@ pub fn normalise(pipeline: &Pipeline) -> Pipeline {
                 .map(|source| source.trim().to_lowercase())
                 .collect(),
         );
+        node.category_kind = node.category_kind.trim().to_lowercase();
+        node.category_labels = dedupe(
+            node.category_labels
+                .iter()
+                .map(|label| label.trim().to_lowercase())
+                .collect(),
+        );
         // URL paths are case-sensitive, unlike domains: trim and dedupe only.
         node.paths = dedupe(
             node.paths
@@ -351,6 +375,7 @@ pub fn handles(kind: Kind) -> &'static [&'static str] {
         Kind::Domain => &[MATCH, ELSE],
         Kind::Url => &[MATCH, ELSE],
         Kind::Source => &[MATCH, ELSE],
+        Kind::Category => &[MATCH, ELSE],
         Kind::Readability => &[MATCH, ELSE],
         Kind::Visits => &[MATCH, ELSE],
         Kind::Age => &[MATCH, ELSE],
@@ -451,6 +476,36 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
                     .any(|source| source.trim().is_empty()))
         {
             return Err(format!("node {:?} needs at least one source type", node.id));
+        }
+        if node.kind == Kind::Category {
+            let kind = node.category_kind.trim().to_ascii_lowercase();
+            if crate::categorize::kind_def(&kind).is_none() {
+                return Err(format!(
+                    "node {:?} needs a category kind of topic, durability or language",
+                    node.id
+                ));
+            }
+            if node.category_labels.len() > MAX_CATEGORY_LABELS {
+                return Err(format!(
+                    "node {:?} may match at most {MAX_CATEGORY_LABELS} category labels",
+                    node.id
+                ));
+            }
+            if node.category_labels.is_empty()
+                || node.category_labels.iter().any(|label| {
+                    let label = label.trim();
+                    label.is_empty()
+                        || label.chars().count() > MAX_CATEGORY_LABEL_CHARS
+                        || !label
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+            {
+                return Err(format!(
+                    "node {:?} needs at least one category label (lowercase letters, digits, '-' and '_')",
+                    node.id
+                ));
+            }
         }
         if node.kind == Kind::Visits && !(1..=MAX_VISITS).contains(&node.visits) {
             return Err(format!(
@@ -660,6 +715,21 @@ fn readable(node: &Node, doc: &Staged) -> bool {
     true
 }
 
+/// Whether the categorization job labelled this document with one of the
+/// node's labels for its kind. Both sides compare case-insensitively even
+/// though stored labels are lowercase slugs: a hand-edited stored graph
+/// should branch the way its author meant, not silently miss.
+fn category_matches(node: &Node, doc: &Staged) -> bool {
+    let kind = node.category_kind.trim();
+    doc.categories.iter().any(|category| {
+        category.kind.eq_ignore_ascii_case(kind)
+            && node
+                .category_labels
+                .iter()
+                .any(|label| label.trim().eq_ignore_ascii_case(&category.label))
+    })
+}
+
 fn source_matches(node: &Node, source_type: &str) -> bool {
     node.source_types
         .iter()
@@ -712,6 +782,17 @@ pub async fn evaluate(
             }
             Kind::Readability => {
                 let handle = if readable(node, doc) { MATCH } else { ELSE };
+                node = match next(pipeline, node, handle) {
+                    Some(next) => next,
+                    None => return Outcome::Keep,
+                };
+            }
+            Kind::Category => {
+                let handle = if category_matches(node, doc) {
+                    MATCH
+                } else {
+                    ELSE
+                };
                 node = match next(pipeline, node, handle) {
                     Some(next) => next,
                     None => return Outcome::Keep,
@@ -844,6 +925,17 @@ pub fn state(node: &Node, doc: &Staged) -> Value {
         "word_count": doc.word_count,
         "chunks": doc.chunks,
     });
+    // The categorization job's labels are metadata the job already derived
+    // from the text, so every input level carries them: a model node can
+    // branch on the same fixed vocabulary a `category` node branches on
+    // deterministically, without another call.
+    if !doc.categories.is_empty() {
+        let mut categories = serde_json::Map::new();
+        for category in &doc.categories {
+            categories.insert(category.kind.clone(), Value::String(category.label.clone()));
+        }
+        state["categories"] = Value::Object(categories);
+    }
     if node.input != ModelInput::Metadata {
         state["summary"] = json!(doc.summary.as_deref().unwrap_or(""));
     }
@@ -916,6 +1008,11 @@ mod tests {
             quality_chars: None,
             quality_link_density: None,
             quality_paragraphs: None,
+            categories: vec![crate::store::Category {
+                kind: "durability".into(),
+                label: "ephemeral".into(),
+            }],
+            categorize_pending: false,
         }
     }
 
@@ -980,6 +1077,8 @@ mod tests {
                     min_paragraphs: 2,
                     max_link_density: 55,
                     source_types: Vec::new(),
+                    category_kind: "durability".into(),
+                    category_labels: Vec::new(),
                     visits: 0,
                     age_days: 0,
                     age_since: AgeBasis::LastCapture,
@@ -1210,6 +1309,67 @@ mod tests {
         );
         let error = validate(&policy).unwrap_err();
         assert!(error.contains("loops"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_category_node_splits_on_the_assigned_label() {
+        let mut check = Node::new("check", Kind::Category, 1.0, 0.0);
+        check.category_kind = "durability".into();
+        check.category_labels = vec!["ephemeral".into()];
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
+        hold.defer_days = 7;
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                check,
+                hold,
+                Node::new("settle", Kind::Settle, 2.0, 1.0),
+            ],
+            vec![
+                edge("entry", ENTRY_OUT, "check"),
+                edge("check", MATCH, "settle"),
+                edge("check", ELSE, "hold"),
+            ],
+        );
+        assert!(validate(&policy).is_ok());
+
+        // staged() is labelled durability=ephemeral: the match edge settles.
+        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Demote);
+
+        // Evergreen, and uncategorized, both take the else edge.
+        let mut evergreen = staged();
+        evergreen.categories = vec![crate::store::Category {
+            kind: "durability".into(),
+            label: "evergreen".into(),
+        }];
+        assert_eq!(
+            evaluate(&policy, &evergreen, None).await,
+            Outcome::Defer { days: 7 }
+        );
+        let mut bare = staged();
+        bare.categories = Vec::new();
+        assert_eq!(
+            evaluate(&policy, &bare, None).await,
+            Outcome::Defer { days: 7 }
+        );
+
+        // An unknown kind or an empty label list is a validation error.
+        let mut bad = policy.clone();
+        bad.nodes[1].category_kind = "mood".into();
+        assert!(validate(&bad).is_err());
+        let mut bad = policy.clone();
+        bad.nodes[1].category_labels = Vec::new();
+        assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn model_state_carries_the_assigned_categories() {
+        let node = Node::new("review", Kind::Model, 0.0, 0.0);
+        let value = state(&node, &staged());
+        assert_eq!(value["categories"]["durability"], "ephemeral");
+        let mut bare = staged();
+        bare.categories = Vec::new();
+        assert!(state(&node, &bare).get("categories").is_none());
     }
 
     #[tokio::test]

@@ -46,7 +46,7 @@ reload works.
 | `PUT /consolidation` | `{"pipeline": …}`: validate and store a retention graph. |
 | `DELETE /consolidation` | Reset the stored graph to the built-in default. |
 | `POST /consolidation/reset-reviews` | Make every deferred review due now (future `consolidate_after` becomes now); settled documents are untouched. Returns `{"reset": n}`; session-only. |
-| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
+| `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id`, `url` and `category` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
 | `DELETE /documents` | Delete every document owned by the caller, with their derived rows; returns `{"deleted": n}`. |
@@ -174,6 +174,7 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `domain` | branches on hostnames; a subdomain matches its parent |
 | `url` | branches on `paths`: substrings matched case-sensitively against the URL past the host (path and query) |
 | `source` | branches on `source_type` |
+| `category` | branches on the labels the background categorization job assigned: `categoryKind` is `topic`, `durability` or `language`, `categoryLabels` the labels of that kind that match; a document with no matching label (including one not yet categorized) takes `else` |
 | `readability` | branches on the capture's reported readability numbers: `minChars` (0 = any), `minParagraphs`, `maxLinkDensity` (percent); `match` is labelled **Readable** |
 | `visits` | branches on `visits` (minimum captures): `match` or `else` |
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
@@ -184,11 +185,12 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 Nodes are `{"id", "kind", "position", …}` and edges are
 `{"id", "source", "target", "sourceHandle"}`. A conditional node must connect
 every output it exposes (the branching kinds — `domain`, `url`, `source`,
-`readability`, `visits` and `age` — use `match` and `else`; a
+`category`, `readability`, `visits` and `age` — use `match` and `else`; a
 model uses `keep`, `demote` and `unsure`); a terminal has no outputs.
 The server validates and normalises the graph, so a hand-written
 request cannot store something the worker could not evaluate. `visits` must be
-between 1 and 1,000,000, `ageDays` and `deferDays` between 1 and 36,500. A model
+between 1 and 1,000,000, `ageDays` and `deferDays` between 1 and 36,500, and a
+`category` node needs a valid `categoryKind` and 1–12 slug `categoryLabels`. A model
 node may set `input` to `metadata`, `gist` (the default) or `excerpt`; `prompt`
 adds guidance to fixed instructions; `model` overrides the server's decision
 model for that node. A model failure or unavailable model keeps the text
@@ -212,6 +214,16 @@ memory's age instead.
 
 If the embedding endpoint is unavailable, semantic search answers `503`, while
 hybrid falls back to full text with `degraded: true` and an explanatory note.
+
+Every hit and every document returned by `/documents` and `/documents/{id}`
+carries `categories: [{kind, label}]` — the labels the categorization job
+assigned (`topic`, `durability`, `language`; empty until it has run). The
+`category` filter (repeatable, or an array in a `POST /search` body, or
+comma-separated) takes `kind:label` entries such as
+`?category=durability:ephemeral&category=topic:technology`. Matching is
+faceted: OR within a kind (`topic:technology` or `topic:culture`), AND across
+kinds. The kind must be one of the three fixed questions, and an unknown
+label simply matches nothing.
 
 ## Keys
 
