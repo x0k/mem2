@@ -31,8 +31,9 @@ OIDC and forward-auth sessions have no comparable shared secret.
 `/api/keys` is session-only: a leaked client key cannot mint or revoke other
 keys. Scripts and the browser extension keep using `Authorization` directly.
 
-The SPA is served at `/`; client-side routes (`/document/{id}`, `/account`,
-`/auth/callback`) fall back to the same shell, so a deep link or a reload works.
+The SPA is served at `/`; client-side routes (`/document/{id}`, `/retention`,
+`/account`, `/auth/callback`) fall back to the same shell, so a deep link or a
+reload works.
 `/keys` redirects to `/account`. Unknown API and asset paths still answer `404`.
 
 | Route | Purpose |
@@ -41,6 +42,9 @@ The SPA is served at `/`; client-side routes (`/document/{id}`, `/account`,
 | `GET /search`, `POST /search` | `q`, `mode=text\|semantic\|hybrid`, `limit`, `offset`, `source_type`, `domain`, `since`, `until`, `external_id`, `url`. |
 | `POST /discover` | `{"query": …, "max_results": 5}` → web results, stored nowhere. |
 | `POST /decide` | `{"url": …, "title": …, "quality": …}` → `keep`/`skip`/`unsure`; used by automatic capture. URL-only: no page text is sent. |
+| `GET /consolidation` | The caller's retention graph; `custom` is false for the built-in default. |
+| `PUT /consolidation` | `{"pipeline": …}`: validate and store a retention graph. |
+| `DELETE /consolidation` | Drop the stored graph and return to the built-in default. |
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
@@ -113,12 +117,10 @@ the client, before the request.
 
 Every capture is an encounter. A duplicate or in-place refresh of a source
 increments `seen_count`, updates `last_seen_at` and pushes the consolidation
-deadline forward, so a page still in use cannot be reduced while it is open. A
-document captured twice keeps its full text when the staging window expires; a
-one-off capture becomes a pointer with its summary and vectors intact.
+deadline forward, so a page still in use cannot be reduced while it is open.
 
-The count is internal: document responses do not expose `seen_count` or
-`last_seen_at`, and there is no client-reported attention endpoint.
+The count is internal bookkeeping: the default policy ignores it, but a `visits`
+node can opt into it. There is no client-reported attention endpoint.
 
 ## Storage tiers
 
@@ -132,17 +134,61 @@ Every document has a `storage_tier`, and the ladder only moves forward:
 | `stub` | the document row, title, URL, hashes and gist only |
 
 A document may only leave `full` once every chunk has a vector; otherwise
-consolidation defers it and retries later. A chunkless (`verbatim`) document
-stays at `full`, because dropping its text would leave nothing searchable.
-`GET /documents/{id}` returns `"body": null` once the text is gone;
-`storage_tier` says which case applies.
+consolidation defers it and retries later. A chunkless (`verbatim`) document is
+never demoted for the same reason; the graph's `verbatim` branch normally holds
+it with a long `defer`. `GET /documents/{id}` returns `"body": null` once the text
+is gone; `storage_tier` says which case applies.
 
-Consolidation settles an unengaged encounter at `semantic`: its gist (written
-while the text was available), title, URL, chunks and vectors survive, so the
-source can still be found and recognised; only the body is dropped. A document
-without a gist or with incomplete vectors is left alone rather than made
-invisible to search. No route moves a document by hand; deletion is the only
-explicit control.
+Consolidation settles a document at `semantic` when the caller's retention graph
+chooses `demote`: its gist (written while the text was available), title, URL,
+chunks and vectors survive, so the source can still be found and recognised; only
+the body is dropped. The default graph demotes at age seven days, but a domain,
+source type, visit count, age or model review can keep a source at `full`, and a
+`defer` node keeps the text for a later review. A document without a gist or with
+incomplete vectors is left alone rather than made invisible to search. No route
+moves a document by hand; deletion is the only explicit control.
+
+## Retention policy
+
+`GET /consolidation` returns `{"pipeline": …, "custom": bool}`. A user who has
+never edited the graph gets the built-in default:
+
+```
+entry → age(ageDays=7, ageSince=last_capture) → demote
+                                              → else → defer(deferDays=7)
+```
+
+The default makes the age gate explicit and defers a row that is reviewed early.
+`PUT` accepts a graph with these node kinds:
+
+| kind | meaning |
+| --- | --- |
+| `entry` | exactly one start node; the graph runs at every review (the first after capture, and again after each defer) |
+| `domain` | branches on hostnames; a subdomain matches its parent |
+| `source` | branches on `source_type` |
+| `visits` | branches on `visits` (minimum captures): `match` or `else` |
+| `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
+| `model` | asks the decision model and branches on `keep`, `demote` or `unsure` |
+| `demote` | terminal: settle at `semantic` |
+| `defer` | keep the text and run the graph again after `deferDays` |
+
+Nodes are `{"id", "kind", "position", …}` and edges are
+`{"id", "source", "target", "sourceHandle"}`. A conditional node must connect
+every output it exposes (`domain`, `source`, `visits` and `age` use `match` and
+`else`; a model uses `keep`, `demote` and `unsure`); a terminal has no outputs.
+The server validates and normalises the graph, so a hand-written
+request cannot store something the worker could not evaluate. `visits` must be
+between 1 and 1,000,000, `ageDays` and `deferDays` between 1 and 36,500. A model
+node may set `input` to `metadata`, `gist` (the default) or `excerpt`; `prompt`
+adds guidance to fixed instructions; `model` overrides the server's decision
+model for that node. Model failures answer `unsure`.
+
+A `defer` node re-enters the graph at `entry` after its delay. Pair it with a
+check that changes over time, such as `age` or `visits`; an unconditional defer
+keeps the text indefinitely. There is no separate keep terminal: a long
+`deferDays` is how a graph holds text at `full`. `ageSince` defaults to
+`last_capture`, the default policy's clock; `first_capture` measures the
+memory's age instead.
 
 ## Search
 
@@ -174,7 +220,9 @@ memory only when a client explicitly captures it.
 `POST /decide` is the optional second stage of automatic capture. It receives a
 candidate's URL (without query string or fragment), title, source type and
 readability numbers — never page text — and answers one closed label:
-`keep`, `skip` or `unsure`. Only an explicit `skip` stops a capture.
+`keep`, `skip` or `unsure`. Only an explicit `skip` stops a capture. A retention
+`model` node reuses the same endpoint and proxy settings with its own closed
+question; it never shares capture state.
 
 The full request path and internal invariants are in
 [architecture](/architecture/).

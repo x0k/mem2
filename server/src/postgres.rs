@@ -131,7 +131,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -496,7 +496,7 @@ async fn apply_migration(
             .context("add document summaries")?;
         }
         10 => {
-            // Encounter staging. See the SQLite migration for the policy; the
+            // Encounter tracking. See the SQLite migration for the policy; the
             // columns and the event table are the same shape.
             sqlx::raw_sql(
                 "ALTER TABLE document ADD COLUMN seen_count bigint NOT NULL DEFAULT 1;
@@ -513,7 +513,7 @@ async fn apply_migration(
             )
             .execute(&mut **tx)
             .await
-            .context("add encounter staging")?;
+            .context("add encounter tracking")?;
         }
         11 => {
             // Retire tagging, taxonomy and retention. Rows still holding a
@@ -572,6 +572,21 @@ async fn apply_migration(
                 .execute(&mut **tx)
                 .await
                 .context("drop attention events")?;
+        }
+        13 => {
+            // The per-user consolidation graph. A missing row means the
+            // built-in default, so a reset is a plain delete.
+            sqlx::raw_sql(
+                "CREATE TABLE consolidation_policy (
+                   user_id    bigint NOT NULL PRIMARY KEY
+                              REFERENCES \"user\" (id) ON DELETE CASCADE,
+                   pipeline   text   NOT NULL,
+                   updated_at text   NOT NULL
+                 );",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("create consolidation_policy")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -1189,7 +1204,7 @@ impl Store for PostgresStore {
         prepared: Prepared,
     ) -> Result<CaptureOutcome> {
         let mut tx = self.pool.begin().await.context("begin capture")?;
-        let consolidate_after = crate::time::in_secs(cfg.staging.as_secs() as i64);
+        let consolidate_after = crate::time::now_iso();
 
         if let Some(key) = prepared.idempotency_key.as_deref() {
             if let Some((document_id, response)) = sqlx::query_as::<_, (String, String)>(
@@ -1589,9 +1604,10 @@ impl Store for PostgresStore {
 
     async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>> {
         let rows = sqlx::query(
-            "SELECT d.id, d.user_id, d.seen_count, d.storage_tier,
-                    (d.summary IS NOT NULL) AS has_summary,
-                    d.chunk_count, d.embedded_count
+            "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
+                    d.source_type, d.captured_at, d.last_seen_at, d.word_count, d.summary,
+                    left(d.body, $3) AS body_excerpt,
+                    d.chunk_count, d.embedded_count, d.storage_tier
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= $1
@@ -1600,6 +1616,7 @@ impl Store for PostgresStore {
         )
         .bind(&now)
         .bind(limit as i64)
+        .bind(crate::store::CONSOLIDATION_EXCERPT_CHARS as i64)
         .fetch_all(&self.pool)
         .await
         .context("claim consolidation")?;
@@ -1610,7 +1627,15 @@ impl Store for PostgresStore {
                     id: row.try_get("id")?,
                     user_id: row.try_get("user_id")?,
                     seen_count: row.try_get("seen_count")?,
-                    has_summary: row.try_get("has_summary")?,
+                    title: row.try_get("title")?,
+                    url: row.try_get("url")?,
+                    domain: row.try_get("domain")?,
+                    source_type: row.try_get("source_type")?,
+                    captured_at: row.try_get("captured_at")?,
+                    last_seen_at: row.try_get("last_seen_at")?,
+                    word_count: row.try_get("word_count")?,
+                    summary: row.try_get("summary")?,
+                    body_excerpt: row.try_get("body_excerpt")?,
                     chunks: row.try_get("chunk_count")?,
                     embedded: row.try_get("embedded_count")?,
                     storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
@@ -1630,6 +1655,42 @@ impl Store for PostgresStore {
             .execute(&self.pool)
             .await
             .context("schedule consolidation")?;
+        Ok(())
+    }
+
+    async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT pipeline FROM consolidation_policy WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("read consolidation policy")?;
+        Ok(row.map(|(pipeline,)| pipeline))
+    }
+
+    async fn save_consolidation_pipeline(&self, user_id: i64, pipeline: String) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id) DO UPDATE SET
+               pipeline = EXCLUDED.pipeline,
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(user_id)
+        .bind(&pipeline)
+        .bind(crate::time::now_iso())
+        .execute(&self.pool)
+        .await
+        .context("save consolidation policy")?;
+        Ok(())
+    }
+
+    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM consolidation_policy WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .context("clear consolidation policy")?;
         Ok(())
     }
 
@@ -2009,8 +2070,9 @@ async fn find_by_hash(
     .await?)
 }
 
-/// Records another encounter of an existing document and re-opens its staging
-/// window. Shared by the duplicate and refresh paths of [`PostgresStore::capture`].
+/// Records another encounter of an existing document and makes it due for
+/// another review. Shared by the duplicate and refresh paths of
+/// [`PostgresStore::capture`].
 async fn mark_seen(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,

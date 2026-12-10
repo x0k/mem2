@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, he
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, routing::get};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -32,6 +32,7 @@ use crate::error::ApiError;
 use crate::persistence::Store;
 
 use crate::decide::DecisionSource;
+use crate::policy;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
 use crate::store::{CaptureInput, DocBody};
 use crate::ui;
@@ -144,6 +145,12 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
+        .route(
+            "/consolidation",
+            get(get_consolidation::<E>)
+                .put(put_consolidation::<E>)
+                .delete(reset_consolidation::<E>),
+        )
         .route(
             "/documents",
             get(list_documents::<E>)
@@ -993,6 +1000,86 @@ async fn me<E: EmbedSource>(
         "auth": kind.as_str(),
     }))
     .into_response()
+}
+
+/// `GET /consolidation` — the caller's retention graph. A user who has never
+/// edited it gets the built-in default with `custom: false`.
+async fn get_consolidation<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let stored = state.store.consolidation_pipeline(user.0).await?;
+    Ok(Json(consolidation_response(stored)).into_response())
+}
+
+/// `PUT /consolidation` — replace the graph. The server is the authority on what
+/// the worker can evaluate, so validation happens here even though the editor
+/// mirrors it.
+async fn put_consolidation<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("request body is empty"));
+    }
+    #[derive(Deserialize)]
+    struct Request {
+        pipeline: policy::Pipeline,
+    }
+    let request: Request = serde_json::from_slice(&body).map_err(|error| {
+        ApiError::bad_request(format!("request body is not valid JSON: {error}"))
+    })?;
+    policy::validate(&request.pipeline).map_err(ApiError::bad_request)?;
+    let pipeline = policy::normalise(&request.pipeline);
+    let json =
+        serde_json::to_string(&pipeline).map_err(|error| ApiError::internal(error.to_string()))?;
+    state
+        .store
+        .save_consolidation_pipeline(user.0, json)
+        .await?;
+    Ok(Json(ConsolidationResponse {
+        pipeline,
+        custom: true,
+    })
+    .into_response())
+}
+
+/// `DELETE /consolidation` — drop the stored graph and return to the default.
+async fn reset_consolidation<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    state.store.clear_consolidation_pipeline(user.0).await?;
+    Ok(Json(consolidation_response(None)).into_response())
+}
+
+#[derive(Serialize)]
+struct ConsolidationResponse {
+    pipeline: policy::Pipeline,
+    custom: bool,
+}
+
+fn consolidation_response(stored: Option<String>) -> ConsolidationResponse {
+    match stored {
+        Some(raw) => match policy::parse(&raw) {
+            Ok(pipeline) => ConsolidationResponse {
+                pipeline,
+                custom: true,
+            },
+            Err(error) => {
+                tracing::warn!(error = %error, "stored consolidation policy is invalid; using the default");
+                ConsolidationResponse {
+                    pipeline: policy::default_pipeline(),
+                    custom: false,
+                }
+            }
+        },
+        None => ConsolidationResponse {
+            pipeline: policy::default_pipeline(),
+            custom: false,
+        },
+    }
 }
 
 /// The list takes the same filter fields as `/search`, so a filtered archive
@@ -2096,6 +2183,83 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn consolidation_policy_round_trips_and_resets() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+
+        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert_eq!(default["custom"], false);
+        assert_eq!(default["pipeline"]["version"], 1);
+        assert_eq!(default["pipeline"]["nodes"][0]["kind"], "entry");
+
+        let pipeline = serde_json::to_value(crate::policy::default_pipeline()).unwrap();
+        let body = serde_json::json!({ "pipeline": pipeline }).to_string();
+        let saved = call(
+            &app,
+            Request::builder()
+                .method("PUT")
+                .uri("/consolidation")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(json_of(saved).await["custom"], true);
+
+        let loaded = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert_eq!(loaded["custom"], true);
+        assert_eq!(
+            loaded["pipeline"]["nodes"].as_array().unwrap().len(),
+            crate::policy::default_pipeline().nodes.len()
+        );
+        assert!(
+            loaded["pipeline"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["kind"] == "defer")
+        );
+
+        // The server, not the editor, owns the contract.
+        let invalid = serde_json::json!({
+            "pipeline": {
+                "version": 1,
+                "nodes": [{ "id": "demote", "kind": "demote" }],
+                "edges": []
+            }
+        })
+        .to_string();
+        let rejected = call(
+            &app,
+            Request::builder()
+                .method("PUT")
+                .uri("/consolidation")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(invalid))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+
+        let reset = call(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri("/consolidation")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(reset.status(), StatusCode::OK);
+        assert_eq!(json_of(reset).await["custom"], false);
+        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert_eq!(default["custom"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_verbatim_settings_document_is_keyed_and_readable_by_external_id() {
         let app = router(state(config(&[]), Deterministic::ok()));
         let body = "{\n  \"theme\":   \"dark\",\n  \"sync\": true\n}\n";
@@ -2377,6 +2541,7 @@ mod tests {
     impl DecisionSource for FakeDecision {
         fn decide<'a>(
             &'a self,
+            _model: Option<&'a str>,
             _state: serde_json::Value,
             _questions: serde_json::Value,
         ) -> std::pin::Pin<

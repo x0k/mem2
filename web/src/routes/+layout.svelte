@@ -33,6 +33,7 @@
     { href: "/", label: "Search" },
     { href: "/capture", label: "Capture" },
     { href: "/discover", label: "Discover" },
+    { href: "/retention", label: "Retention" },
     { href: "/account", label: "Settings" },
   ] as const;
 
@@ -49,7 +50,7 @@
   Skip to content
 </a>
 
-<div class="mx-auto min-h-screen w-full max-w-5xl px-4 pt-6 pb-20 sm:px-6">
+<div class="shell mx-auto min-h-screen px-4 pt-6 pb-20 sm:px-6">
   <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
     <a href={resolve("/")} class="text-ink flex items-center gap-2.5 hover:no-underline">
       <span

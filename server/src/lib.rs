@@ -33,6 +33,7 @@ pub mod embed;
 pub mod error;
 pub mod http;
 pub mod persistence;
+pub mod policy;
 pub mod postgres;
 pub mod schema;
 pub mod search;

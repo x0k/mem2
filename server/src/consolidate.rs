@@ -1,16 +1,17 @@
 //! Consolidation: deciding how much of an encounter to keep.
 //!
-//! Capture stores everything for a short staging window. When that window
-//! expires, this worker makes the decision the capture path deliberately
-//! deferred: keep the text, or reduce the row to a pointer plus the gist the
-//! summary worker already wrote.
+//! Capture stores the full text and marks the row due for review. On a later
+//! tick this worker makes the decision the capture path deliberately deferred:
+//! keep the text, reduce the row to a pointer plus the gist the summary worker
+//! already wrote, or keep the text for another review.
 //!
-//! The policy is the practical part of a familiar fact about memory: what is
-//! kept is what was encountered again. A document that was captured twice keeps
-//! its text. Everything else loses the body but keeps the source (URL, title,
-//! domain, gist, vectors), which is what the archive is for.
+//! The decision belongs to the user: [`crate::policy`] stores a small graph per
+//! account, editable in the web UI. The built-in default checks age since the
+//! last capture and, at seven days, settles at the `semantic` pointer; a younger
+//! row is deferred. A graph can pin a domain or source type, add an age or visit
+//! check, or ask the decision model for a more thoughtful judgement.
 //!
-//! Two safety rules matter more than the policy itself:
+//! Two safety rules stay outside the graph, because neither is a preference:
 //!
 //! - **Never drop text without a gist.** A pointer with no summary and no body
 //!   cannot be found again, which is the one thing the service exists to prevent.
@@ -18,69 +19,68 @@
 //! - **Never make a document invisible.** `semantic` requires full embedding
 //!   coverage; otherwise the worker defers rather than discarding the text index.
 //!
+//! Both rules describe prose. A verbatim capture has no gist and no vectors by
+//! design, so the graph's `verbatim` branch decides its fate, and a chunkless
+//! row is never demoted because a pointer would have nothing to search.
+//!
 //! The moves reuse [`crate::tier`], so consolidation is just another caller of
 //! the same monotone ladder; `semantic` is the settled pointer.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use tokio::sync::watch;
 
+use crate::decide::DecisionSource;
 use crate::persistence::Store;
+use crate::policy::{self, Outcome, Pipeline};
 use crate::store::Staged;
 use crate::tier::StorageTier;
 use crate::time;
 
-/// Documents read per tick. Small enough that one slow backend call does not
-/// hold the worker for long.
+/// Documents read per tick. The default policy is pure metadata, so this is a
+/// cheap scan; a model node is bounded by the decision timeout per call.
 const BATCH: usize = 200;
 
-/// What to do with one expired staging window.
+/// What to do with one document that is due for review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Attention was observed: keep the row at its current fidelity.
+    /// Keep the row at its current fidelity.
     Keep,
-    /// No attention and everything needed for a pointer exists: settle at this
-    /// tier.
-    Demote(StorageTier),
-    /// Missing a summary or embeddings. Keep the text and look again later.
-    Defer,
+    /// Missing a summary or embeddings. Keep the text and retry soon.
+    Retry,
 }
 
-/// The policy, with no I/O so it can be tested directly.
-///
-/// `seen_count >= 2` is the only retention signal: the same page was captured
-/// again. That is enough, because at tens of captures a day a repeat is a real
-/// choice, and the server can observe it without client-reported telemetry.
-pub fn decide(staged: &Staged) -> Decision {
+/// The safety rules, with no I/O so they can be tested directly. The policy is
+/// only consulted after these pass for a demotion; a policy that keeps the text
+/// does not need a gist or vectors.
+pub fn guard(staged: &Staged) -> Option<Decision> {
     // A tier at or beyond `semantic` has already dropped its text; there is
-    // nothing left to consolidate, only a stale staging window to close. This
-    // also covers a move that happened while the window was open.
+    // nothing left to consolidate, only a stale review to close.
     if matches!(
         staged.storage_tier,
         StorageTier::Semantic | StorageTier::Stub
     ) {
-        return Decision::Keep;
+        return Some(Decision::Keep);
     }
-    if staged.seen_count >= 2 {
-        return Decision::Keep;
+    // A chunkless document is verbatim: it has no gist and no vectors by
+    // design, so those are not failures. It goes to the policy, whose
+    // `verbatim` branch decides its fate; a demote is still refused below
+    // because a pointer would have no surface to search.
+    if staged.chunks > 0 {
+        // A gist is the whole point of a pointer. Without one, keeping the body
+        // is the only way the source remains findable later.
+        if staged.summary.is_none() {
+            return Some(Decision::Retry);
+        }
+        // A chunkful document without vectors would become invisible at `semantic`.
+        if staged.embedded < staged.chunks {
+            return Some(Decision::Retry);
+        }
     }
-    // A chunkless document is verbatim: it has no search surface to drop and
-    // never gets a summary. There is nothing to demote, so close the window.
-    if staged.chunks == 0 {
-        return Decision::Keep;
-    }
-    // A gist is the whole point of a pointer. Without one, keeping the body is
-    // the only way the source remains findable later.
-    if !staged.has_summary {
-        return Decision::Defer;
-    }
-    // A chunkful document without vectors would become invisible at `semantic`.
-    if staged.embedded < staged.chunks {
-        return Decision::Defer;
-    }
-    Decision::Demote(StorageTier::Semantic)
+    None
 }
 
 /// The background worker. Like the embedding worker, it ticks once at startup
@@ -88,6 +88,7 @@ pub fn decide(staged: &Staged) -> Decision {
 /// is handled immediately.
 pub struct Worker {
     store: Arc<dyn Store>,
+    model: Option<Arc<dyn DecisionSource>>,
     interval: Duration,
     retry: Duration,
     shutdown: watch::Receiver<bool>,
@@ -96,12 +97,14 @@ pub struct Worker {
 impl Worker {
     pub fn new(
         store: Arc<dyn Store>,
+        model: Option<Arc<dyn DecisionSource>>,
         interval: Duration,
         retry: Duration,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         Self {
             store,
+            model,
             interval,
             retry,
             shutdown,
@@ -134,51 +137,99 @@ impl Worker {
     async fn tick(&self) -> Result<usize> {
         let now = time::now_iso();
         let staged = self.store.claim_consolidation(BATCH, now).await?;
+        // A tick usually holds documents from one account, so the policy is
+        // loaded once per user and reused across the batch.
+        let mut policies: HashMap<i64, Pipeline> = HashMap::new();
         let mut settled = 0;
         for doc in staged {
-            match decide(&doc) {
-                Decision::Keep => {
+            if let Some(decision) = guard(&doc) {
+                match decision {
+                    Decision::Keep => {
+                        self.store
+                            .schedule_consolidation(doc.id.clone(), None)
+                            .await?;
+                        settled += 1;
+                    }
+                    Decision::Retry => self.defer(&doc.id).await?,
+                }
+                continue;
+            }
+
+            let pipeline = self.pipeline_for(doc.user_id, &mut policies).await?;
+            match policy::evaluate(&pipeline, &doc, self.model.as_deref()).await {
+                Outcome::Keep => {
                     self.store
                         .schedule_consolidation(doc.id.clone(), None)
                         .await?;
                     settled += 1;
                 }
-                Decision::Demote(tier) => {
-                    match self.store.set_tier(doc.user_id, doc.id.clone(), tier).await {
-                        Ok(Some(_)) => {
-                            self.store
-                                .schedule_consolidation(doc.id.clone(), None)
-                                .await?;
-                            settled += 1;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            // A concurrent capture or tier move can make the
-                            // target unreachable. Defer rather than fight it.
-                            tracing::debug!(
-                                id = %doc.id,
-                                error = format!("{error:#}"),
-                                "consolidation move refused; deferring"
-                            );
-                            self.defer(&doc.id).await?;
-                        }
+                Outcome::Demote => match self
+                    .store
+                    .set_tier(doc.user_id, doc.id.clone(), StorageTier::Semantic)
+                    .await
+                {
+                    Ok(Some(_)) => {
+                        self.store
+                            .schedule_consolidation(doc.id.clone(), None)
+                            .await?;
+                        settled += 1;
                     }
-                }
-                Decision::Defer => {
-                    // Do not touch the tier while waiting. `semantic` and
-                    // `stub` have no text left for the summary worker, which
-                    // only claims `full` documents: a row deferred for a missing
-                    // summary would then never get one. Leaving the body intact
-                    // keeps both the text index and the summary job alive.
-                    self.defer(&doc.id).await?;
-                }
+                    Ok(None) => {}
+                    Err(error) => {
+                        // A concurrent capture or tier move can make the
+                        // target unreachable. Defer rather than fight it.
+                        tracing::debug!(
+                            id = %doc.id,
+                            error = format!("{error:#}"),
+                            "consolidation move refused; deferring"
+                        );
+                        self.defer(&doc.id).await?;
+                    }
+                },
+                Outcome::Defer { days } => self.defer_for(&doc.id, days).await?,
             }
         }
         Ok(settled)
     }
 
+    async fn pipeline_for(
+        &self,
+        user_id: i64,
+        cache: &mut HashMap<i64, Pipeline>,
+    ) -> Result<Pipeline> {
+        if let Some(pipeline) = cache.get(&user_id) {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = match self.store.consolidation_pipeline(user_id).await? {
+            Some(raw) => policy::parse(&raw).unwrap_or_else(|error| {
+                // Stored policies are validated before they are written, so
+                // this only fires after a manual edit or a downgrade. The
+                // default is safe and the next save replaces the row.
+                tracing::warn!(
+                    user_id,
+                    error = %error,
+                    "stored consolidation policy is invalid; using the default"
+                );
+                policy::default_pipeline()
+            }),
+            None => policy::default_pipeline(),
+        };
+        cache.insert(user_id, pipeline.clone());
+        Ok(pipeline)
+    }
+
     async fn defer(&self, id: &str) -> Result<()> {
         let until = time::in_secs(self.retry.as_secs() as i64);
+        self.schedule_review(id, until).await
+    }
+
+    /// A `defer` node keeps the text and asks the graph again after its delay.
+    async fn defer_for(&self, id: &str, days: i64) -> Result<()> {
+        let until = time::in_secs(days.saturating_mul(86_400));
+        self.schedule_review(id, until).await
+    }
+
+    async fn schedule_review(&self, id: &str, until: String) -> Result<()> {
         self.store
             .schedule_consolidation(id.to_string(), Some(until))
             .await
@@ -189,54 +240,214 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::{Kind, MODEL_DEMOTE, MODEL_KEEP, MODEL_UNSURE, ModelInput, Node};
+    use crate::store::CONSOLIDATION_EXCERPT_CHARS;
+    use std::collections::HashMap as Map;
+    use std::future::Future;
+    use std::pin::Pin;
 
-    fn staged(seen_count: i64, has_summary: bool, chunks: i64, embedded: i64) -> Staged {
+    fn staged() -> Staged {
         Staged {
             id: "doc".into(),
             user_id: 1,
-            seen_count,
-            has_summary,
-            chunks,
-            embedded,
+            seen_count: 1,
+            title: Some("A post".into()),
+            url: Some("https://example.org/post".into()),
+            domain: Some("example.org".into()),
+            source_type: "web".into(),
+            captured_at: "2026-01-01T00:00:00.000Z".into(),
+            last_seen_at: Some("2026-01-01T00:00:00.000Z".into()),
+            word_count: 900,
+            summary: Some("A post about memory.".into()),
+            body_excerpt: "x".repeat(CONSOLIDATION_EXCERPT_CHARS),
+            chunks: 4,
+            embedded: 4,
             storage_tier: StorageTier::Full,
         }
     }
 
     #[test]
-    fn a_single_encounter_with_a_gist_becomes_a_pointer() {
-        assert_eq!(
-            decide(&staged(1, true, 4, 4)),
-            Decision::Demote(StorageTier::Semantic)
-        );
-    }
-
-    #[test]
-    fn a_repeat_capture_keeps_the_text() {
-        assert_eq!(decide(&staged(2, true, 4, 4)), Decision::Keep);
+    fn a_full_document_with_a_gist_is_ready_for_the_policy() {
+        assert_eq!(guard(&staged()), None);
     }
 
     #[test]
     fn no_gist_defers_instead_of_losing_the_source() {
-        assert_eq!(decide(&staged(1, false, 4, 4)), Decision::Defer);
+        let mut doc = staged();
+        doc.summary = None;
+        assert_eq!(guard(&doc), Some(Decision::Retry));
     }
 
     #[test]
     fn incomplete_embeddings_defer() {
-        assert_eq!(decide(&staged(1, true, 4, 2)), Decision::Defer);
+        let mut doc = staged();
+        doc.embedded = 2;
+        assert_eq!(guard(&doc), Some(Decision::Retry));
     }
 
     #[test]
-    fn a_chunkless_document_is_left_alone_even_without_a_gist() {
-        // Verbatim documents never get a summary; they also have nothing to drop.
-        assert_eq!(decide(&staged(1, false, 0, 0)), Decision::Keep);
+    fn a_chunkless_document_is_left_to_the_policy() {
+        // Verbatim captures never get a gist or vectors, and that is not a
+        // failure: the graph's verbatim branch decides what to do with them.
+        let mut doc = staged();
+        doc.summary = None;
+        doc.chunks = 0;
+        doc.embedded = 0;
+        assert_eq!(guard(&doc), None);
     }
 
     #[test]
     fn a_document_already_below_the_text_tiers_only_needs_settling() {
-        let mut doc = staged(1, true, 4, 4);
+        let mut doc = staged();
         doc.storage_tier = StorageTier::Stub;
-        assert_eq!(decide(&doc), Decision::Keep);
+        assert_eq!(guard(&doc), Some(Decision::Keep));
         doc.storage_tier = StorageTier::Semantic;
-        assert_eq!(decide(&doc), Decision::Keep);
+        assert_eq!(guard(&doc), Some(Decision::Keep));
+    }
+
+    fn edge(source: &str, handle: &str, target: &str) -> policy::Edge {
+        policy::Edge {
+            id: format!("{source}-{handle}-{target}"),
+            source: source.into(),
+            target: target.into(),
+            source_handle: Some(handle.into()),
+        }
+    }
+
+    fn graph(nodes: Vec<Node>, edges: Vec<policy::Edge>) -> Pipeline {
+        Pipeline {
+            version: policy::POLICY_VERSION,
+            nodes,
+            edges,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_graph_demotes_after_the_guards_pass() {
+        let policy = policy::default_pipeline();
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), None).await,
+            Outcome::Demote
+        );
+    }
+
+    #[tokio::test]
+    async fn the_default_graph_holds_a_verbatim_capture() {
+        let mut doc = staged();
+        doc.summary = None;
+        doc.chunks = 0;
+        doc.embedded = 0;
+        assert_eq!(guard(&doc), None);
+        assert_eq!(
+            policy::evaluate(&policy::default_pipeline(), &doc, None).await,
+            Outcome::Defer {
+                days: policy::MAX_DEFER_DAYS
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_domain_rule_can_hold_a_source_at_full_text() {
+        let mut site = Node::new("site", Kind::Domain, 1.0, 0.0);
+        site.domains = vec!["example.org".into()];
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
+        hold.defer_days = policy::MAX_DEFER_DAYS;
+        let policy = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                site,
+                hold,
+                Node::new("demote", Kind::Demote, 2.0, 1.0),
+            ],
+            vec![
+                edge("entry", policy::ENTRY_OUT, "site"),
+                edge("site", policy::MATCH, "hold"),
+                edge("site", policy::ELSE, "demote"),
+            ],
+        );
+        assert!(policy::validate(&policy).is_ok());
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), None).await,
+            Outcome::Defer {
+                days: policy::MAX_DEFER_DAYS
+            }
+        );
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        answer: &'static str,
+    }
+
+    impl DecisionSource for Fake {
+        fn decide<'a>(
+            &'a self,
+            _model: Option<&'a str>,
+            _state: serde_json::Value,
+            _questions: serde_json::Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Map<String, String>>> + Send + 'a>> {
+            Box::pin(async move {
+                let mut answers = Map::new();
+                answers.insert("retention".to_string(), self.answer.to_string());
+                Ok(answers)
+            })
+        }
+    }
+
+    fn model_graph() -> Pipeline {
+        let mut review = Node::new("review", Kind::Model, 1.0, 0.0);
+        review.input = ModelInput::Gist;
+        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
+        hold.defer_days = policy::MAX_DEFER_DAYS;
+        graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                review,
+                hold,
+                Node::new("demote", Kind::Demote, 2.0, 1.0),
+            ],
+            vec![
+                edge("entry", policy::ENTRY_OUT, "review"),
+                edge("review", MODEL_KEEP, "hold"),
+                edge("review", MODEL_DEMOTE, "demote"),
+                edge("review", MODEL_UNSURE, "demote"),
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_model_node_can_hold_or_demote() {
+        let policy = model_graph();
+        let keep = Fake { answer: MODEL_KEEP };
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), Some(&keep)).await,
+            Outcome::Defer {
+                days: policy::MAX_DEFER_DAYS
+            }
+        );
+        let demote = Fake {
+            answer: MODEL_DEMOTE,
+        };
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), Some(&demote)).await,
+            Outcome::Demote
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_model_reaches_the_unsure_edge() {
+        let policy = model_graph();
+        assert_eq!(
+            policy::evaluate(&policy, &staged(), None).await,
+            Outcome::Demote
+        );
+    }
+
+    #[tokio::test]
+    async fn the_policy_cache_reuses_one_graph_per_user() {
+        // The cache is a plain map; this pins the type the worker relies on.
+        let mut cache: HashMap<i64, Pipeline> = HashMap::new();
+        cache.insert(7, policy::default_pipeline());
+        assert!(cache.contains_key(&7));
     }
 }

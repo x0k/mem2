@@ -118,16 +118,21 @@ move; search returns it as a display fallback when no text excerpt is left.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `MEM2_STAGING_SECS` | `604800` | How long a capture keeps its full body before consolidation decides what to keep. |
 | `MEM2_CONSOLIDATION` | `1` | `0` disables automatic consolidation; documents then stay at `full`. |
-| `MEM2_CONSOLIDATE_INTERVAL_SECS` | `3600` | How often the worker scans for expired staging windows. |
-| `MEM2_CONSOLIDATE_RETRY_SECS` | `86400` | How long a deferred decision waits when a summary or embeddings are still missing. |
+| `MEM2_CONSOLIDATE_INTERVAL_SECS` | `3600` | How often the worker reviews documents that are due. |
+| `MEM2_CONSOLIDATE_RETRY_SECS` | `86400` | How long a retry waits when a summary or embeddings are still missing. |
 
-An unengaged document whose window expired and that already has a summary and
-full embedding coverage moves to `semantic`: the source, title, gist, chunks and
-vectors stay, the body does not. A document with no summary or incomplete
-embeddings is deferred rather than reduced. A document captured more than once
-keeps its text, and every capture re-opens the window.
+The decision comes from the caller's retention graph, edited on the **Retention**
+page. A capture is due for review as soon as it is stored; the built-in default
+is `entry → age(last capture, 7 days) → demote`, with `defer(7 days)` on the
+`else` branch: at seven days the row moves to `semantic` (the source, title, gist,
+chunks and vectors stay; the body does not), while an earlier review keeps the
+text and checks again later. A domain, source type, visit count, age or model
+review can hold a source at `full` with a long `defer`, and no model is called
+unless the graph contains a `model` node. A document with no summary or
+incomplete embeddings is retried rather than reduced, and every capture makes the
+row due again. There is no separate holding-period setting: the `age` node is the
+gate, and a `defer` node sets each later review.
 
 ## Logging and origins
 

@@ -576,8 +576,8 @@ pub struct NewDoc<'a> {
     /// Client-chosen identity; `None` means content-addressed.
     pub external_id: Option<&'a str>,
     pub processing: Processing,
-    /// Staging deadline for the consolidation worker. `None` disables staging for
-    /// this row (verbatim captures, tests).
+    /// Review deadline for the consolidation worker. `None` settles this row
+    /// (verbatim captures, tests).
     pub consolidate_after: Option<&'a str>,
 }
 
@@ -799,24 +799,38 @@ pub fn find_by_external_id(
         .optional()?)
 }
 
-// ---- encounters: familiarity and staging -----------------------------------
+// ---- encounters: familiarity and review ------------------------------------
 
-/// One document whose staging window has expired, with the encounter evidence
-/// the worker needs to decide how much of it to keep.
+/// One document that is due for review, with the metadata the consolidation
+/// policy needs. The body travels only as a capped excerpt: a policy that never
+/// asks for one does not expose the text to a model.
 #[derive(Debug, Clone)]
 pub struct Staged {
     pub id: String,
     pub user_id: i64,
     pub seen_count: i64,
-    pub has_summary: bool,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub domain: Option<String>,
+    pub source_type: String,
+    pub captured_at: String,
+    pub last_seen_at: Option<String>,
+    pub word_count: i64,
+    pub summary: Option<String>,
+    pub body_excerpt: String,
     pub chunks: i64,
     pub embedded: i64,
     pub storage_tier: StorageTier,
 }
 
+/// Longest body prefix loaded with a review claim. It is small enough that a
+/// batch of two hundred rows stays cheap, and it is only shared with a model
+/// when the policy reaches an `excerpt` node.
+pub const CONSOLIDATION_EXCERPT_CHARS: usize = crate::policy::MAX_EXCERPT_CHARS;
+
 /// Records another encounter: incremented by a duplicate capture or a refresh.
-/// Re-opening the window is the point — consolidation should never fire while a
-/// source is still being captured.
+/// Marking the row due again is the point — the graph re-checks age against the
+/// new last sighting, so a source still in use is never downscaled mid-use.
 pub fn mark_seen(tx: &Connection, id: &str, consolidate_after: &str) -> Result<()> {
     tx.execute(
         "UPDATE document
@@ -830,14 +844,15 @@ pub fn mark_seen(tx: &Connection, id: &str, consolidate_after: &str) -> Result<(
     Ok(())
 }
 
-/// Claims documents whose staging window has expired. The caller decides; this
-/// only reads, so a crash before the decision leaves the window open.
+/// Claims documents that are due for review. The caller decides; this only
+/// reads, so a crash before the decision leaves the row due.
 pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result<Vec<Staged>> {
     let mut stmt = conn
         .prepare(
-            "SELECT d.id, d.user_id, d.seen_count, d.storage_tier,
-                    d.summary IS NOT NULL,
-                    d.chunk_count, d.embedded_count
+            "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
+                    d.source_type, d.captured_at, d.last_seen_at, d.word_count,
+                    d.summary, substr(d.body, 1, ?3), d.chunk_count,
+                    d.embedded_count, d.storage_tier
                FROM document d
               WHERE d.consolidate_after IS NOT NULL
                 AND d.consolidate_after <= ?1
@@ -846,31 +861,76 @@ pub fn claim_consolidation(conn: &Connection, limit: usize, now: &str) -> Result
         )
         .context("prepare consolidation claim")?;
     let rows = stmt
-        .query_map(params![now, limit as i64], |r| {
-            let tier: String = r.get(3)?;
-            Ok(Staged {
-                id: r.get(0)?,
-                user_id: r.get(1)?,
-                seen_count: r.get(2)?,
-                storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
-                has_summary: r.get(4)?,
-                chunks: r.get(5)?,
-                embedded: r.get(6)?,
-            })
-        })
+        .query_map(
+            params![now, limit as i64, CONSOLIDATION_EXCERPT_CHARS as i64],
+            |r| {
+                let tier: String = r.get(14)?;
+                Ok(Staged {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    seen_count: r.get(2)?,
+                    title: r.get(3)?,
+                    url: r.get(4)?,
+                    domain: r.get(5)?,
+                    source_type: r.get(6)?,
+                    captured_at: r.get(7)?,
+                    last_seen_at: r.get(8)?,
+                    word_count: r.get(9)?,
+                    summary: r.get(10)?,
+                    body_excerpt: r.get(11)?,
+                    chunks: r.get(12)?,
+                    embedded: r.get(13)?,
+                    storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+                })
+            },
+        )
         .context("read consolidation claim")?;
     rows.collect::<Result<Vec<_>, _>>()
         .context("collect consolidation claim")
 }
 
-/// Sets the staging deadline. `None` settles the row until the next encounter
-/// re-opens it; `Some(until)` postpones the decision without settling.
+/// Sets the review deadline. `None` settles the row until the next encounter
+/// makes it due again; `Some(until)` postpones the decision without settling.
 pub fn schedule_consolidation(conn: &Connection, id: &str, until: Option<&str>) -> Result<()> {
     conn.execute(
         "UPDATE document SET consolidate_after = ?2 WHERE id = ?1",
         params![id, until],
     )
     .context("schedule consolidation")?;
+    Ok(())
+}
+
+/// The stored consolidation graph, or `None` when the user still has the
+/// built-in default.
+pub fn consolidation_pipeline(conn: &Connection, user_id: i64) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT pipeline FROM consolidation_policy WHERE user_id = ?1",
+        [user_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("read consolidation policy")
+}
+
+pub fn save_consolidation_pipeline(conn: &Connection, user_id: i64, pipeline: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id) DO UPDATE SET
+           pipeline = excluded.pipeline,
+           updated_at = excluded.updated_at",
+        params![user_id, pipeline, time::now_iso()],
+    )
+    .context("save consolidation policy")?;
+    Ok(())
+}
+
+pub fn clear_consolidation_pipeline(conn: &Connection, user_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM consolidation_policy WHERE user_id = ?1",
+        [user_id],
+    )
+    .context("clear consolidation policy")?;
     Ok(())
 }
 

@@ -30,9 +30,14 @@ pub type Answers = HashMap<String, String>;
 
 /// The decisions source, so tests can drive callers without a network. The boxed
 /// future keeps the trait object usable behind `Arc`.
+///
+/// `model` is a per-call override; `None` uses the configured default. The
+/// consolidation policy uses it so a single model node can name its own model
+/// without another process-wide setting.
 pub trait DecisionSource: Send + Sync + 'static {
     fn decide<'a>(
         &'a self,
+        model: Option<&'a str>,
         state: Value,
         questions: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Answers>> + Send + 'a>>;
@@ -76,7 +81,12 @@ impl DecisionsClient {
         })
     }
 
-    async fn decide_raw(&self, state: Value, questions: Value) -> Result<Answers> {
+    async fn decide_raw(
+        &self,
+        model: Option<&str>,
+        state: Value,
+        questions: Value,
+    ) -> Result<Answers> {
         let key = self
             .api_key
             .as_deref()
@@ -86,8 +96,9 @@ impl DecisionsClient {
             "state": state,
             "questions": questions,
         });
-        if let Some(model) = &self.model {
-            body["model"] = Value::String(model.clone());
+        let model = model.or(self.model.as_deref());
+        if let Some(model) = model {
+            body["model"] = Value::String(model.to_string());
         }
 
         let response = self
@@ -120,10 +131,11 @@ impl DecisionsClient {
 impl DecisionSource for DecisionsClient {
     fn decide<'a>(
         &'a self,
+        model: Option<&'a str>,
         state: Value,
         questions: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Answers>> + Send + 'a>> {
-        Box::pin(self.decide_raw(state, questions))
+        Box::pin(self.decide_raw(model, state, questions))
     }
 }
 
@@ -357,7 +369,7 @@ pub async fn evaluate(
         return Response::degraded();
     };
     match source
-        .decide(state(req), questions(req.prompt.as_deref()))
+        .decide(None, state(req), questions(req.prompt.as_deref()))
         .await
     {
         Ok(answers) => from_answers(&answers),
@@ -428,6 +440,7 @@ mod tests {
     impl DecisionSource for Fake {
         fn decide<'a>(
             &'a self,
+            _model: Option<&'a str>,
             state: Value,
             _questions: Value,
         ) -> Pin<Box<dyn Future<Output = Result<Answers>> + Send + 'a>> {

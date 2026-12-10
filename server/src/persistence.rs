@@ -118,14 +118,18 @@ pub trait Store: TextIndex + VectorIndex {
 
     // ---- encounters ------------------------------------------------------------
 
-    /// Documents whose staging window has expired, with their encounter evidence.
+    /// Documents that are due for review, with their encounter evidence.
     async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>>;
-    /// Sets the staging deadline: `None` settles, `Some(until)` postpones.
+    /// Sets the review deadline: `None` settles, `Some(until)` postpones.
     async fn schedule_consolidation(
         &self,
         document_id: String,
         until: Option<String>,
     ) -> Result<()>;
+    /// The user's stored consolidation graph. `None` means the built-in default.
+    async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>>;
+    async fn save_consolidation_pipeline(&self, user_id: i64, pipeline: String) -> Result<()>;
+    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()>;
 
     // ---- document job queue ----------------------------------------------------
 

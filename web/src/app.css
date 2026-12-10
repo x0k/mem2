@@ -48,6 +48,26 @@
 }
 
 @layer components {
+  /* Same responsive shell as the extension's options page. The retention
+     graph editor needs more room than a prose column, and matching the
+     extension keeps the two UIs feeling like one product. */
+  .shell {
+    width: 100%;
+    max-width: 1180px;
+  }
+
+  @media (min-width: 1440px) {
+    .shell {
+      max-width: 1400px;
+    }
+  }
+
+  @media (min-width: 1800px) {
+    .shell {
+      max-width: 1600px;
+    }
+  }
+
   .field {
     @apply border-line bg-canvas text-ink placeholder:text-muted/70 w-full rounded-md border px-3 py-2 text-sm;
   }

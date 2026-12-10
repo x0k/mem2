@@ -197,6 +197,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (10, migration_10),
     (11, migration_11),
     (12, migration_12),
+    (13, migration_13),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -570,14 +571,15 @@ fn migration_9(conn: &Connection, _expect: &Expect) -> Result<()> {
     Ok(())
 }
 
-/// Encounter staging: the small amount of state that turns a capture stream into
-/// a memory of what was seen.
+/// Encounter tracking: the small amount of state that turns a capture stream
+/// into a memory of what was seen.
 ///
-/// `seen_count`/`last_seen_at` are the familiarity signal (a page captured again
-/// is a re-encounter, not a new memory). `consolidate_after` is the staging
-/// deadline: a new capture opens a window, another capture re-opens it, and the
-/// consolidation worker settles the row when it expires. `NULL` means "already
-/// decided", so the worker's scan is a partial index over open windows only.
+/// `seen_count`/`last_seen_at` record re-encounters (a page captured again is not
+/// a new memory); the default policy ignores them. `consolidate_after` is the
+/// review deadline: a new capture makes the row due, another capture makes it due
+/// again, and the consolidation worker settles it after the graph decides.
+/// `NULL` means "already decided", so the worker's scan is a partial index over
+/// pending rows only.
 fn migration_10(conn: &Connection, _expect: &Expect) -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE document ADD COLUMN seen_count INTEGER NOT NULL DEFAULT 1;
@@ -592,7 +594,7 @@ fn migration_10(conn: &Connection, _expect: &Expect) -> Result<()> {
            PRIMARY KEY (document_id, kind)
          );",
     )
-    .context("add encounter staging")?;
+    .context("add encounter tracking")?;
     Ok(())
 }
 
@@ -677,6 +679,20 @@ fn migration_11(conn: &Connection, _expect: &Expect) -> Result<()> {
 fn migration_12(conn: &Connection, _expect: &Expect) -> Result<()> {
     conn.execute_batch("DROP TABLE IF EXISTS document_event;")
         .context("drop attention events")?;
+    Ok(())
+}
+
+/// The per-user consolidation graph. A missing row means the built-in default,
+/// so a new user costs no write and a reset is a plain delete.
+fn migration_13(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE consolidation_policy (
+           user_id    INTEGER NOT NULL PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+           pipeline   TEXT    NOT NULL,
+           updated_at TEXT    NOT NULL
+         );",
+    )
+    .context("create consolidation_policy")?;
     Ok(())
 }
 
@@ -1179,6 +1195,30 @@ impl Store for SqliteStore {
         .await
     }
 
+    async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::consolidation_pipeline(conn, user_id)
+        })
+        .await
+    }
+
+    async fn save_consolidation_pipeline(&self, user_id: i64, pipeline: String) -> Result<()> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::save_consolidation_pipeline(conn, user_id, &pipeline)
+        })
+        .await
+    }
+
+    async fn clear_consolidation_pipeline(&self, user_id: i64) -> Result<()> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::clear_consolidation_pipeline(conn, user_id)
+        })
+        .await
+    }
+
     async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::claim_jobs(conn, &kind, limit)).await
@@ -1307,6 +1347,17 @@ mod tests {
             conn.prepare("SELECT * FROM document_event").is_err(),
             "client-reported attention is retired"
         );
+    }
+
+    #[test]
+    fn migration_13_adds_the_consolidation_policy() {
+        let conn = open_in_memory(&expect(8)).unwrap();
+        conn.execute(
+            "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+             VALUES (1, '{}', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("the policy table exists with a cascade to the user");
     }
 
     #[test]

@@ -256,10 +256,11 @@ pub fn capture(
     prepared: &Prepared,
 ) -> Result<CaptureOutcome> {
     let tx = db.transaction().context("begin capture transaction")?;
-    // Every real encounter opens a staging window. A duplicate or refresh below
-    // re-opens it; an idempotent replay does not, because a retried POST is one
-    // encounter, not two.
-    let consolidate_after = crate::time::in_secs(cfg.staging.as_secs() as i64);
+    // Every real encounter marks the row due for review; a duplicate or refresh
+    // below re-opens it, while an idempotent replay does not, because a retried
+    // POST is one encounter, not two. The graph decides what happens next,
+    // including the branch for verbatim captures.
+    let consolidate_after = crate::time::now_iso();
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not
     //    depend on whether the content also happens to match something else.
@@ -1281,7 +1282,7 @@ mod encounter_tests {
         let again = capture_one(&mut conn, &req("the same page", "https://example.org/a"));
         assert_eq!(first.id, again.id);
 
-        let (seen, last, staging): (i64, Option<String>, Option<String>) = conn
+        let (seen, last, due): (i64, Option<String>, Option<String>) = conn
             .query_row(
                 "SELECT seen_count, last_seen_at, consolidate_after FROM document WHERE id = ?1",
                 [&first.id],
@@ -1290,10 +1291,7 @@ mod encounter_tests {
             .unwrap();
         assert_eq!(seen, 2, "the second capture is the same source seen twice");
         assert!(last.is_some());
-        assert!(
-            staging.is_some(),
-            "a re-encounter opens a fresh staging window"
-        );
+        assert!(due.is_some(), "a re-encounter is due for another review");
     }
 
     #[test]
@@ -1322,27 +1320,20 @@ mod encounter_tests {
     }
 
     #[test]
-    fn a_capture_opens_a_staging_window_that_settles() {
+    fn a_capture_is_due_for_review_until_it_settles() {
         let mut conn = db();
         let captured = capture_one(&mut conn, &req("staged page", "https://example.org/staged"));
 
-        // A new capture opens a future window, so the row is not claimable yet.
+        // A capture is due immediately: the graph, not a hidden delay, decides
+        // whether to keep or defer it.
         let now = crate::time::now_iso();
-        assert!(
-            store::claim_consolidation(&conn, 10, &now)
-                .unwrap()
-                .is_empty()
-        );
-
-        // Forcing the deadline into the past makes it due, with its encounter
-        // count intact.
-        store::schedule_consolidation(&conn, &captured.id, Some(&crate::time::in_secs(-1)))
-            .unwrap();
         let staged = store::claim_consolidation(&conn, 10, &now).unwrap();
         assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].body_excerpt, "staged page");
+        assert_eq!(staged[0].source_type, "web");
         assert_eq!(staged[0].seen_count, 1);
 
-        // Settling closes the window for good.
+        // Settling closes the row for good.
         store::schedule_consolidation(&conn, &captured.id, None).unwrap();
         assert!(
             store::claim_consolidation(&conn, 10, &crate::time::in_secs(1_000_000))

@@ -169,6 +169,20 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .is_empty()
     );
 
+    // Consolidation policy is per user and defaults to absent.
+    assert!(store.consolidation_pipeline(alice.id).await?.is_none());
+    let raw = serde_json::to_string(&mem2::policy::default_pipeline())?;
+    store
+        .save_consolidation_pipeline(alice.id, raw.clone())
+        .await?;
+    assert_eq!(
+        store.consolidation_pipeline(alice.id).await?.as_deref(),
+        Some(raw.as_str())
+    );
+    assert!(store.consolidation_pipeline(bob.id).await?.is_none());
+    store.clear_consolidation_pipeline(alice.id).await?;
+    assert!(store.consolidation_pipeline(alice.id).await?.is_none());
+
     // Text search sees the chunk, and search is scoped to the owner.
     let hits = store.text_search(alice.id, request("commutation")).await?;
     let hits = hits.expect("a usable text query");

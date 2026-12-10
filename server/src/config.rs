@@ -50,13 +50,7 @@ const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(20);
 /// better from the tail of a long article, and the opening is what a preview needs.
 const DEFAULT_SUMMARY_MAX_CHARS: usize = 6_000;
 
-/// How long a capture stays at full fidelity before the consolidation worker
-/// decides what to keep. Seven days is long enough for another capture to
-/// register and short enough that the staging area does not become a second
-/// archive.
-const DEFAULT_STAGING: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// How often the consolidation worker looks for expired staging windows.
+/// How often the consolidation worker looks for documents due for review.
 const DEFAULT_CONSOLIDATE_INTERVAL: Duration = Duration::from_secs(3_600);
 
 /// How long a deferred decision waits before it is retried. A deferred row is
@@ -221,11 +215,9 @@ pub struct Config {
     pub capture_decisions: CaptureDecisions,
     /// Timeout for one capture-decision call.
     pub decide_timeout: Duration,
-    /// How long a capture is held at full fidelity before consolidation decides.
-    pub staging: Duration,
     /// Whether automatic consolidation runs. On by default.
     pub consolidation: bool,
-    /// How often the consolidation worker scans for expired staging windows.
+    /// How often the consolidation worker reviews documents that are due.
     pub consolidate_interval: Duration,
     /// How long a deferred consolidation waits before retrying.
     pub consolidate_retry: Duration,
@@ -314,7 +306,6 @@ impl Config {
             summary_model: var("MEM2_SUMMARY_MODEL"),
             capture_decisions: CaptureDecisions::parse(var("MEM2_CAPTURE_DECISIONS").as_deref())?,
             decide_timeout: dur("MEM2_DECIDE_TIMEOUT_SECS", DEFAULT_DECIDE_TIMEOUT)?,
-            staging: dur("MEM2_STAGING_SECS", DEFAULT_STAGING)?,
             consolidation: parse_bool(
                 "MEM2_CONSOLIDATION",
                 var("MEM2_CONSOLIDATION").as_deref(),

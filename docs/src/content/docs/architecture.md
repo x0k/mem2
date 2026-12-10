@@ -26,7 +26,7 @@ axum router  ──►  auth gate  ──►  handler
    │                                       │  one Arc<Mutex<Connection>>
    ▼                                       ▼
 embedding worker  ◄── chunk queue ──  SQLite (WAL)
-consolidation     ◄── staging windows ── ├─ document / chunk  (rows)
+consolidation     ◄── due reviews ────── ├─ document / chunk  (rows)
    │                                     ├─ document_fts      (FTS5, trigram)
    └─ POST {base}/decisions ────────────►└─ chunk_vec         (vec0, int8[1024])
       (bge-m3 vectors: {base}/embeddings)
@@ -63,7 +63,8 @@ server and without a network.
 | `persistence` | the `Store`, `TextIndex` and `VectorIndex` ports every backend implements |
 | `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
 | `tier` | the storage ladder: tier order and allowed moves |
-| `consolidate` | the staging decision: keep or reduce an encounter to a semantic row |
+| `policy` | the per-user consolidation graph: types, validation, default and evaluation |
+| `consolidate` | the retention decision: keep or reduce an encounter to a semantic row |
 | `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
 | `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
@@ -78,7 +79,7 @@ server and without a network.
 
 ## The database
 
-`SCHEMA_VERSION = 11`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 13`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -92,7 +93,7 @@ their seed marker (both retired by 11); 8 moves the tag queue from columns on
 stage; 10 adds the encounter columns (`seen_count`, `last_seen_at`,
 `consolidate_after`) and the `document_event` table; 11 restores former
 `archived` bodies to `full` and drops tagging and retention entirely; 12 removes
-the unused event table.
+the unused event table; 13 adds `consolidation_policy` for the per-user graph.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -117,7 +118,7 @@ recapture are identical on both backends.
   `summary` is the one-line gist written while the body was available; it stays at
   every tier.
   `seen_count` and `last_seen_at` record re-encounters; `consolidate_after` is
-  the staging deadline the consolidation worker reads (NULL means settled).
+  the review deadline the consolidation worker reads (NULL means settled).
 - `document_job` — one queue row per `(document_id, kind)`: `status`, `attempts`,
   `next_attempt`, `error` and the `body_hash` claimed for the stage. The summary
   stage is kind `summary`; a future stage is another kind rather than another four
@@ -137,6 +138,9 @@ recapture are identical on both backends.
   payload, so a query filters and projects with no join.
 - `chunk_vec` — sqlite-vec `vec0`: `chunk_id INTEGER PRIMARY KEY`,
   `document_seq integer`, `embedding int8[1024] distance_metric=cosine`.
+- `consolidation_policy` — one row per user: `pipeline` (JSON) and
+  `updated_at`, cascading on user delete. A missing row means the built-in
+  default, so resetting is a plain delete.
 
 ### Storage tiers
 
@@ -158,36 +162,87 @@ ladder; each step only removes data.
   stable, so `chunk_vec` cannot attach a stale vector to a reused rowid.
 - A document may only drop its text index when every chunk already has a vector
   and a gist exists; otherwise it would have no searchable surface left.
-  Consolidation defers instead. A chunkless (verbatim) document stays at `full`,
-  because there is no vector leg to find it.
+  Consolidation retries later instead. A chunkless (verbatim) document stays at
+  `full`: it has no vector leg to find it, and the graph's `verbatim` branch
+  holds it rather than demoting.
 - The embedding worker only claims `full` documents. A recapture resets the row
   to `full`, since it writes a new body and a new `seq`.
 
 No route moves a document by hand. Consolidation is the only path down the
 ladder, and deletion is the only explicit user control.
 
-### Encounter staging and consolidation
+### Encounter review and consolidation
 
-Capture keeps the full body for a staging window (`MEM2_STAGING_SECS`, seven
-days). When the window expires, the consolidation worker makes the decision the
-capture path deferred: an encounter that was captured again keeps its text;
-everything else becomes a pointer plus the summary the summary worker already
-wrote. It runs every `MEM2_CONSOLIDATE_INTERVAL_SECS` and is on unless
+Capture stores the full body and makes the row due for review. On the next worker
+pass the user's graph runs, and it can keep the text, settle at a pointer with the
+title, URL, gist, chunks and vectors intact, or defer the row for another review.
+The worker runs every `MEM2_CONSOLIDATE_INTERVAL_SECS` and is on unless
 `MEM2_CONSOLIDATION=0`.
 
-`seen_count >= 2` is the only retention signal. A duplicate capture or an
-in-place refresh bumps it, so the server needs no client-reported attention
-telemetry. A document with one encounter, a summary and full embedding coverage
-moves to `semantic`; it keeps its chunks, vectors and summary, and loses only the
-body. If the summary or the vectors are not ready, the worker defers
-(`MEM2_CONSOLIDATE_RETRY_SECS`) instead of reducing a document it could no longer
-find. A chunkless document is left alone for the same reason.
+The decision is a per-user graph stored in `consolidation_policy` and edited on
+the **Retention** page. Its node kinds are deliberately few:
 
-Because the window is a deadline rather than a schedule, every new capture
-re-opens it by pushing `consolidate_after` forward. The worker only decides rows
-whose window has actually expired, so a source still in use is never downscaled
-mid-use. Settling a row sets `consolidate_after` to NULL; the partial index
-therefore scans open windows, not the whole archive.
+| node | what it does |
+| --- | --- |
+| `entry` | the single start; runs at every review (the first after capture, and again after each defer) |
+| `domain` | branches on the captured host and its subdomains |
+| `source` | branches on the capture source type |
+| `verbatim` | branches on the capture format: verbatim (chunkless, no index) or prose |
+| `visits` | branches on `seen_count`: at least N captures, or fewer |
+| `age` | branches on whole days since the first or last capture |
+| `model` | asks the decision model one closed question and branches on `keep`, `demote` or `unsure` |
+| `demote` | terminal: settle at `semantic` |
+| `defer` | keep the text and run the graph again after N days |
+
+The built-in default starts with a `verbatim` check: a chunkless capture goes to
+`defer(36500)` (labelled **Hold text**), because there is no index to downscale. A
+prose capture continues to `age(last capture, 7 days) → demote`, with an `else`
+edge to `defer(7 days)`. Age is therefore the retention gate, and it lives in the
+graph rather than in server configuration: there is no separate holding period
+for the server to apply, so the graph cannot disagree with itself. A row reviewed
+before it is seven days old keeps its text and is checked again when the gate
+passes. A `defer` terminal always re-enters at the entry node, so pair it with a
+check that changes over time (age or visit count) or it will defer forever. A
+`demote` decision closes the row permanently. There is no separate "keep forever"
+terminal: holding text is a `defer` with a long delay, which keeps the choice
+visible in the graph and editable later.
+
+`age` can measure from the first capture or the last. The last-capture basis is
+the default, so a recapture moves the row back under the age gate; the
+first-capture basis answers a different question ("how old is this memory?") and
+is stable across re-encounters. The built-in policy uses the last-capture basis
+and does not consult visit frequency.
+
+Edges are named by output handle, so a conditional node must wire every handle
+it exposes. A model node chooses what the model may see: metadata only; metadata
+and the gist; or metadata, gist and a capped body excerpt. Its prompt adds
+guidance to fixed instructions, and its labels stay fixed, so a model cannot
+invent a new action. A model failure or a missing model answers `unsure`; an
+unconnected `unsure` output keeps the text, which is the safe direction.
+
+A user can hold a domain, source type, visit count or age at full text with a
+long `defer`, route verbatim captures explicitly, add a model review, or defer a
+branch, without changing any other document's treatment.
+
+Two safety rules stay outside the graph because they are not preferences:
+
+- A prose row without a gist retries soon; a pointer with no summary is not
+  findable later.
+- A chunkful row without complete vectors retries soon; `semantic` would
+  otherwise leave it with no searchable surface.
+
+A chunkless (verbatim) capture has no gist and no vectors by design, so those
+checks do not apply to it; the graph's `verbatim` node decides instead. It is
+never demoted, even by a graph that wires it to `demote`: a pointer would have no
+full-text row and no vectors, so search could not find it.
+
+Every new capture marks the row due again, and the worker reviews it on the next
+pass; the age node then sees the new last-capture time, so a source still in use
+is never downscaled mid-use. Settling a row sets `consolidate_after` to NULL; a
+policy `defer` sets it to now plus the node's delay. The partial index therefore
+scans pending rows, not the whole archive. Recency re-opens review automatically;
+`seen_count` and both age bases are available to the graph, but the built-in
+policy ignores visit frequency.
 
 ### Two virtual-table rules that cost real debugging time
 
@@ -244,8 +299,8 @@ reason this service fits a 1 GB box (no crawler, no headless browser).
    one transaction together with the idempotency record. A retry after a crash can
    therefore never see half a capture. `verbatim` writes the document row only,
    `word_count = 0` and creates no chunk or FTS row, so it has no search surface.
-   Every real encounter—insert, duplicate or refresh—also opens a new staging
-   window; an idempotent replay does not, because a retried POST is one encounter.
+   Every real encounter—insert, duplicate or refresh—also marks the row due for
+   review; an idempotent replay does not, because a retried POST is one encounter.
 5. `state.wake.notify_one()` when the capture queued new chunks (a replay, a duplicate
    or a verbatim write queued none), so the worker starts a batch immediately instead
    of after its idle poll.
@@ -554,9 +609,9 @@ edge, where the user can see and override it.
 
 **The archive is an index of encounters, not a knowledge base.** Each row keeps
 identity (URL, title, domain, hashes), the gist, and how often and when it was
-seen; full text is a staging asset that consolidation can drop when the encounter
-was not repeated. Search always has a surface to answer with, because a document
-is never reduced without a gist and complete embeddings.
+seen; full text is a temporary asset that a user's retention policy can drop once
+the age check passes. Search always has a surface to answer with, because a
+document is never reduced without a gist and complete embeddings.
 
 The project deliberately does not build a custom memory engine: what looked like
 a large re-implementation turned out to be chunking (~120 lines), an embeddings

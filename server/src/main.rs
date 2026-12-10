@@ -134,26 +134,34 @@ async fn main() -> Result<()> {
         }
     };
 
-    // Capture decisions share the decisions endpoint but have their own, shorter
-    // timeout. The route still exists without a client; it answers degraded and the
-    // extension falls back to its local policy.
-    let decide: Option<Arc<dyn DecisionSource>> = if cfg.capture_decisions != CaptureDecisions::Off
-        && cfg.embeddings_available()
-    {
+    // The decisions endpoint serves two callers: `/decide` for capture and a
+    // `model` node in a user's consolidation policy. Build it once whenever a
+    // key exists, then let each caller decide whether it is enabled.
+    let decision_client: Option<Arc<dyn DecisionSource>> = if cfg.embeddings_available() {
         match DecisionsClient::with_timeout(&cfg, cfg.decide_timeout) {
             Ok(client) => Some(Arc::new(client)),
             Err(e) => {
-                tracing::warn!(error = %e, "could not build the capture-decision client; /decide will answer degraded");
+                tracing::warn!(error = %e, "could not build the decisions client");
                 None
             }
         }
-    } else if cfg.capture_decisions == CaptureDecisions::Off {
-        tracing::info!("capture decisions disabled by MEM2_CAPTURE_DECISIONS");
-        None
     } else {
-        tracing::warn!("OPENAI_API_KEY is not set: capture decisions are disabled");
         None
     };
+
+    let decide: Option<Arc<dyn DecisionSource>> = if cfg.capture_decisions != CaptureDecisions::Off
+    {
+        if decision_client.is_none() {
+            tracing::warn!("OPENAI_API_KEY is not set: capture decisions are disabled");
+        }
+        decision_client.clone()
+    } else {
+        tracing::info!("capture decisions disabled by MEM2_CAPTURE_DECISIONS");
+        None
+    };
+    if decision_client.is_some() {
+        tracing::info!("decision model available for capture and consolidation");
+    }
 
     // Summaries share the key and go through the proxy's chat-completions
     // endpoint. They are a convenience: without a key the service still captures
@@ -176,19 +184,19 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: summaries are disabled");
     }
 
-    // Consolidation is the staging decision: keep the text or reduce the row to
-    // a pointer. It is independent of the key because it only reads capture
-    // counts and moves tiers; a missing summary simply defers the move.
+    // Consolidation is the retention decision: keep the text or reduce the row
+    // to a pointer. The default policy needs no key; a model node simply answers
+    // `unsure` and falls back to its wired unsure edge when none is configured.
     if cfg.consolidation {
         let worker = ConsolidationWorker::new(
             store.clone(),
+            decision_client,
             cfg.consolidate_interval,
             cfg.consolidate_retry,
             shutdown_rx.clone(),
         );
         tokio::spawn(worker.run());
         tracing::info!(
-            staging_secs = cfg.staging.as_secs(),
             interval_secs = cfg.consolidate_interval.as_secs(),
             "consolidation worker started"
         );
