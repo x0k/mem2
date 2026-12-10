@@ -1675,11 +1675,30 @@ impl Store for PostgresStore {
         Ok(Some(target))
     }
 
-    async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
-        let Some((seq, _)) = find_document(&self.pool, user_id, &id).await? else {
+    async fn delete_document(
+        &self,
+        user_id: i64,
+        id: String,
+        expected_seq: Option<i64>,
+    ) -> Result<Option<i64>> {
+        let mut tx = self.pool.begin().await.context("begin delete")?;
+        // Lock the row inside the transaction and compare `seq` there, so a
+        // re-capture cannot slip between the check and the deletes below
+        // (mirrors the SQLite free function and `set_tier`).
+        let seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM document WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("read document for delete")?;
+        let Some(seq) = seq else {
             return Ok(None);
         };
-        let mut tx = self.pool.begin().await.context("begin delete")?;
+        if expected_seq.is_some_and(|expected| expected != seq) {
+            return Ok(None);
+        }
         sqlx::query("DELETE FROM chunk WHERE document_id = $1")
             .bind(&id)
             .execute(&mut *tx)
@@ -2301,16 +2320,6 @@ async fn next_seq(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<i64>
     )
     .fetch_one(&mut **tx)
     .await?)
-}
-
-async fn find_document(pool: &PgPool, user_id: i64, id: &str) -> Result<Option<(i64, String)>> {
-    Ok(
-        sqlx::query_as("SELECT seq, body_hash FROM document WHERE id = $1 AND user_id = $2")
-            .bind(id)
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?,
-    )
 }
 
 async fn find_by_hash(

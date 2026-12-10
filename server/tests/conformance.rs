@@ -439,10 +439,33 @@ async fn conformance(store: Arc<dyn Store>) -> Result<()> {
             .is_empty()
     );
 
+    // A stale expected seq (a re-capture superseded the claimed row) deletes
+    // nothing, while the row's current seq deletes it (the worker's guard).
+    assert!(
+        store
+            .delete_document(
+                alice.id,
+                first.result.id.clone(),
+                Some(refreshed.result.seq + 1),
+            )
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .get_document(alice.id, first.result.id.clone())
+            .await?
+            .is_some()
+    );
+
     // Delete removes the document and its queue work for that user only.
     assert!(
         store
-            .delete_document(alice.id, first.result.id.clone())
+            .delete_document(
+                alice.id,
+                first.result.id.clone(),
+                Some(refreshed.result.seq)
+            )
             .await?
             .is_some()
     );

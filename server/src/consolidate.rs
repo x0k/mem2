@@ -13,7 +13,9 @@
 //!
 //! Two safety rules stay outside the graph, because neither is a preference.
 //! They guard the *settle* outcomes only — the graph always runs first, so a
-//! keep/defer/stub policy is never blocked by a missing gist:
+//! keep/defer/stub policy is never blocked by a missing gist. A `remove`
+//! outcome is not guarded either: it is the explicit forget, and nothing
+//! remains to be found afterwards, gist or no gist:
 //!
 //! - **Never drop text without a gist.** A pointer with no summary and no body
 //!   cannot be found again, which is the one thing the service exists to prevent.
@@ -87,10 +89,12 @@ impl DecisionSource for Budgeted {
 }
 
 /// Whether a settle outcome must wait: the safety rules gate `Demote` and
-/// `Stub` only, never `Keep`/`Defer`, so the policy always gets to speak.
-/// `Demote` needs a gist and complete vectors; `Stub` needs only the gist
-/// (it is the explicit forget, exempt from vector coverage in the tier
-/// layer too). A chunkless row never reaches here with a settle outcome —
+/// `Stub` only, never `Keep`/`Defer`/`Remove`, so the policy always gets to
+/// speak. `Demote` needs a gist and complete vectors; `Stub` needs only the
+/// gist (it is the explicit forget, exempt from vector coverage in the tier
+/// layer too). `Remove` needs neither: it deletes the whole row, so there
+/// is no pointer left that a missing gist or vector could make invisible.
+/// A chunkless row never reaches here with a settle or remove outcome —
 /// `policy::evaluate` keeps it. No I/O, so it can be tested directly.
 pub fn settle_blocked(staged: &Staged, outcome: Outcome) -> bool {
     let gist = staged
@@ -100,7 +104,7 @@ pub fn settle_blocked(staged: &Staged, outcome: Outcome) -> bool {
     match outcome {
         Outcome::Demote => !(gist && staged.chunks > 0 && staged.embedded >= staged.chunks),
         Outcome::Stub => !(gist && staged.chunks > 0),
-        Outcome::Keep | Outcome::Defer { .. } => false,
+        Outcome::Keep | Outcome::Remove | Outcome::Defer { .. } => false,
     }
 }
 
@@ -271,6 +275,29 @@ impl Worker {
                         self.defer(&doc).await?;
                     }
                 },
+                Outcome::Remove => match self
+                    .store
+                    .delete_document(doc.user_id, doc.id.clone(), Some(doc.seq))
+                    .await
+                {
+                    Ok(Some(_)) => {
+                        settled += 1;
+                    }
+                    // The row was superseded (re-captured) or deleted after
+                    // the claim, so this stale decision must not land: the
+                    // expected-seq guard left the fresh row untouched.
+                    Ok(None) => {
+                        tracing::debug!(id = %doc.id, "consolidation superseded; skipping");
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            id = %doc.id,
+                            error = format!("{error:#}"),
+                            "consolidation remove failed; deferring"
+                        );
+                        self.defer(&doc).await?;
+                    }
+                },
                 Outcome::Defer { days } => self.defer_for(&doc, days).await?,
             }
         }
@@ -391,9 +418,12 @@ mod tests {
         doc.summary = None;
         assert!(settle_blocked(&doc, Outcome::Demote));
         assert!(settle_blocked(&doc, Outcome::Stub));
-        // ...but keep/defer are never blocked by the guard.
+        // ...but keep/defer are never blocked by the guard, and neither is
+        // remove: deleting the row leaves no pointer for a missing gist to
+        // make invisible.
         assert!(!settle_blocked(&doc, Outcome::Keep));
         assert!(!settle_blocked(&doc, Outcome::Defer { days: 1 }));
+        assert!(!settle_blocked(&doc, Outcome::Remove));
     }
 
     #[test]
@@ -702,6 +732,109 @@ mod tests {
             .unwrap();
         assert_eq!(due_later.len(), 1);
         assert_eq!(due_later[0].id, gistless.result.id);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tick_removes_a_document_the_graph_routes_to_remove() {
+        use crate::schema::Expect;
+        use crate::sqlite::{SqliteStore, open_in_memory, shared};
+
+        let cfg = Arc::new(
+            crate::config::Config::from_lookup(|key| {
+                [
+                    ("MEM2_TOKEN", "tick-test-token"),
+                    ("EMBED_MODEL", "test-model"),
+                    ("EMBED_DIM", "4"),
+                ]
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_string())
+            })
+            .unwrap(),
+        );
+        let expect = Expect::new("test-model", 4);
+        let store: Arc<dyn Store> =
+            Arc::new(SqliteStore::new(shared(open_in_memory(&expect).unwrap())));
+        let user = store
+            .ensure_user("test".into(), "erin".into(), "Erin".into())
+            .await
+            .unwrap();
+
+        // Every prose document is removed outright; no gist or embeddings
+        // are prepared below, proving remove is not gated on either.
+        let remove_now = graph(
+            vec![
+                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::new("remove", Kind::Remove, 1.0, 0.0),
+            ],
+            vec![edge("entry", policy::ENTRY_OUT, "remove")],
+        );
+        store
+            .save_consolidation_pipeline(user.id, serde_json::to_string(&remove_now).unwrap())
+            .await
+            .unwrap();
+
+        let prose = crate::capture::prepare(
+            &cfg,
+            &crate::capture::Request {
+                body: "A tick memory about quartz.".to_string(),
+                title: Some("Tick".into()),
+                url: Some("https://example.test/remove".into()),
+                source_type: Some("web".into()),
+                external_id: Some("page:remove".into()),
+                processing: None,
+                idempotency_key: None,
+                quality: None,
+            },
+        )
+        .unwrap();
+        let removed = store.capture(cfg.clone(), user.id, prose).await.unwrap();
+
+        // A chunkless verbatim capture never reaches the graph, so the same
+        // remove-everything policy must leave it (and its bytes) alone.
+        let verbatim = crate::capture::prepare(
+            &cfg,
+            &crate::capture::Request {
+                body: "{\"setting\":true}".to_string(),
+                title: Some("Settings".into()),
+                url: Some("https://example.test/settings".into()),
+                source_type: Some("other".into()),
+                external_id: Some("page:settings".into()),
+                processing: Some("verbatim".into()),
+                idempotency_key: None,
+                quality: None,
+            },
+        )
+        .unwrap();
+        let kept = store.capture(cfg.clone(), user.id, verbatim).await.unwrap();
+
+        let (_tx, shutdown_rx) = watch::channel(false);
+        let worker = Worker::new(
+            store.clone(),
+            None,
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            true,
+            shutdown_rx,
+        );
+        // Both rows are processed: the prose row is deleted, the verbatim
+        // row's review is closed as-is.
+        assert_eq!(worker.tick().await.unwrap(), 2);
+
+        assert!(
+            store
+                .get_document(user.id, removed.result.id.clone())
+                .await
+                .unwrap()
+                .is_none(),
+            "the remove outcome deletes the whole document"
+        );
+        let surviving = store
+            .get_document(user.id, kept.result.id.clone())
+            .await
+            .unwrap()
+            .expect("a verbatim capture is never graph-removed");
+        assert_eq!(surviving.storage_tier, StorageTier::Full);
     }
 
     #[tokio::test(flavor = "current_thread")]

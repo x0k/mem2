@@ -464,6 +464,16 @@
                 Exact-phrase search no longer finds it.
               </p>
             {/if}
+          {:else if selectedNode.kind === "remove"}
+            <p class="text-xs leading-5">
+              <span class="text-err font-medium">Terminal and permanent.</span>
+              <span class="text-muted">
+                Deletes the whole document: the row itself, its body, chunks, vectors and gist.
+                Unlike settling, it needs no gist or complete vectors first — wiring a branch here
+                is the explicit decision to forget. Chunkless (verbatim) captures never reach the
+                graph, so they cannot be removed this way; delete those explicitly instead.
+              </span>
+            </p>
           {/if}
         </div>
         {#if !isPinnedNode(selectedNode)}

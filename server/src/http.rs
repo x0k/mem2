@@ -1224,7 +1224,7 @@ async fn delete_document<E: EmbedSource>(
     Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let removed = state.store.delete_document(user.0, id).await?;
+    let removed = state.store.delete_document(user.0, id, None).await?;
     if removed.is_some() {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {

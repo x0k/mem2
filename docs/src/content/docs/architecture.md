@@ -180,7 +180,8 @@ ladder; each step only removes data.
   to `full`, since it writes a new body and a new `seq`.
 
 No route moves a document by hand. Consolidation is the only path down the
-ladder, and deletion is the only explicit user control.
+ladder, and deletion — by explicit user action, or by a `remove` node in the
+graph — is the only way off it entirely.
 
 ### Encounter review and consolidation
 
@@ -205,6 +206,7 @@ the **Retention** page. Its node kinds are deliberately few:
 | `age` | branches on whole days since the first or last capture |
 | `model` | asks the decision model one closed question and branches on `keep`, `demote` or `unsure` |
 | `settle` | terminal: settle at `semantic` (pointer keeps gist and vectors) or at `stub` (chunks and vectors discarded too), per its `settleTo` setting |
+| `remove` | terminal: delete the document entirely — row, body, chunks, vectors and gist; the explicit forget, with no gist/vector guard |
 | `defer` | keep the text and run the graph again after N days |
 
 The built-in default starts at `age(last capture, 7 days) → settle (semantic)`, with an
@@ -234,8 +236,9 @@ before schema v14) read as not readable, so wire that output deliberately.
 A `settle` node's two modes differ only in what survives: `semantic` keeps the
 gist and vectors for semantic search, `stub` keeps title, URL and — when one
 was written before the text went — the gist only.
-Settling is refused for chunkless verbatim captures in either mode, for the
-same reason.
+Settling is refused for chunkless verbatim captures in either mode, and so
+is removing them by graph, for the same reason; explicit deletion through
+the API or UI still works for them.
 
 Edges are named by output handle, so a conditional node must wire every handle
 it exposes. A model node chooses what the model may see: metadata only; metadata
@@ -266,10 +269,19 @@ Two safety rules stay outside the graph because they are not preferences:
 - A chunkful row without complete vectors retries soon; `semantic` would
   otherwise leave it with no searchable surface.
 
+A `remove` node is exempt from both rules: it deletes the row outright, so
+there is no pointer left for a missing gist or incomplete vectors to make
+invisible. Gating removal on a gist would make the explicit forget
+unreachable for exactly the rows (gistless, unembedded) it exists to clear.
+The delete is seq-guarded against the claimed snapshot, like a tier move,
+so a re-capture between claim and decision is never removed on stale
+evidence.
+
 A chunkless (verbatim) capture has no gist and no vectors by design, so those
 checks do not apply to it; the worker settles it without running the graph. It is
-never demoted, even by a graph that wires it to a `settle` node: a pointer would
-have no full-text row and no vectors, so search could not find it.
+never demoted or removed by the graph, even wired to a `settle` or `remove` node:
+a pointer would have no full-text row and no vectors, so search could not find
+it, and verbatim bytes are kept exactly as captured.
 
 Every new capture marks the row due again, and the worker reviews it on the next
 pass; the age node then sees the new last-capture time, so a source still in use

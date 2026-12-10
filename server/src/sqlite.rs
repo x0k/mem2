@@ -1229,9 +1229,17 @@ impl Store for SqliteStore {
         .await
     }
 
-    async fn delete_document(&self, user_id: i64, id: String) -> Result<Option<i64>> {
+    async fn delete_document(
+        &self,
+        user_id: i64,
+        id: String,
+        expected_seq: Option<i64>,
+    ) -> Result<Option<i64>> {
         let db = self.db.clone();
-        sqlite(&db, move |conn| store::delete_document(conn, user_id, &id)).await
+        sqlite(&db, move |conn| {
+            store::delete_document(conn, user_id, &id, expected_seq)
+        })
+        .await
     }
 
     async fn delete_all_documents(&self, user_id: i64) -> Result<u64> {

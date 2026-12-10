@@ -141,8 +141,8 @@ Every document has a `storage_tier`, and the ladder only moves forward:
 
 A document may only leave `full` once every chunk has a vector; otherwise
 consolidation defers it and retries later. A chunkless (`verbatim`) document is
-never demoted for the same reason; the worker settles it as-is without running
-the graph. `GET /documents/{id}` returns `"body": null` once the text
+never demoted or graph-removed for the same reason; the worker settles it
+as-is without running the graph. `GET /documents/{id}` returns `"body": null` once the text
 is gone; `storage_tier` says which case applies.
 
 Consolidation settles a document at `semantic` when the caller's retention graph
@@ -152,8 +152,12 @@ still be found and recognised; only the body is dropped. The default graph
 settles at age seven days, but a domain,
 source type, visit count, age or model review can keep a source at `full`, and a
 `defer` node keeps the text for a later review. A document without a gist or with
-incomplete vectors is left alone rather than made invisible to search. No route
-moves a document by hand; deletion is the only explicit control.
+incomplete vectors is left alone rather than made invisible to search. A branch
+may instead end at a `remove` node, which deletes the document entirely — row,
+body, chunks, vectors and gist — as the explicit forget: it is not gated on a
+gist or complete vectors, because nothing is left to find. No route
+moves a document by hand; deletion (explicit, or via a `remove` node) is the
+only way off the ladder entirely.
 
 ## Retention policy
 
@@ -181,6 +185,7 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `age` | branches on `ageDays` since `ageSince` (`first_capture` or `last_capture`): `match` or `else` |
 | `model` | asks the decision model and branches on `keep`, `demote` or `unsure` |
 | `settle` | terminal: settle at `settleTo` (`semantic`, the default, keeps gist and vectors; `stub` discards chunks and vectors too) |
+| `remove` | terminal: delete the document entirely (row, body, chunks, vectors and gist); the explicit forget, with no gist/vector guard — chunkless `verbatim` captures never reach the graph, so they cannot be removed this way |
 | `defer` | keep the text and run the graph again after `deferDays` |
 
 Nodes are `{"id", "kind", "position", …}` and edges are

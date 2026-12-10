@@ -187,6 +187,25 @@ describe("consolidation policy", () => {
     ).toEqual([]);
   });
 
+  it("offers a remove terminal that deletes the whole document", () => {
+    expect(NODE_GROUPS.flatMap((group) => group.kinds)).toContain("remove");
+    const remove = newNode("remove", { x: 0, y: 0 });
+    expect(remove).toMatchObject({ kind: "remove" });
+    expect(outputsFor(remove)).toEqual([]);
+    expect(nodeSummary(remove)).toBe("nothing survives");
+
+    const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
+    const defer = newNode("defer", { x: 300, y: 100 });
+    // A graph that only removes is valid, and an unreachable remove beside a
+    // defer is inert, like an unused settle.
+    expect(validatePolicy(graph([entry, remove], [edge("entry", ENTRY_OUT, remove.id)]))).toEqual(
+      [],
+    );
+    expect(
+      validatePolicy(graph([entry, defer, remove], [edge("entry", ENTRY_OUT, defer.id)])),
+    ).toEqual([]);
+  });
+
   it("labels the entry output as the start of every review", () => {
     const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
     expect(outputsFor(entry)).toEqual([{ id: ENTRY_OUT, label: "Start review" }]);

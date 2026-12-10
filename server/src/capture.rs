@@ -1217,7 +1217,7 @@ mod tests {
                 ..req_default()
             },
         );
-        store::delete_document(&conn, DEFAULT_USER_ID, &first.id).unwrap();
+        store::delete_document(&conn, DEFAULT_USER_ID, &first.id, None).unwrap();
         let again = capture_one(
             &mut conn,
             &Request {
@@ -1286,7 +1286,7 @@ mod tests {
             "another user's id must look missing"
         );
         assert!(
-            store::delete_document(&conn, alice.id, &b.id)
+            store::delete_document(&conn, alice.id, &b.id, None)
                 .unwrap()
                 .is_none()
         );
