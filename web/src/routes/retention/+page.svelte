@@ -108,7 +108,7 @@
 
   async function reset(): Promise<void> {
     const confirmed = await askConfirm(
-      "Drop this policy and return to the built-in default: hold verbatim captures, and demote prose once it is seven days old.",
+      "Drop this policy and return to the automatic rules: verbatim captures are held in full, and other pages are demoted to a pointer once they are seven days old.",
       { title: "Reset retention policy", confirmLabel: "Reset policy" },
     );
     if (!confirmed) return;
@@ -119,7 +119,7 @@
       const body = await api<PolicyResponse>("/consolidation", { method: "DELETE" });
       apply(body.pipeline);
       custom = body.custom;
-      status = "Built-in default restored.";
+      status = "Back to the automatic rules.";
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
     } finally {
@@ -138,8 +138,11 @@
         "rounded-full border px-2.5 py-1 text-[11px] font-semibold",
         custom ? "border-accent/40 bg-accent-soft text-ink" : "border-line text-muted",
       ].join(" ")}
+      title={custom
+        ? "Your saved graph is stored on the server and is the one being applied."
+        : "You have not saved any changes, so the server applies its automatic rules."}
     >
-      {custom ? "Custom policy" : "Built-in default"}
+      {custom ? "Using your saved rules" : "Using automatic rules"}
     </span>
     {#if dirty}
       <span
