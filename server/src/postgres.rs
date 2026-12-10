@@ -23,10 +23,9 @@ use crate::schema::{
 };
 use crate::search::{ChunkMatch, DocMeta, Filters, SearchRequest, TextRow};
 use crate::store::{
-    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob,
-    RetentionRule, RetentionRuleDraft, Session, Tag, TagCount, User,
+    self, ApiKey, Counts, Doc, DocBody, NewApiKey, NewSession, PendingChunk, PendingJob, Session,
+    Staged, User,
 };
-use crate::taxonomy::{self, TagKind, TagVariant};
 use crate::tier::{self, StorageTier, TierError};
 use crate::vec::Match as VectorMatch;
 
@@ -51,64 +50,46 @@ impl PostgresStore {
     }
 }
 
-/// Claims the one-time default policy for a user and inserts it. The claim is a
-/// single conditional update, so two concurrent first requests cannot both seed.
-/// A failed insert releases the claim so the next request can retry.
-async fn seed_retention_if_needed(pool: &PgPool, user_id: i64) -> Result<()> {
-    let claimed: Option<i64> = sqlx::query_scalar(
-        "UPDATE \"user\" SET retention_seeded = true
-         WHERE id = $1 AND retention_seeded = false
-         RETURNING id",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .context("claim retention seed")?;
-    if claimed.is_none() {
-        return Ok(());
-    }
-    // An upgraded archive may already have hand-written rules. Keep them: the
-    // starter policy is for users who never configured retention, not a reset.
-    let has_rules: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM retention_rule WHERE user_id = $1)")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await
-            .context("check retention rules before seeding")?;
-    if has_rules {
-        return Ok(());
-    }
-
-    let now = crate::time::now_iso();
-    for draft in crate::retention::default_rules() {
-        let filters =
-            serde_json::to_string(&draft.filters).context("serialize default rule filters")?;
-        let result = sqlx::query(
-            "INSERT INTO retention_rule
-               (id, user_id, name, after_days, target_tier, filters, enabled, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(uuid::Uuid::now_v7().to_string())
-        .bind(user_id)
-        .bind(&draft.name)
-        .bind(draft.after_days)
-        .bind(draft.target_tier.as_str())
-        .bind(filters)
-        .bind(draft.enabled)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .with_context(|| format!("insert default retention rule {}", draft.name));
-        if let Err(error) = result {
-            let _ = sqlx::query("UPDATE \"user\" SET retention_seeded = false WHERE id = $1")
-                .bind(user_id)
-                .execute(pool)
-                .await;
-            return Err(error);
+/// Historical migration helper: normalises a former manual tag into a topic
+/// label. The live topic machinery is gone; this remains so schema-2 databases
+/// still upgrade correctly.
+fn migrate_label(raw: &str) -> Option<String> {
+    let mut label = String::new();
+    for c in raw.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        let c = if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '-'
+        };
+        if label.len() == 32 {
+            break;
         }
+        label.push(c);
     }
-    Ok(())
+    let label = label.trim_matches('-');
+    (!label.is_empty()).then(|| label.to_string())
 }
+
+const MIGRATE_MAX_TOPICS: i64 = 12;
+
+const MIGRATE_DURABILITIES: &[(&str, &str)] = &[
+    ("evergreen", "reference material worth keeping indefinitely"),
+    (
+        "ephemeral",
+        "news, an announcement, a sale, or a temporary update",
+    ),
+];
+
+const MIGRATE_LANGUAGES: &[(&str, &str)] = &[
+    ("english", "English"),
+    ("german", "German"),
+    ("french", "French"),
+    ("spanish", "Spanish"),
+    ("russian", "Russian"),
+    ("chinese", "Chinese"),
+    ("other", "any other language"),
+];
 
 /// Connects, migrates and validates a Postgres database.
 pub async fn connect(url: &str, expect: &Expect) -> Result<PostgresStore> {
@@ -150,7 +131,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -248,7 +229,7 @@ async fn apply_migration(
                 let document_id: String = row.try_get("document_id")?;
                 let raw: String = row.try_get("label")?;
                 let created_at: String = row.try_get("created_at")?;
-                let Some(label) = crate::config::normalize_topic_label(&raw) else {
+                let Some(label) = migrate_label(&raw) else {
                     continue;
                 };
                 sqlx::query(
@@ -262,7 +243,7 @@ async fn apply_migration(
                 .await
                 .context("convert manual tag")?;
                 let next = positions.entry(user_id).or_insert(0);
-                if *next >= crate::config::MAX_TOPICS as i64 {
+                if *next >= MIGRATE_MAX_TOPICS {
                     continue;
                 }
                 let added = sqlx::query(
@@ -330,46 +311,73 @@ async fn apply_migration(
                 .fetch_all(&mut **tx)
                 .await
                 .context("read topics to migrate")?;
-                let topics: Vec<crate::config::Topic> = rows
+                let topics: Vec<(String, String)> = rows
                     .into_iter()
-                    .map(|row| {
-                        Ok(crate::config::Topic {
-                            label: row.try_get("label")?,
-                            description: row.try_get("description")?,
-                        })
-                    })
+                    .map(|row| Ok((row.try_get("label")?, row.try_get("description")?)))
                     .collect::<Result<Vec<_>>>()?;
 
-                let kinds = crate::taxonomy::default_tag_kinds(&topics);
-                for (position, kind) in kinds.iter().enumerate() {
+                let topic_instructions = if topics.iter().any(|(label, _)| label == "other") {
+                    "Choose the single main topic of this captured text. Pick the closest label; use `other` only when none of the topics fit."
+                } else {
+                    "Choose the single main topic of this captured text. Pick the closest label."
+                };
+                // The tuple is (kind, title, instructions, required, variants); a
+                // named struct would not make the migration clearer.
+                #[allow(clippy::type_complexity)]
+                let kinds: Vec<(&str, &str, &str, bool, Vec<(String, String)>)> = vec![
+                    ("topic", "Topic", topic_instructions, true, topics.clone()),
+                    (
+                        "durability",
+                        "Durability",
+                        "Is this timeless reference material, or a passing update that will be stale soon?",
+                        false,
+                        MIGRATE_DURABILITIES
+                            .iter()
+                            .map(|(l, d)| (l.to_string(), d.to_string()))
+                            .collect(),
+                    ),
+                    (
+                        "language",
+                        "Language",
+                        "Which language is the text mainly written in?",
+                        false,
+                        MIGRATE_LANGUAGES
+                            .iter()
+                            .map(|(l, d)| (l.to_string(), d.to_string()))
+                            .collect(),
+                    ),
+                ];
+                for (position, (kind, title, instructions, required, variants)) in
+                    kinds.iter().enumerate()
+                {
                     sqlx::query(
                         "INSERT INTO user_tag_kind
                            (user_id, kind, title, instructions, required, position)
                          VALUES ($1, $2, $3, $4, $5, $6)",
                     )
                     .bind(user_id)
-                    .bind(&kind.kind)
-                    .bind(&kind.title)
-                    .bind(&kind.instructions)
-                    .bind(kind.required)
+                    .bind(kind)
+                    .bind(title)
+                    .bind(instructions)
+                    .bind(required)
                     .bind(position as i32)
                     .execute(&mut **tx)
                     .await
-                    .with_context(|| format!("migrate kind {}", kind.kind))?;
-                    for (variant_position, variant) in kind.variants.iter().enumerate() {
+                    .with_context(|| format!("migrate kind {kind}"))?;
+                    for (variant_position, (label, description)) in variants.iter().enumerate() {
                         sqlx::query(
                             "INSERT INTO user_tag_variant
                                (user_id, kind, label, description, position)
                              VALUES ($1, $2, $3, $4, $5)",
                         )
                         .bind(user_id)
-                        .bind(&kind.kind)
-                        .bind(&variant.label)
-                        .bind(&variant.description)
+                        .bind(kind)
+                        .bind(label)
+                        .bind(description)
                         .bind(variant_position as i32)
                         .execute(&mut **tx)
                         .await
-                        .with_context(|| format!("migrate variant {}", variant.label))?;
+                        .with_context(|| format!("migrate variant {label}"))?;
                     }
                 }
             }
@@ -486,6 +494,134 @@ async fn apply_migration(
             .execute(&mut **tx)
             .await
             .context("add document summaries")?;
+        }
+        10 => {
+            // Encounter tracking. See the SQLite migration for the policy; the
+            // columns and the event table are the same shape.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN seen_count bigint NOT NULL DEFAULT 1;
+                 ALTER TABLE document ADD COLUMN last_seen_at text;
+                 UPDATE document SET last_seen_at = captured_at;
+                 ALTER TABLE document ADD COLUMN consolidate_after text;
+                 CREATE INDEX document_consolidate ON document (consolidate_after)
+                   WHERE consolidate_after IS NOT NULL;
+                 CREATE TABLE document_event (
+                   document_id text NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+                   kind        text NOT NULL,
+                   PRIMARY KEY (document_id, kind)
+                 );",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add encounter tracking")?;
+        }
+        11 => {
+            // Retire tagging, taxonomy and retention. Rows still holding a
+            // gzipped body return to `full`: the body and the chunk text are
+            // restored (the trigram index follows `body`), then the tag and
+            // retention tables and seed markers are dropped.
+            let archived = sqlx::query(
+                "SELECT id, body_z FROM document
+                 WHERE storage_tier = 'archived'",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read archived documents")?;
+            for row in archived {
+                let id: String = row.try_get("id")?;
+                // Parity with SQLite: a NULL body_z restores as an empty
+                // body at `full` rather than stranding the row at the
+                // retired `archived` tier.
+                let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
+                let body = match body_z.as_deref() {
+                    Some(bytes) => crate::tier::decompress(bytes)?,
+                    None => String::new(),
+                };
+                sqlx::query("UPDATE document SET body = $2, storage_tier = 'full' WHERE id = $1")
+                    .bind(&id)
+                    .bind(&body)
+                    .execute(&mut **tx)
+                    .await
+                    .context("restore archived document")?;
+                sqlx::query(
+                    "UPDATE chunk SET text = substring($2 from start + 1 for length)
+                     WHERE document_id = $1",
+                )
+                .bind(&id)
+                .bind(&body)
+                .execute(&mut **tx)
+                .await
+                .context("restore archived chunk text")?;
+            }
+
+            sqlx::raw_sql(
+                "DELETE FROM document_job WHERE kind = 'tag';
+                 DROP TABLE IF EXISTS document_tag;
+                 DROP TABLE IF EXISTS user_tag_variant;
+                 DROP TABLE IF EXISTS user_tag_kind;
+                 DROP TABLE IF EXISTS user_topic;
+                 DROP TABLE IF EXISTS retention_rule;
+                 DROP INDEX IF EXISTS document_tag_label;
+                 DROP INDEX IF EXISTS document_tier;
+                 ALTER TABLE document DROP COLUMN body_z;
+                 ALTER TABLE \"user\" DROP COLUMN retention_seeded;
+                 ALTER TABLE \"user\" DROP COLUMN taxonomy_seeded;
+                 ALTER TABLE \"user\" DROP COLUMN topics_seeded;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("drop tagging and retention structures")?;
+        }
+        12 => {
+            // Consolidation counts captures, not client-reported signals.
+            sqlx::raw_sql("DROP TABLE IF EXISTS document_event;")
+                .execute(&mut **tx)
+                .await
+                .context("drop attention events")?;
+        }
+        13 => {
+            // The per-user consolidation graph. (Schema v15 supersedes the
+            // original missing-row-means-default convention.)
+            sqlx::raw_sql(
+                "CREATE TABLE consolidation_policy (
+                   user_id    bigint NOT NULL PRIMARY KEY
+                              REFERENCES \"user\" (id) ON DELETE CASCADE,
+                   pipeline   text   NOT NULL,
+                   updated_at text   NOT NULL
+                 );",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("create consolidation_policy")?;
+        }
+        14 => {
+            // The readability numbers the extension computed in the page.
+            // `NULL` means the capture carried none.
+            sqlx::raw_sql(
+                "ALTER TABLE document ADD COLUMN quality_root text;
+                 ALTER TABLE document ADD COLUMN quality_chars bigint;
+                 ALTER TABLE document ADD COLUMN quality_link_density double precision;
+                 ALTER TABLE document ADD COLUMN quality_paragraphs bigint;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("add capture quality numbers")?;
+        }
+        15 => {
+            // Every user gets a stored policy row, seeded with the built-in
+            // default (see the sqlite migration with the same number).
+            let default = serde_json::to_string(&crate::policy::default_pipeline())
+                .context("serialise the default consolidation policy")?;
+            sqlx::query(
+                "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+                 SELECT id, $1, $2 FROM \"user\"
+                 WHERE id NOT IN (SELECT user_id FROM consolidation_policy)",
+            )
+            .bind(default)
+            .bind(crate::time::now_iso())
+            .execute(&mut **tx)
+            .await
+            .context("seed consolidation policies for existing users")?;
         }
         other => bail!("unknown migration {other}"),
     }
@@ -889,7 +1025,7 @@ impl Store for PostgresStore {
             "INSERT INTO \"user\" (issuer, subject, display_name, created_at)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (issuer, subject) DO UPDATE SET display_name = EXCLUDED.display_name
-             RETURNING id, display_name, retention_seeded",
+             RETURNING id, display_name",
         )
         .bind(&issuer)
         .bind(&subject)
@@ -899,11 +1035,20 @@ impl Store for PostgresStore {
         .await
         .context("ensure user")?;
         let id: i64 = row.try_get("id")?;
-        // A first login materialises the starter retention policy too, so the
-        // archive begins maintaining itself without a visit to the retention page.
-        if !row.try_get::<bool, _>("retention_seeded")? {
-            seed_retention_if_needed(&self.pool, id).await?;
-        }
+        // Every user has a policy row, seeded with the built-in default.
+        let default = serde_json::to_string(&crate::policy::default_pipeline())
+            .context("serialise the default consolidation policy")?;
+        sqlx::query(
+            "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(default)
+        .bind(crate::time::now_iso())
+        .execute(&self.pool)
+        .await
+        .context("seed consolidation policy")?;
         Ok(User {
             id,
             issuer,
@@ -1108,6 +1253,7 @@ impl Store for PostgresStore {
         prepared: Prepared,
     ) -> Result<CaptureOutcome> {
         let mut tx = self.pool.begin().await.context("begin capture")?;
+        let consolidate_after = crate::time::now_iso();
 
         if let Some(key) = prepared.idempotency_key.as_deref() {
             if let Some((document_id, response)) = sqlx::query_as::<_, (String, String)>(
@@ -1146,6 +1292,7 @@ impl Store for PostgresStore {
                 find_by_external_id(&mut tx, user_id, external_id).await?
             {
                 if stored_hash == prepared.body_hash {
+                    mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
                     let result =
                         stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ExternalId)
                             .await?;
@@ -1166,7 +1313,16 @@ impl Store for PostgresStore {
                 let chunks = prepared.chunks(&cfg)?;
                 delete_document_rows(&mut tx, &id).await?;
                 let new_seq = next_seq(&mut tx).await?;
-                insert_rows(&mut tx, &id, new_seq, user_id, &prepared, &chunks).await?;
+                insert_rows(
+                    &mut tx,
+                    &id,
+                    new_seq,
+                    user_id,
+                    &prepared,
+                    &chunks,
+                    &consolidate_after,
+                )
+                .await?;
                 let result = crate::store::CaptureResult {
                     id: id.clone(),
                     seq: new_seq,
@@ -1191,6 +1347,7 @@ impl Store for PostgresStore {
 
         if prepared.external_id.is_none() {
             if let Some((id, _seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
+                mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
                 let result =
                     stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ContentHash)
                         .await?;
@@ -1212,7 +1369,16 @@ impl Store for PostgresStore {
         let chunks = prepared.chunks(&cfg)?;
         let id = uuid::Uuid::now_v7().to_string();
         let seq = next_seq(&mut tx).await?;
-        insert_rows(&mut tx, &id, seq, user_id, &prepared, &chunks).await?;
+        insert_rows(
+            &mut tx,
+            &id,
+            seq,
+            user_id,
+            &prepared,
+            &chunks,
+            &consolidate_after,
+        )
+        .await?;
         let result = crate::store::CaptureResult {
             id: id.clone(),
             seq,
@@ -1241,8 +1407,6 @@ impl Store for PostgresStore {
         offset: i64,
         filters: Filters,
     ) -> Result<Vec<Doc>> {
-        let tags = (!filters.tags.is_empty()).then(|| filters.tags.clone());
-        let all_tags = filters.tag_mode == crate::search::TagMode::All;
         let rows = sqlx::query(
             "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                     d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
@@ -1253,26 +1417,15 @@ impl Store for PostgresStore {
                AND ($3::text IS NULL OR lower(d.source_type) = $3)
                AND ($4::text IS NULL OR d.captured_at >= $4)
                AND ($5::text IS NULL OR d.captured_at <= $5)
-               AND ($6::text[] IS NULL OR
-                    CASE WHEN $7::boolean THEN
-                      (SELECT count(DISTINCT lower(t.label)) FROM document_tag t
-                       WHERE t.document_id = d.id AND lower(t.label) = ANY($6))
-                        = cardinality($6)
-                    ELSE
-                      EXISTS (SELECT 1 FROM document_tag t
-                              WHERE t.document_id = d.id AND lower(t.label) = ANY($6))
-                    END)
-               AND ($8::text IS NULL OR d.external_id = $8)
-               AND ($9::text IS NULL OR d.url = $9)
-             ORDER BY d.seq DESC LIMIT $10 OFFSET $11",
+               AND ($6::text IS NULL OR d.external_id = $6)
+               AND ($7::text IS NULL OR d.url = $7)
+             ORDER BY d.seq DESC LIMIT $8 OFFSET $9",
         )
         .bind(user_id)
         .bind(filters.domain)
         .bind(filters.source_type)
         .bind(filters.since)
         .bind(filters.until)
-        .bind(tags)
-        .bind(all_tags)
         .bind(filters.external_id)
         .bind(filters.url)
         .bind(limit)
@@ -1280,21 +1433,12 @@ impl Store for PostgresStore {
         .fetch_all(&self.pool)
         .await
         .context("list documents")?;
-        let mut docs = rows
-            .into_iter()
-            .map(doc_from_row)
-            .collect::<Result<Vec<_>>>()?;
-        let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
-        let mut tags = tags_for(&self.pool, user_id, &ids).await?;
-        for doc in &mut docs {
-            doc.tags = tags.remove(&doc.id).unwrap_or_default();
-        }
-        Ok(docs)
+        rows.into_iter().map(doc_from_row).collect()
     }
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
         let row = sqlx::query(
-            "SELECT id, seq, body, body_z, storage_tier, title, url, external_id, domain,
+            "SELECT id, seq, body, storage_tier, title, url, external_id, domain,
                     source_type, captured_at, updated_at, word_count, chunk_count, embedded_count,
                     summary
              FROM document WHERE id = $1 AND user_id = $2",
@@ -1304,13 +1448,7 @@ impl Store for PostgresStore {
         .fetch_optional(&self.pool)
         .await
         .context("look up document")?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let mut doc_body = doc_body_from_row(row)?;
-        let mut tags = tags_for(&self.pool, user_id, std::slice::from_ref(&id)).await?;
-        doc_body.tags = tags.remove(&id).unwrap_or_default();
-        Ok(Some(doc_body))
+        row.map(doc_body_from_row).transpose()
     }
 
     async fn set_tier(
@@ -1318,13 +1456,14 @@ impl Store for PostgresStore {
         user_id: i64,
         id: String,
         target: StorageTier,
+        expected_seq: Option<i64>,
     ) -> Result<Option<StorageTier>> {
         let mut tx = self.pool.begin().await.context("begin tier change")?;
         // Lock the row for the whole move: a concurrent capture (which also
         // updates `document`) or a second tier change must not interleave with
         // the coverage check and make the stored tier disagree with its rows.
         let row = sqlx::query(
-            "SELECT seq, body, body_z, storage_tier FROM document
+            "SELECT seq, storage_tier, summary FROM document
              WHERE id = $1 AND user_id = $2
              FOR UPDATE",
         )
@@ -1337,9 +1476,13 @@ impl Store for PostgresStore {
             return Ok(None);
         };
         let seq: i64 = row.try_get("seq")?;
-        let body: String = row.try_get("body")?;
-        let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
         let raw_tier: String = row.try_get("storage_tier")?;
+        let summary: Option<String> = row.try_get("summary")?;
+        // A consolidation decision taken on an older snapshot must not move
+        // a body a re-capture has since replaced.
+        if expected_seq.is_some_and(|expected| expected != seq) {
+            return Ok(None);
+        }
         let from = StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full);
         if from == target {
             return Ok(Some(from));
@@ -1348,76 +1491,44 @@ impl Store for PostgresStore {
             return Err(TierError::Irreversible { from, to: target }.into());
         }
 
-        if target == StorageTier::Archived || target == StorageTier::Semantic {
+        // `semantic` makes the document invisible to full text search. Only allow
+        // it when the semantic leg covers every chunk; otherwise the document
+        // would have no searchable surface left. `stub` is exempt: it is the
+        // explicit "forget the content" move.
+        if target == StorageTier::Semantic {
             let chunks: i64 =
                 sqlx::query_scalar("SELECT count(*)::bigint FROM chunk WHERE document_id = $1")
                     .bind(&id)
                     .fetch_one(&mut *tx)
                     .await
                     .context("count chunks")?;
-            if target == StorageTier::Semantic && chunks == 0 {
+            if chunks == 0 {
                 return Err(TierError::NoChunks.into());
             }
-            if chunks > 0 {
-                let embedded: i64 = sqlx::query_scalar(
-                    "SELECT count(*)::bigint FROM chunk_vec WHERE document_seq = $1",
-                )
-                .bind(seq)
-                .fetch_one(&mut *tx)
-                .await
-                .context("count embedded chunks")?;
-                if embedded < chunks {
-                    return Err(TierError::NotEmbedded { embedded, chunks }.into());
-                }
+            let embedded: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM chunk_vec WHERE document_seq = $1",
+            )
+            .bind(seq)
+            .fetch_one(&mut *tx)
+            .await
+            .context("count embedded chunks")?;
+            if embedded < chunks {
+                return Err(TierError::NotEmbedded { embedded, chunks }.into());
+            }
+            // Defense in depth for the worker's gist guard, rechecked live
+            // under the row lock (see the SQLite `set_tier`).
+            if summary.as_deref().is_none_or(|gist| gist.trim().is_empty()) {
+                return Err(TierError::NoSummary.into());
             }
         }
 
-        let body = tier::visible_body(&body, body_z.as_deref())?;
         match target {
             StorageTier::Full => {
-                let body = body.context("archived document has no body to restore")?;
-                sqlx::query(
-                    "UPDATE document SET body = $2, body_z = NULL, storage_tier = 'full'
-                     WHERE id = $1 AND user_id = $3",
-                )
-                .bind(&id)
-                .bind(&body)
-                .bind(user_id)
-                .execute(&mut *tx)
-                .await
-                .context("restore document body")?;
-                sqlx::query(
-                    "UPDATE chunk SET text = substr($2, start + 1, length)
-                     WHERE document_id = $1",
-                )
-                .bind(&id)
-                .bind(&body)
-                .execute(&mut *tx)
-                .await
-                .context("restore chunk text")?;
-            }
-            StorageTier::Archived => {
-                let body = body.context("document has no body to archive")?;
-                let compressed = tier::compress(&body)?;
-                sqlx::query(
-                    "UPDATE document SET body = '', body_z = $2, storage_tier = 'archived'
-                     WHERE id = $1 AND user_id = $3",
-                )
-                .bind(&id)
-                .bind(compressed)
-                .bind(user_id)
-                .execute(&mut *tx)
-                .await
-                .context("archive document body")?;
-                sqlx::query("UPDATE chunk SET text = '' WHERE document_id = $1")
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await
-                    .context("blank chunk text")?;
+                // Unreachable: the ladder never moves backwards.
             }
             StorageTier::Semantic => {
                 sqlx::query(
-                    "UPDATE document SET body = '', body_z = NULL, storage_tier = 'semantic'
+                    "UPDATE document SET body = '', storage_tier = 'semantic'
                      WHERE id = $1 AND user_id = $2",
                 )
                 .bind(&id)
@@ -1434,7 +1545,7 @@ impl Store for PostgresStore {
             StorageTier::Stub => {
                 // The chunks are gone, so the counts describe nothing.
                 sqlx::query(
-                    "UPDATE document SET body = '', body_z = NULL, storage_tier = 'stub',
+                    "UPDATE document SET body = '', storage_tier = 'stub',
                                          chunk_count = 0, embedded_count = 0
                      WHERE id = $1 AND user_id = $2",
                 )
@@ -1548,193 +1659,107 @@ impl Store for PostgresStore {
         Ok(n)
     }
 
-    async fn retention_users(&self) -> Result<Vec<i64>> {
-        sqlx::query_scalar("SELECT DISTINCT user_id FROM retention_rule WHERE enabled")
-            .fetch_all(&self.pool)
-            .await
-            .context("read retention owners")
-    }
-
-    async fn list_retention_rules(&self, user_id: i64) -> Result<Vec<RetentionRule>> {
-        let rows = sqlx::query(
-            "SELECT id, name, after_days, target_tier, filters, enabled
-             FROM retention_rule WHERE user_id = $1
-             ORDER BY after_days, name",
-        )
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await
-        .context("list retention rules")?;
-        rows.into_iter()
-            .map(|row| {
-                let raw_tier: String = row.try_get("target_tier")?;
-                let raw_filters: String = row.try_get("filters")?;
-                Ok(RetentionRule {
-                    id: row.try_get("id")?,
-                    name: row.try_get("name")?,
-                    after_days: row.try_get("after_days")?,
-                    target_tier: StorageTier::parse(&raw_tier).unwrap_or(StorageTier::Full),
-                    filters: serde_json::from_str(&raw_filters).unwrap_or_default(),
-                    enabled: row.try_get("enabled")?,
-                })
-            })
-            .collect()
-    }
-
-    async fn replace_retention_rules(
-        &self,
-        user_id: i64,
-        drafts: Vec<RetentionRuleDraft>,
-    ) -> Result<Vec<RetentionRule>> {
-        let mut tx = self.pool.begin().await.context("begin retention replace")?;
-        // Only an id this user already owns may survive the replacement.
-        let existing: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM retention_rule WHERE user_id = $1")
-                .bind(user_id)
-                .fetch_all(&mut *tx)
-                .await
-                .context("read existing rule ids")?;
-        sqlx::query("DELETE FROM retention_rule WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .context("clear retention rules")?;
-        let now = crate::time::now_iso();
-        // A repeated id would hit the primary key; treat it as a new rule.
-        let mut kept = std::collections::HashSet::new();
-        for draft in drafts {
-            let id = draft
-                .id
-                .filter(|id| existing.contains(id) && kept.insert(id.clone()))
-                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-            let filters =
-                serde_json::to_string(&draft.filters).context("serialize rule filters")?;
-            sqlx::query(
-                "INSERT INTO retention_rule
-                   (id, user_id, name, after_days, target_tier, filters, enabled, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            )
-            .bind(id)
-            .bind(user_id)
-            .bind(&draft.name)
-            .bind(draft.after_days)
-            .bind(draft.target_tier.as_str())
-            .bind(filters)
-            .bind(draft.enabled)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("insert retention rule {}", draft.name))?;
-        }
-        tx.commit().await.context("commit retention replace")?;
-        self.list_retention_rules(user_id).await
-    }
-
     async fn counts(&self) -> Result<Counts> {
         counts(&self.pool).await
     }
 
-    async fn list_tags(&self, user_id: i64) -> Result<Vec<TagCount>> {
+    async fn claim_consolidation(&self, limit: usize, now: String) -> Result<Vec<Staged>> {
         let rows = sqlx::query(
-            "SELECT t.kind, t.label, count(*)::bigint AS n
-             FROM document_tag t JOIN document d ON d.id = t.document_id
-             WHERE d.user_id = $1
-             GROUP BY t.kind, t.label ORDER BY t.kind, n DESC, t.label",
+            "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
+                    d.source_type, d.captured_at, d.last_seen_at, d.word_count, d.summary,
+                    left(d.body, $3::int) AS body_excerpt,
+                    d.chunk_count, d.embedded_count, d.storage_tier,
+                    d.quality_root, d.quality_chars, d.quality_link_density,
+                    d.quality_paragraphs, d.seq, d.consolidate_after
+               FROM document d
+              WHERE d.consolidate_after IS NOT NULL
+                AND d.consolidate_after <= $1
+              ORDER BY d.consolidate_after, d.seq
+              LIMIT $2",
         )
-        .bind(user_id)
+        .bind(&now)
+        .bind(limit as i64)
+        .bind(crate::store::CONSOLIDATION_EXCERPT_CHARS as i64)
         .fetch_all(&self.pool)
         .await
-        .context("list tags")?;
+        .context("claim consolidation")?;
         rows.into_iter()
             .map(|row| {
-                Ok(TagCount {
-                    kind: row.try_get("kind")?,
-                    label: row.try_get("label")?,
-                    count: row.try_get("n")?,
+                let tier: String = row.try_get("storage_tier")?;
+                Ok(Staged {
+                    id: row.try_get("id")?,
+                    user_id: row.try_get("user_id")?,
+                    seq: row.try_get("seq")?,
+                    consolidate_after: row.try_get("consolidate_after")?,
+                    seen_count: row.try_get("seen_count")?,
+                    title: row.try_get("title")?,
+                    url: row.try_get("url")?,
+                    domain: row.try_get("domain")?,
+                    source_type: row.try_get("source_type")?,
+                    captured_at: row.try_get("captured_at")?,
+                    last_seen_at: row.try_get("last_seen_at")?,
+                    word_count: row.try_get("word_count")?,
+                    summary: row.try_get("summary")?,
+                    body_excerpt: row.try_get("body_excerpt")?,
+                    chunks: row.try_get("chunk_count")?,
+                    embedded: row.try_get("embedded_count")?,
+                    storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
+                    quality_root: row.try_get("quality_root")?,
+                    quality_chars: row.try_get("quality_chars")?,
+                    quality_link_density: row.try_get("quality_link_density")?,
+                    quality_paragraphs: row.try_get("quality_paragraphs")?,
                 })
             })
             .collect()
     }
 
-    async fn tags_for(&self, user_id: i64, ids: Vec<String>) -> Result<HashMap<String, Vec<Tag>>> {
-        tags_for(&self.pool, user_id, &ids).await
-    }
-
-    async fn list_tag_kinds(&self, user_id: i64, defaults: Vec<TagKind>) -> Result<Vec<TagKind>> {
-        let seeded: bool = sqlx::query_scalar("SELECT taxonomy_seeded FROM \"user\" WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(&self.pool)
-            .await
-            .context("read taxonomy seed marker")?
-            .unwrap_or(false);
-        let existing = query_tag_kinds(&self.pool, user_id).await?;
-        if seeded && !existing.is_empty() {
-            return Ok(existing);
-        }
-
-        let kinds = taxonomy::seed_kinds(existing, &defaults, seeded);
-        write_tag_kinds(&self.pool, user_id, &kinds).await?;
-        Ok(kinds)
-    }
-
-    async fn replace_tag_kinds(&self, user_id: i64, kinds: Vec<TagKind>) -> Result<Vec<TagKind>> {
-        write_tag_kinds(&self.pool, user_id, &kinds).await?;
-        query_tag_kinds(&self.pool, user_id).await
-    }
-
-    async fn rename_tag(
+    async fn schedule_consolidation(
         &self,
-        user_id: i64,
-        kind: String,
-        from: String,
-        to: String,
-    ) -> Result<u64> {
-        if from == to {
-            return Ok(0);
-        }
-        let mut tx = self.pool.begin().await.context("begin tag rename")?;
-        sqlx::query(
-            "DELETE FROM document_tag t USING document d
-             WHERE t.document_id = d.id AND d.user_id = $1
-               AND t.kind = $2 AND t.label = $3",
+        document_id: String,
+        until: Option<String>,
+        expected_after: Option<String>,
+        expected_seq: i64,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE document SET consolidate_after = $2
+              WHERE id = $1 AND seq = $3
+                AND consolidate_after IS NOT DISTINCT FROM $4",
         )
-        .bind(user_id)
-        .bind(&kind)
-        .bind(&to)
-        .execute(&mut *tx)
-        .await
-        .context("clear renamed tag target")?;
-        let changed = sqlx::query(
-            "UPDATE document_tag t SET label = $3 FROM document d
-             WHERE t.document_id = d.id AND d.user_id = $1
-               AND t.kind = $2 AND t.label = $4",
-        )
-        .bind(user_id)
-        .bind(&kind)
-        .bind(&to)
-        .bind(&from)
-        .execute(&mut *tx)
-        .await
-        .context("rename tag")?
-        .rows_affected();
-        tx.commit().await.context("commit tag rename")?;
-        Ok(changed)
-    }
-
-    async fn delete_tag(&self, user_id: i64, kind: String, label: String) -> Result<u64> {
-        let changed = sqlx::query(
-            "DELETE FROM document_tag t USING document d
-             WHERE t.document_id = d.id AND d.user_id = $1
-               AND t.kind = $2 AND t.label = $3",
-        )
-        .bind(user_id)
-        .bind(&kind)
-        .bind(&label)
+        .bind(&document_id)
+        .bind(until)
+        .bind(expected_seq)
+        .bind(expected_after)
         .execute(&self.pool)
         .await
-        .context("delete tag")?
-        .rows_affected();
-        Ok(changed)
+        .context("schedule consolidation")?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn consolidation_pipeline(&self, user_id: i64) -> Result<Option<String>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT pipeline FROM consolidation_policy WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("read consolidation policy")?;
+        Ok(row.map(|(pipeline,)| pipeline))
+    }
+
+    async fn save_consolidation_pipeline(&self, user_id: i64, pipeline: String) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO consolidation_policy (user_id, pipeline, updated_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id) DO UPDATE SET
+               pipeline = EXCLUDED.pipeline,
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(user_id)
+        .bind(&pipeline)
+        .bind(crate::time::now_iso())
+        .execute(&self.pool)
+        .await
+        .context("save consolidation policy")?;
+        Ok(())
     }
 
     async fn claim_jobs(&self, kind: String, limit: usize) -> Result<Vec<PendingJob>> {
@@ -1790,40 +1815,6 @@ impl Store for PostgresStore {
         }
         tx.commit().await.context("commit job claim")?;
         Ok(found)
-    }
-
-    async fn finish_tags(
-        &self,
-        document_id: String,
-        body_hash: String,
-        tags: Vec<Tag>,
-    ) -> Result<bool> {
-        let mut tx = self.pool.begin().await.context("begin tag finish")?;
-        if !finish_job(&mut tx, &document_id, store::JOB_TAG, &body_hash).await? {
-            tx.commit().await.context("commit skipped tag finish")?;
-            return Ok(false);
-        }
-        // A tagging pass replaces every label on the document; the topic list is
-        // the only user-managed vocabulary.
-        sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
-            .bind(&document_id)
-            .execute(&mut *tx)
-            .await?;
-        let now = crate::time::now_iso();
-        for tag in tags {
-            sqlx::query(
-                "INSERT INTO document_tag (document_id, kind, label, created_at)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-            )
-            .bind(&document_id)
-            .bind(&tag.kind)
-            .bind(&tag.label)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await.context("commit tag finish")?;
-        Ok(true)
     }
 
     async fn finish_summary(
@@ -2075,7 +2066,6 @@ impl Store for PostgresStore {
                     source_type: row.try_get("source_type")?,
                     captured_at: row.try_get("captured_at")?,
                     summary: row.try_get("summary")?,
-                    tags: Vec::new(),
                 },
             );
         }
@@ -2086,45 +2076,21 @@ impl Store for PostgresStore {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        // An archived document blanked its chunk text but kept the body
-        // (compressed) and the chunk offsets, so the snippet can be rebuilt here.
         let rows = sqlx::query(
-            "SELECT c.document_seq, c.ordinal, c.text, c.start, c.length,
-                    d.body, d.body_z
-             FROM chunk c JOIN document d ON d.id = c.document_id
-             WHERE c.id = ANY($1)",
+            "SELECT c.document_seq, c.ordinal, c.text
+             FROM chunk c WHERE c.id = ANY($1)",
         )
         .bind(&ids)
         .fetch_all(&self.pool)
         .await?;
-        let mut bodies: HashMap<i64, Option<String>> = HashMap::new();
         let mut out = HashMap::new();
         for row in rows {
             let seq: i64 = row.try_get("document_seq")?;
-            let text: String = row.try_get("text")?;
-            let text = if text.is_empty() {
-                let body: String = row.try_get("body")?;
-                let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
-                let body = bodies
-                    .entry(seq)
-                    .or_insert_with(|| tier::visible_body(&body, body_z.as_deref()).ok().flatten());
-                body.as_deref()
-                    .map(|body| {
-                        tier::slice_chars(
-                            body,
-                            row.try_get::<i32, _>("start").unwrap_or(0) as i64,
-                            row.try_get::<i32, _>("length").unwrap_or(0) as i64,
-                        )
-                    })
-                    .unwrap_or_default()
-            } else {
-                text
-            };
             out.insert(
                 seq,
                 ChunkMatch {
                     ordinal: row.try_get::<i32, _>("ordinal")? as i64,
-                    text,
+                    text: row.try_get("text")?,
                 },
             );
         }
@@ -2170,6 +2136,39 @@ async fn find_by_hash(
     .bind(user_id)
     .fetch_optional(&mut **tx)
     .await?)
+}
+
+/// Records another encounter of an existing document and makes it due for
+/// another review. Shared by the duplicate and refresh paths of
+/// [`PostgresStore::capture`].
+async fn mark_seen(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    consolidate_after: &str,
+    prepared: &crate::capture::Prepared,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE document
+            SET seen_count = seen_count + 1,
+                last_seen_at = $2,
+                consolidate_after = $3,
+                quality_root = COALESCE($4, quality_root),
+                quality_chars = COALESCE($5, quality_chars),
+                quality_link_density = COALESCE($6, quality_link_density),
+                quality_paragraphs = COALESCE($7, quality_paragraphs)
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(crate::time::now_iso())
+    .bind(consolidate_after)
+    .bind(prepared.quality_root.as_deref())
+    .bind(prepared.quality_chars)
+    .bind(prepared.quality_link_density)
+    .bind(prepared.quality_paragraphs)
+    .execute(&mut **tx)
+    .await
+    .context("mark document seen")?;
+    Ok(())
 }
 
 async fn find_by_external_id(
@@ -2223,6 +2222,7 @@ async fn insert_rows(
     user_id: i64,
     prepared: &Prepared,
     chunks: &[crate::chunk::Chunk],
+    consolidate_after: &str,
 ) -> Result<()> {
     let now = crate::time::now_iso();
     let (words, job_status) = match prepared.processing {
@@ -2232,20 +2232,19 @@ async fn insert_rows(
         ),
         store::Processing::Verbatim => (0, store::JOB_SKIPPED),
     };
-    sqlx::query("DELETE FROM document_tag WHERE document_id = $1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
     sqlx::query(
-        "INSERT INTO document (id, seq, user_id, body, body_z, body_hash, title, url, external_id,
+        "INSERT INTO document (id, seq, user_id, body, body_hash, title, url, external_id,
                                domain, source_type, captured_at, updated_at, word_count,
-                               chunk_count, embedded_count, storage_tier, summary)
-         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full', NULL)
+                               chunk_count, embedded_count, storage_tier, summary,
+                               seen_count, last_seen_at, consolidate_after,
+                               quality_root, quality_chars, quality_link_density,
+                               quality_paragraphs)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, 0, 'full',
+                 NULL, 1, $11, $14, $15, $16, $17, $18)
          ON CONFLICT (id) DO UPDATE SET
            seq            = EXCLUDED.seq,
            user_id        = EXCLUDED.user_id,
            body           = EXCLUDED.body,
-           body_z         = NULL,
            body_hash      = EXCLUDED.body_hash,
            title          = EXCLUDED.title,
            url            = EXCLUDED.url,
@@ -2257,7 +2256,14 @@ async fn insert_rows(
            chunk_count    = EXCLUDED.chunk_count,
            embedded_count = 0,
            storage_tier   = 'full',
-           summary        = NULL",
+           summary        = NULL,
+           seen_count     = document.seen_count + 1,
+           last_seen_at   = EXCLUDED.last_seen_at,
+           consolidate_after = EXCLUDED.consolidate_after,
+           quality_root   = EXCLUDED.quality_root,
+           quality_chars  = EXCLUDED.quality_chars,
+           quality_link_density = EXCLUDED.quality_link_density,
+           quality_paragraphs = EXCLUDED.quality_paragraphs",
     )
     .bind(id)
     .bind(seq)
@@ -2272,31 +2278,34 @@ async fn insert_rows(
     .bind(&now)
     .bind(words)
     .bind(chunks.len() as i64)
+    .bind(consolidate_after)
+    .bind(&prepared.quality_root)
+    .bind(prepared.quality_chars)
+    .bind(prepared.quality_link_density)
+    .bind(prepared.quality_paragraphs)
     .execute(&mut **tx)
     .await
     .context("insert document row")?;
 
     // A refresh replaces the body, so every result derived from the old text is no
-    // longer true. Resetting the jobs here (inside the capture transaction) means
-    // each worker's body-hash guard is a second line of defence, not the only one.
-    for kind in [store::JOB_TAG, store::JOB_SUMMARY] {
-        sqlx::query(
-            "INSERT INTO document_job (document_id, kind, status, attempts)
-             VALUES ($1, $2, $3, 0)
-             ON CONFLICT (document_id, kind) DO UPDATE SET
-               status       = EXCLUDED.status,
-               attempts     = 0,
-               next_attempt = NULL,
-               error        = NULL,
-               body_hash    = NULL",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(job_status)
-        .execute(&mut **tx)
-        .await
-        .with_context(|| format!("reset {kind} job"))?;
-    }
+    // longer true. Resetting the job here (inside the capture transaction) means
+    // the worker's body-hash guard is a second line of defence, not the only one.
+    sqlx::query(
+        "INSERT INTO document_job (document_id, kind, status, attempts)
+         VALUES ($1, $2, $3, 0)
+         ON CONFLICT (document_id, kind) DO UPDATE SET
+           status       = EXCLUDED.status,
+           attempts     = 0,
+           next_attempt = NULL,
+           error        = NULL,
+           body_hash    = NULL",
+    )
+    .bind(id)
+    .bind(store::JOB_SUMMARY)
+    .bind(job_status)
+    .execute(&mut **tx)
+    .await
+    .context("reset summary job")?;
 
     for c in chunks {
         sqlx::query(
@@ -2385,137 +2394,6 @@ async fn stored_result(
 
 // ---- shared read helpers -----------------------------------------------------
 
-async fn tags_for(
-    pool: &PgPool,
-    user_id: i64,
-    ids: &[String],
-) -> Result<HashMap<String, Vec<Tag>>> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows = sqlx::query(
-        "SELECT t.document_id, t.kind, t.label
-         FROM document_tag t JOIN document d ON d.id = t.document_id
-         WHERE t.document_id = ANY($1) AND d.user_id = $2
-         ORDER BY t.kind, t.label",
-    )
-    .bind(ids)
-    .bind(user_id)
-    .fetch_all(pool)
-    .await
-    .context("read tags")?;
-    let mut out: HashMap<String, Vec<Tag>> = HashMap::new();
-    for row in rows {
-        out.entry(row.try_get("document_id")?)
-            .or_default()
-            .push(Tag {
-                kind: row.try_get("kind")?,
-                label: row.try_get("label")?,
-            });
-    }
-    Ok(out)
-}
-
-async fn query_tag_kinds(pool: &PgPool, user_id: i64) -> Result<Vec<TagKind>> {
-    let rows = sqlx::query(
-        "SELECT kind, title, instructions, required FROM user_tag_kind
-         WHERE user_id = $1
-         ORDER BY position, kind",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await
-    .context("list kinds")?;
-    let mut kinds: Vec<TagKind> = rows
-        .into_iter()
-        .map(|row| {
-            Ok(TagKind {
-                kind: row.try_get("kind")?,
-                title: row.try_get("title")?,
-                instructions: row.try_get("instructions")?,
-                required: row.try_get("required")?,
-                variants: Vec::new(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let rows = sqlx::query(
-        "SELECT kind, label, description FROM user_tag_variant
-         WHERE user_id = $1
-         ORDER BY kind, position, label",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await
-    .context("list variants")?;
-    let mut by_kind: HashMap<String, Vec<TagVariant>> = HashMap::new();
-    for row in rows {
-        by_kind
-            .entry(row.try_get("kind")?)
-            .or_default()
-            .push(TagVariant {
-                label: row.try_get("label")?,
-                description: row.try_get("description")?,
-            });
-    }
-    for kind in &mut kinds {
-        kind.variants = by_kind.remove(&kind.kind).unwrap_or_default();
-    }
-    Ok(kinds)
-}
-
-async fn write_tag_kinds(pool: &PgPool, user_id: i64, kinds: &[TagKind]) -> Result<()> {
-    let mut tx = pool.begin().await.context("begin taxonomy replace")?;
-    sqlx::query("DELETE FROM user_tag_variant WHERE user_id = $1")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .context("clear variants")?;
-    sqlx::query("DELETE FROM user_tag_kind WHERE user_id = $1")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .context("clear kinds")?;
-    for (position, kind) in kinds.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO user_tag_kind
-               (user_id, kind, title, instructions, required, position)
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(user_id)
-        .bind(&kind.kind)
-        .bind(&kind.title)
-        .bind(&kind.instructions)
-        .bind(kind.required)
-        .bind(position as i32)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("insert kind {}", kind.kind))?;
-        for (variant_position, variant) in kind.variants.iter().enumerate() {
-            sqlx::query(
-                "INSERT INTO user_tag_variant
-                   (user_id, kind, label, description, position)
-                 VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(user_id)
-            .bind(&kind.kind)
-            .bind(&variant.label)
-            .bind(&variant.description)
-            .bind(variant_position as i32)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("insert variant {}", variant.label))?;
-        }
-    }
-    sqlx::query("UPDATE \"user\" SET taxonomy_seeded = true WHERE id = $1")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .context("mark taxonomy seeded")?;
-    tx.commit().await.context("commit taxonomy replace")?;
-    Ok(())
-}
-
 async fn refresh_embedded_count(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: &str,
@@ -2551,7 +2429,6 @@ fn doc_from_row(row: PgRow) -> Result<Doc> {
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         summary: row.try_get("summary")?,
-        tags: Vec::new(),
     })
 }
 
@@ -2559,12 +2436,14 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
     let chunk_count: i64 = row.try_get("chunk_count")?;
     let embedded_count: i64 = row.try_get("embedded_count")?;
     let tier: String = row.try_get("storage_tier")?;
+    let storage_tier = StorageTier::parse(&tier).unwrap_or(StorageTier::Full);
     let body: String = row.try_get("body")?;
-    let body_z: Option<Vec<u8>> = row.try_get("body_z")?;
     Ok(DocBody {
         id: row.try_get("id")?,
         seq: row.try_get("seq")?,
-        body: crate::tier::visible_body(&body, body_z.as_deref())?,
+        // Only a `full` document still has text; the other tiers keep an empty
+        // placeholder in the column.
+        body: (storage_tier == StorageTier::Full).then_some(body),
         title: row.try_get("title")?,
         url: row.try_get("url")?,
         external_id: row.try_get("external_id")?,
@@ -2578,7 +2457,6 @@ fn doc_body_from_row(row: PgRow) -> Result<DocBody> {
         embedded: embedded_count == chunk_count,
         storage_tier: StorageTier::parse(&tier).unwrap_or(StorageTier::Full),
         summary: row.try_get("summary")?,
-        tags: Vec::new(),
     })
 }
 

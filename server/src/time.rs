@@ -60,6 +60,15 @@ pub fn fmt(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Whole days between `captured_at` and now. An unparseable timestamp is treated
+/// as age zero, so a bad row follows the "young" branch rather than being
+/// silently demoted.
+pub fn age_days(captured_at: &str) -> i64 {
+    DateTime::parse_from_rfc3339(captured_at)
+        .map(|dt| (Utc::now() - dt.with_timezone(&Utc)).num_days().max(0))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +143,13 @@ mod tests {
         let now = now_iso();
         let later = in_secs(15);
         assert!(later.as_str() > now.as_str());
+    }
+
+    #[test]
+    fn age_days_counts_whole_days_and_treats_junk_as_new() {
+        let ten_days_ago =
+            fmt(Utc::now() - chrono::Duration::days(10) - chrono::Duration::hours(1));
+        assert_eq!(age_days(&ten_days_ago), 10);
+        assert_eq!(age_days("not a timestamp"), 0);
     }
 }

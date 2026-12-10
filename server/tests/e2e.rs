@@ -131,7 +131,6 @@ impl Service {
             .env("MEM2_DATABASE_URL", "")
             .env("EMBED_MODEL", &model)
             .env("EMBED_DIM", dim.to_string())
-            .env("MEM2_TAGGING", if embeddings { "1" } else { "0" })
             .env(
                 "MEM2_CAPTURE_DECISIONS",
                 if embeddings { "ambiguous" } else { "off" },
@@ -525,8 +524,7 @@ async fn prepare_postgres(url: &str, expect: &Expect) -> Result<()> {
         .await
         .context("connect to MEM2_E2E_DATABASE_URL")?;
     sqlx::query(
-        "TRUNCATE document_tag, chunk_vec, chunk, idempotency, api_key, web_session, document,
-                  retention_rule
+        "TRUNCATE chunk_vec, chunk, idempotency, api_key, web_session, document
          RESTART IDENTITY CASCADE",
     )
     .execute(store.pool())
@@ -536,10 +534,6 @@ async fn prepare_postgres(url: &str, expect: &Expect) -> Result<()> {
         .execute(store.pool())
         .await
         .context("remove e2e users")?;
-    sqlx::query("UPDATE \"user\" SET retention_seeded = false")
-        .execute(store.pool())
-        .await
-        .context("reset the starter retention policy")?;
     sqlx::query(
         "INSERT INTO \"sequence\" (name, value) VALUES ('doc', 0)
          ON CONFLICT (name) DO UPDATE SET value = 0",
@@ -1039,61 +1033,6 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         eprintln!("discover: answers 503 without an API key, as designed");
     }
 
-    // ---- tagging and the tag filter --------------------------------------
-    if embeddings {
-        let mut tagged = None;
-        for _ in 0..60 {
-            let reply = service.get(&format!("/documents/{id}")).await?;
-            if reply.status == StatusCode::OK
-                && let Some(tag) = reply.body["tags"]
-                    .as_array()
-                    .and_then(|tags| tags.iter().find(|tag| tag["kind"] == "topic"))
-                    .and_then(|tag| tag["label"].as_str())
-            {
-                tagged = Some(tag.to_string());
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        if let Some(topic) = tagged {
-            let reply = service.get("/tags").await?;
-            ensure!(
-                reply.status == StatusCode::OK,
-                "GET /tags returned {}: {}",
-                reply.status,
-                reply.body
-            );
-            ensure!(
-                reply.body["tags"]
-                    .as_array()
-                    .is_some_and(|tags| tags.iter().any(|tag| tag["label"] == topic)),
-                "GET /tags does not list {topic}: {}",
-                reply.body
-            );
-            let reply = service
-                .get(&format!("/search?q=commutation&mode=text&tag={topic}"))
-                .await?;
-            ensure!(
-                results_for(&reply.body, &id) == 1,
-                "?tag={topic} did not return {id}: {}",
-                reply.body
-            );
-            let reply = service
-                .get("/search?q=commutation&mode=text&tag=definitely-not-a-tag")
-                .await?;
-            ensure!(
-                results(&reply.body).is_empty(),
-                "an unknown tag must match nothing: {}",
-                reply.body
-            );
-            eprintln!("tagging: topic={topic}; the tag filter works");
-        } else {
-            eprintln!(
-                "tagging: skipped (no tags within 30s; decisions endpoint may be unavailable)"
-            );
-        }
-    }
-
     // Remove the discovered document so the listing describes one memory. If it
     // refreshed the fixture instead, it is the same id and there is nothing to
     // delete.
@@ -1122,18 +1061,6 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         listed[0]["id"].as_str() == Some(&id),
         "listing returned {}, expected {id}",
         listed[0]["id"]
-    );
-
-    // A query string carries tag lists as a comma-separated value; the mode is a
-    // separate field. Parsing must succeed even when nothing matches.
-    let reply = service
-        .get("/documents?limit=10&tags=alpha,beta&tag_mode=all")
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK,
-        "GET /documents with tags returned {}: {}",
-        reply.status,
-        reply.body
     );
 
     let reply = service.get(&format!("/documents/{id}")).await?;
@@ -1195,203 +1122,6 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     );
     eprintln!("admin: requeued {} chunks", reply.body["requeued_chunks"]);
 
-    // ---- storage tiers ----------------------------------------------------
-    let reply = service
-        .post(
-            "/documents",
-            json!({
-                "title": "Tier check",
-                "url": "https://example.com/tier-check",
-                "source_type": "web",
-                "body": "A quickly forgotten note about a replaced bicycle chain.",
-            }),
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::CREATED,
-        "the tier fixture returned {}, expected 201: {}",
-        reply.status,
-        reply.body
-    );
-    let tier_id = reply.body["id"]
-        .as_str()
-        .context("the tier fixture returned no id")?
-        .to_string();
-    let tier_path = format!("/documents/{tier_id}/tier");
-
-    let reply = service
-        .call(
-            Method::POST,
-            &tier_path,
-            Some(&json!({"tier": "stub"})),
-            None,
-            true,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK && reply.body["storage_tier"] == "stub",
-        "moving to stub returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    let reply = service.get(&format!("/documents/{tier_id}")).await?;
-    ensure!(
-        reply.status == StatusCode::OK
-            && reply.body["storage_tier"] == "stub"
-            && reply.body["body"].is_null(),
-        "a stub document still exposes its body: {}",
-        reply.body
-    );
-
-    let reply = service
-        .call(
-            Method::POST,
-            &tier_path,
-            Some(&json!({"tier": "full"})),
-            None,
-            true,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::BAD_REQUEST,
-        "restoring a stub returned {}, expected 400",
-        reply.status
-    );
-    let reply = service
-        .call(
-            Method::POST,
-            &tier_path,
-            Some(&json!({"tier": "warm"})),
-            None,
-            true,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::BAD_REQUEST,
-        "an unknown tier returned {}, expected 400",
-        reply.status
-    );
-    eprintln!("tiers: ladder moves and refusals enforced");
-
-    // ---- retention rules --------------------------------------------------
-    // Session-only, like key management: a leaked collector key must not be able
-    // to rewrite archive-wide retention.
-    let reply = service
-        .call_with(
-            Method::GET,
-            "/api/retention",
-            None,
-            None,
-            Some(&cookie),
-            None,
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK
-            && reply.body["rules"]
-                .as_array()
-                .is_some_and(|rules| rules.len() == 3),
-        "a new account should start with the ephemeral policy, got {}: {}",
-        reply.status,
-        reply.body
-    );
-    ensure!(
-        reply.body["rules"][0]["filters"]["tags"] == json!(["ephemeral"]),
-        "the default policy should match the ephemeral tag: {}",
-        reply.body
-    );
-    let rules = json!({
-        "rules": [{
-            "name": "a year of reference",
-            "after_days": 365,
-            "target_tier": "archived",
-            "filters": {"tags": ["reference", "manual"], "tag_mode": "all"},
-            "enabled": true
-        }]
-    });
-    let reply = service
-        .call_with(
-            Method::PUT,
-            "/api/retention",
-            Some(&rules),
-            None,
-            Some(&cookie),
-            Some(&csrf),
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK,
-        "PUT /api/retention returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    ensure!(
-        reply.body["rules"][0]["target_tier"] == "archived"
-            && reply.body["rules"][0]["filters"]["tags"] == json!(["reference", "manual"])
-            && reply.body["rules"][0]["filters"]["tag_mode"] == "all",
-        "the stored rule does not round-trip: {}",
-        reply.body
-    );
-    let reply = service
-        .call_with(
-            Method::GET,
-            "/api/retention",
-            None,
-            None,
-            Some(&cookie),
-            None,
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK
-            && reply.body["rules"]
-                .as_array()
-                .is_some_and(|r| !r.is_empty()),
-        "GET /api/retention returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    let reply = service
-        .call_with(
-            Method::POST,
-            "/api/retention/apply?dry_run=1",
-            Some(&json!({})),
-            None,
-            Some(&cookie),
-            Some(&csrf),
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK && reply.body["dry_run"] == true,
-        "a dry run returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    let reply = service
-        .call_with(
-            Method::PUT,
-            "/api/retention",
-            Some(&json!({"rules": []})),
-            None,
-            Some(&cookie),
-            Some(&csrf),
-            None,
-        )
-        .await?;
-    ensure!(
-        reply.status == StatusCode::OK
-            && reply.body["rules"].as_array().is_some_and(|r| r.is_empty()),
-        "clearing the rule list returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    eprintln!("retention: rules round-trip and a dry run leaves the archive alone");
-
     // ---- the UI -----------------------------------------------------------
     let index = service.get_text("/").await?;
     ensure!(
@@ -1432,6 +1162,109 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.status == StatusCode::NOT_FOUND,
         "missing asset returned {}, expected 404",
         reply.status
+    );
+
+    // The consolidation graph over HTTP: readable with the bearer token,
+    // writable only from a browser session (a collector key must not be
+    // able to rewrite how the corpus is forgotten).
+    let (cookie, csrf) = service.session().await?;
+    let reply = service.get("/consolidation").await?;
+    ensure!(
+        reply.status == StatusCode::OK,
+        "GET /consolidation -> {}",
+        reply.status
+    );
+    ensure!(
+        reply.body["pipeline"]["version"] == 1
+            && reply.body["pipeline"]["nodes"][0]["kind"] == "entry",
+        "default consolidation graph served: {}",
+        reply.body
+    );
+    let mut modified = reply.body["pipeline"].clone();
+    for node in modified["nodes"].as_array_mut().unwrap() {
+        if node["id"] == "defer" {
+            node["deferDays"] = json!(3);
+        }
+    }
+    let modified_body = json!({ "pipeline": modified });
+    let bearer_put = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&modified_body),
+            Some(&service.token),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    ensure!(
+        bearer_put.status == StatusCode::FORBIDDEN,
+        "bearer PUT /consolidation -> {}, expected 403",
+        bearer_put.status
+    );
+    let saved = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&modified_body),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        saved.status == StatusCode::OK,
+        "session PUT /consolidation -> {}: {}",
+        saved.status,
+        saved.body
+    );
+    let invalid_body = json!({
+        "pipeline": { "version": 1, "nodes": [{ "id": "settle", "kind": "settle" }], "edges": [] }
+    });
+    let rejected = service
+        .call_with(
+            Method::PUT,
+            "/consolidation",
+            Some(&invalid_body),
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        rejected.status == StatusCode::BAD_REQUEST,
+        "invalid PUT /consolidation -> {}, expected 400",
+        rejected.status
+    );
+    let reset = service
+        .call_with(
+            Method::DELETE,
+            "/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            Some(&csrf),
+            None,
+        )
+        .await?;
+    ensure!(
+        reset.status == StatusCode::OK,
+        "session DELETE /consolidation -> {}",
+        reset.status
+    );
+    let after_reset = service.get("/consolidation").await?;
+    let defer_days = after_reset.body["pipeline"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "defer")
+        .and_then(|node| node["deferDays"].as_u64());
+    ensure!(
+        defer_days == Some(7),
+        "reset restores the default defer of 7 days, got {defer_days:?}"
     );
 
     service.shutdown().await?;

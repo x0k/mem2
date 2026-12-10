@@ -15,7 +15,7 @@ import { decideCapture } from "./decision";
 import { startHighlighter } from "./highlighter";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
-import { assessQuality } from "./quality";
+import { assessQuality, qualitySummary } from "./quality";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -42,8 +42,8 @@ import {
   readSkipped,
   recordLast,
   saveSettings,
-  seenRecently,
   SETTINGS_KEY,
+  visitBucket,
 } from "./settings";
 import {
   actionIcon,
@@ -67,9 +67,10 @@ import type {
   QueueDrainResponse,
   Settings,
   SiteRuleResult,
+  SkipEntry,
   Verdict,
 } from "./types";
-import { youtubeVideoId } from "./youtube";
+import { canonicalWatchUrl, youtubeVideoId } from "./youtube";
 
 // Leave room for the JSON envelope under the server's 1 MiB default body limit.
 const MAX_CAPTURE_BYTES = 900_000;
@@ -357,6 +358,11 @@ function payloadFor(
     payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
   }
   if (mode === "page") {
+    // The retention graph's readability node branches on these numbers later,
+    // on the server. They describe the stored body only, so chars counts the
+    // fitted (possibly truncated) text, not the pre-truncation page text. The
+    // selection suffix above never applies to page captures.
+    payload.quality = qualitySummary(page, fitted.text);
     const url = page.url;
     if (url) {
       payload.url = url;
@@ -369,6 +375,15 @@ function payloadFor(
     }
   }
   return { payload, truncated: fitted.truncated };
+}
+
+/// The bucket keys a capture attempt suppresses: the tab URL it started from
+/// and the extracted page URL. They differ for YouTube, where the tab may be
+/// youtu.be//shorts/ but the adapter reports the canonical watch URL, and the
+/// pipeline's seen check consults both forms.
+function captureKeys(key: string, pageUrl: string | undefined): string[] {
+  const pageKey = normalizedUrl(pageUrl);
+  return pageKey && pageKey !== key ? [key, pageKey] : [key];
 }
 
 function selectionDocument(selection: SelectionInfo): PageDocument {
@@ -459,7 +474,10 @@ async function captureAndFlash(
                 : "saved the selection",
           ),
     );
-    if (mode === "page" && result.url) {
+    // A queued capture is not stored yet: marking it seen would suppress the
+    // page for the rest of the bucket even if the outbox later drops it. The
+    // drain marks it seen once the server accepts it.
+    if (mode === "page" && result.url && !result.queued) {
       await markSeen(normalizedUrl(result.url));
       if (result.sourceUrl && result.sourceUrl !== result.url) {
         await markSeen(normalizedUrl(result.sourceUrl));
@@ -484,13 +502,18 @@ async function captureAndFlash(
 }
 
 // URLs currently being captured by the automatic path. This stops the URL-change
-// and "complete" events for the same navigation from racing each other.
+// and "complete" events for the same navigation from racing each other. Keyed by
+// the canonical bucket key: YouTube variants (youtu.be, watch, /shorts/) of one
+// video share a flight key, so they cannot race each other either.
 const inFlight = new Set<string>();
 
 async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number): Promise<void> {
   const key = normalizedUrl(rawUrl);
-  if (!key || inFlight.has(key)) return;
-  inFlight.add(key);
+  if (!key) return;
+  const videoId = youtubeVideoId(key);
+  const flightKey = videoId ? normalizedUrl(canonicalWatchUrl(videoId)) || key : key;
+  if (inFlight.has(flightKey)) return;
+  inFlight.add(flightKey);
 
   try {
     const [settings, registries] = await Promise.all([getSettings(), getCompiledRegistries()]);
@@ -523,6 +546,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
       settings,
       url: key,
       registries,
+      trackVisits: true,
       loadPage: async () => {
         // A history.pushState event gives no "complete" signal, so SPA
         // navigations get a small settle delay on top of the configured one.
@@ -571,11 +595,17 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
       });
     } catch (error) {
       // A permanent rejection (too large, bad URL, wrong token) would otherwise
-      // be retried on every reload. Remember it and stop for the recapture window.
+      // be retried on every reload. Remember it and keep the page quiet for the
+      // rest of the current visit bucket.
       if (error instanceof CaptureRequestError && error.status) {
+        // Mark the same keys as the success path (tab URL and page URL), so a
+        // YouTube variant of a rejected video stays suppressed too.
         // markSeen clears any old skip, so record the reason afterwards.
-        await markSeen(key);
-        await markSkipped(key, `server rejected the capture: ${error.message}`);
+        const keys = captureKeys(key, page.url);
+        await markSeen(keys);
+        for (const seenKey of keys) {
+          await markSkipped(seenKey, `server rejected the capture: ${error.message}`);
+        }
       }
       throw error;
     }
@@ -592,9 +622,11 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
           ),
     );
 
-    await markSeen(key);
-    if (page.url && normalizedUrl(page.url) !== key) {
-      await markSeen(normalizedUrl(page.url));
+    // Only a delivered capture opens the bucket. A queued one is marked seen
+    // by drainQueue when the outbox succeeds; if the outbox drops it, the page
+    // stays eligible instead of being suppressed for a capture never stored.
+    if (!delivery.queued) {
+      await markSeen(captureKeys(key, page.url));
     }
     await recordLast({
       mode: "auto",
@@ -616,7 +648,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
       error: message,
     });
   } finally {
-    inFlight.delete(key);
+    inFlight.delete(flightKey);
   }
 }
 
@@ -650,6 +682,18 @@ async function drainQueue(): Promise<QueueDrainResponse> {
         const result = await postCapture(settings, item.payload, item.key);
         await removeQueued(item.id);
         drained += 1;
+        // The queued capture is stored now, so it opens the visit bucket the
+        // same way a direct delivery would have. Notes (selections and
+        // highlights) never suppress their source page. A dropped item is
+        // never marked, so it stays eligible for a later visit.
+        if (item.mode === "page") {
+          const keys = [
+            normalizedUrl(item.sourceUrl),
+            normalizedUrl(item.url),
+            item.payload.external_id || "",
+          ].filter((entry, index, all) => Boolean(entry) && all.indexOf(entry) === index);
+          if (keys.length) await markSeen(keys);
+        }
         await recordLast({
           mode: "retry",
           title: item.title || "",
@@ -852,8 +896,17 @@ async function preview(tabId: number): Promise<Preview> {
     : { allowed: false, reason: "auto-capture is off" };
   const policy = outcome.policy || policyFor(page.url, registries);
   const quality = assessQuality(pipelineQuality(settings.pipeline), page, text);
-  const seen = await seenRecently(normalizedUrl(page.url), settings.recaptureMinutes);
-  const skip = await readSkipped(normalizedUrl(page.url));
+  const pageUrl = normalizedUrl(page.url);
+  const videoId = youtubeVideoId(pageUrl);
+  const seenUrls = videoId ? [pageUrl, canonicalWatchUrl(videoId)] : [pageUrl];
+  const seen = (await visitBucket(seenUrls, settings.recaptureMinutes)) === "same";
+  // Mirror the seen check's keys: a rejection may have been recorded under
+  // the tab URL variant or the canonical page URL.
+  let skip: SkipEntry | null = null;
+  for (const seenUrl of seenUrls) {
+    skip = await readSkipped(normalizedUrl(seenUrl));
+    if (skip) break;
+  }
   const rule = {
     host: siteHostFor(page.url),
     blockedBy: matchingSiteRule(settings.pipeline, page.url, "block"),

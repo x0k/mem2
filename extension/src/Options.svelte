@@ -206,7 +206,7 @@
         DEFAULT_SETTINGS.delaySeconds,
       ),
       recaptureMinutes: numberField(
-        "Recapture after",
+        "New encounter after",
         recaptureMinutes,
         0,
         10_080,

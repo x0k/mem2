@@ -1,4 +1,4 @@
-import type { DocumentSummary, Hit, Tag } from "./types";
+import type { DocumentSummary, Hit } from "./types";
 
 /// One row in a paged memory list, whether it came from search or the archive.
 export interface MemoryCard {
@@ -10,7 +10,6 @@ export interface MemoryCard {
   domain: string | null;
   source_type: string;
   captured_at: string;
-  tags: Tag[];
   matched?: Hit["matched"];
   snippet?: string;
   distance?: number | null;
@@ -40,7 +39,6 @@ export function documentCard(doc: DocumentSummary): MemoryCard {
     domain: doc.domain,
     source_type: doc.source_type,
     captured_at: doc.captured_at,
-    tags: doc.tags,
     snippet: doc.summary ?? undefined,
     word_count: doc.word_count,
     embedded: doc.embedded,
@@ -56,7 +54,6 @@ export function hitCard(hit: Hit): MemoryCard {
     domain: hit.domain,
     source_type: hit.source_type,
     captured_at: hit.captured_at,
-    tags: hit.tags,
     matched: hit.matched,
     // The server returns the excerpt and the stored summary as separate fields;
     // when the text is gone the summary is the useful line to show.

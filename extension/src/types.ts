@@ -172,6 +172,14 @@ export interface CapturePayload {
   body: string;
   title?: string;
   url?: string;
+  /// Readability numbers from the extractor, stored server-side for the
+  /// retention graph's readability node. Page captures only.
+  quality?: {
+    root: string;
+    chars: number;
+    link_density: number;
+    paragraphs: number;
+  };
   /// Stable client-chosen identity. Page captures use the canonical URL; a
   /// selection omits it so the server content-addresses the body.
   external_id?: string;

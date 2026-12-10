@@ -10,15 +10,15 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use mem2::Shared;
 use mem2::config::{CaptureDecisions, Config, DbBackend};
+use mem2::consolidate::Worker as ConsolidationWorker;
+use mem2::decide::{DecisionSource, DecisionsClient};
 use mem2::discover::{self, HttpSearch, SearchSource};
 use mem2::embed::{EmbedSource, HttpEmbedder, Worker};
 use mem2::http::{self, AppState};
 use mem2::persistence::Store;
 use mem2::postgres::PostgresStore;
-use mem2::retention::Worker as RetentionWorker;
 use mem2::sqlite::{self, SqliteStore};
 use mem2::summary::{ChatClient, Worker as SummaryWorker};
-use mem2::tag::{DecisionSource, DecisionsClient, Worker as TagWorker};
 use tokio::sync::{Notify, watch};
 
 mod health;
@@ -134,50 +134,38 @@ async fn main() -> Result<()> {
         }
     };
 
-    // Capture decisions share the decisions endpoint but have their own, shorter
-    // timeout. The route still exists without a client; it answers degraded and the
-    // extension falls back to its local policy.
-    let decide: Option<Arc<dyn DecisionSource>> = if cfg.capture_decisions != CaptureDecisions::Off
-        && cfg.embeddings_available()
-    {
+    // The decisions endpoint serves two callers: `/decide` for capture and a
+    // `model` node in a user's consolidation policy. Build it once whenever a
+    // key exists, then let each caller decide whether it is enabled.
+    let decision_client: Option<Arc<dyn DecisionSource>> = if cfg.embeddings_available() {
         match DecisionsClient::with_timeout(&cfg, cfg.decide_timeout) {
             Ok(client) => Some(Arc::new(client)),
             Err(e) => {
-                tracing::warn!(error = %e, "could not build the capture-decision client; /decide will answer degraded");
+                tracing::warn!(error = %e, "could not build the decisions client");
                 None
             }
         }
-    } else if cfg.capture_decisions == CaptureDecisions::Off {
-        tracing::info!("capture decisions disabled by MEM2_CAPTURE_DECISIONS");
-        None
     } else {
-        tracing::warn!("OPENAI_API_KEY is not set: capture decisions are disabled");
         None
     };
 
-    // Tagging shares the embeddings key: without one, the decisions endpoint could
-    // not be called either. `MEM2_TAGGING=0` is the explicit opt-out.
-    if cfg.tagging && cfg.embeddings_available() {
-        match DecisionsClient::new(&cfg) {
-            Ok(decisions) => {
-                let worker =
-                    TagWorker::new(decisions, store.clone(), cfg.clone(), shutdown_rx.clone());
-                tokio::spawn(worker.run());
-                tracing::info!(topics = cfg.topics.len(), "tagging worker started");
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "could not build the decisions client; tagging is disabled");
-            }
+    let decide: Option<Arc<dyn DecisionSource>> = if cfg.capture_decisions != CaptureDecisions::Off
+    {
+        if decision_client.is_none() {
+            tracing::warn!("OPENAI_API_KEY is not set: capture decisions are disabled");
         }
-    } else if !cfg.tagging {
-        tracing::info!("tagging disabled by MEM2_TAGGING");
+        decision_client.clone()
     } else {
-        tracing::warn!("OPENAI_API_KEY is not set: tagging is disabled");
+        tracing::info!("capture decisions disabled by MEM2_CAPTURE_DECISIONS");
+        None
+    };
+    if decision_client.is_some() {
+        tracing::info!("decision model available for capture and consolidation");
     }
 
     // Summaries share the key and go through the proxy's chat-completions
-    // endpoint. Like tagging they are a convenience: without a key the service
-    // still captures and searches, and the summary jobs stay pending.
+    // endpoint. They are a convenience: without a key the service still captures
+    // and searches, and the summary jobs stay pending.
     if cfg.summary && cfg.embeddings_available() {
         match ChatClient::new(&cfg) {
             Ok(source) => {
@@ -196,15 +184,26 @@ async fn main() -> Result<()> {
         tracing::warn!("OPENAI_API_KEY is not set: summaries are disabled");
     }
 
-    // Retention is cheap when there are no rules (one indexed query per tick) and
-    // independent of the embedding key: it only moves documents between tiers.
-    let retention_worker =
-        RetentionWorker::new(store.clone(), cfg.retention_interval, shutdown_rx.clone());
-    tokio::spawn(retention_worker.run());
-    tracing::info!(
-        interval_secs = cfg.retention_interval.as_secs(),
-        "retention worker started"
-    );
+    // Consolidation is the retention decision: keep the text or reduce the row
+    // to a pointer. The default policy needs no key; a model node with no
+    // model configured (or a failed call) keeps the text rather than
+    // following any edge — only a genuine `unsure` answer takes that edge.
+    if cfg.consolidation {
+        let worker = ConsolidationWorker::new(
+            store.clone(),
+            decision_client,
+            cfg.consolidate_interval,
+            cfg.consolidate_retry,
+            shutdown_rx.clone(),
+        );
+        tokio::spawn(worker.run());
+        tracing::info!(
+            interval_secs = cfg.consolidate_interval.as_secs(),
+            "consolidation worker started"
+        );
+    } else {
+        tracing::info!("consolidation disabled by MEM2_CONSOLIDATION");
+    }
 
     let mut state =
         AppState::new(store.clone(), cfg.clone(), embedder, wake).with_discover(discover);

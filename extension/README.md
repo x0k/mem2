@@ -119,8 +119,8 @@ install starts with a small graph that only contains nodes that do something:
 
 ```
 Page loaded → Global blocklist ─ Matched → Skip
-                    └ Not matched → Recapture window ─ Pass → Global allowlist ─ Matched → Capture
-                                                            └ Fail → Skip              └ Not matched → YouTube matcher
+                    └ Not matched → Visit bucket ─ New encounter → Global allowlist ─ Matched → Capture
+                                                    └ Same visit → Skip           └ Not matched → YouTube matcher
                                                                                                           ├ Matched → Capture
                                                                                                           └ Not matched → Readability
                                                                                                                             → Decision
@@ -138,7 +138,7 @@ gives client-rendered pages time to settle.
 - **Global blocklist** and **Global allowlist** — ordinary **URL matcher** nodes
   with fixed ids, pre-wired into every graph and protected from deletion. A
   blocklist **Matched** skips at once; the blocklist's **Not matched** passes the
-  recapture window and then the allowlist, whose **Matched** captures at once and
+  visit bucket and then the allowlist, whose **Matched** captures at once and
   whose **Not matched** joins the normal path. Both hold URLPattern strings, one
   per line, and the popup's Never capture and Always allow buttons edit them. The
   blocklist also checks every uploaded site list, so uploads apply without extra
@@ -149,10 +149,16 @@ gives client-rendered pages time to settle.
   to Skip for a blocklist, or to Capture for an allowlist. The default graph uses
   one for YouTube video URLs. Uploaded site lists are checked by the Global
   blocklist, not by individual matchers.
-- **Recapture window** — sits between the blocklist and the allowlist and fails
-  pages already captured within the configured window, so an allowlist capture
-  cannot repeat one. Blocklisted pages skip before it. This failure is silent and
-  is not written to the skip log.
+- **Visit bucket** — sits between the blocklist and the allowlist and groups
+  visits to the same page. The first successful capture opens a bucket — a
+  capture queued in the outbox opens it only once the outbox delivers it, and
+  opens nothing if the outbox drops it; later
+  visits closer together than **New encounter after** are the same encounter and
+  skip, refreshing the bucket so a page left open or reloaded repeatedly does not
+  drift into a new encounter. A visit that is skipped before capture does not
+  open a bucket, so it can try again next time. Blocklisted pages skip before it, and an allowlist
+  capture still respects it. This failure is silent and is not written to the
+  skip log.
 - **Readability** — reads the page and applies three adjustable thresholds:
   minimum characters, minimum paragraphs, and maximum link density. 0 disables the
   character or paragraph check; 100% disables the link check. It also rejects
@@ -177,7 +183,7 @@ does the reverse.
 A registry is a small JSON file for a set of sites, usually a language or region.
 Select the **Global blocklist** node and upload the file under **Site lists**.
 The lists are checked by that node after its inline patterns, so every uploaded
-list guards automatic capture. A listed page skips before the recapture window;
+list guards automatic capture. A listed page skips before the visit bucket;
 remove it from the blocklist to capture it, and the allowlist only sees pages the
 blocklist did not match. Uploading a file with the same name again replaces
 the previous one. It is stored in the browser profile, never bundled with the
@@ -232,14 +238,14 @@ because the adapter has already identified durable content.
 The toolbar icon is a status light for the current tab. Hover it for the exact
 reason, or open the popup for the full preview.
 
-| Icon                 | Meaning                                                           |
-| -------------------- | ----------------------------------------------------------------- |
-| Undotted favicon     | Automatic capture is off, or the extension is not connected.      |
-| Green dot            | This page qualifies for automatic capture.                        |
-| Green dot, `✓` badge | The page was captured.                                            |
-| Amber dot, `…` badge | The capture is being read or is waiting in the outbox.            |
-| Gray dot, `–` badge  | A local rule, the recapture window or the page itself skipped it. |
-| Red dot, `!` badge   | The last attempt failed, or the API key was rejected.             |
+| Icon                 | Meaning                                                       |
+| -------------------- | ------------------------------------------------------------- |
+| Undotted favicon     | Automatic capture is off, or the extension is not connected.  |
+| Green dot            | This page qualifies for automatic capture.                    |
+| Green dot, `✓` badge | The page was captured.                                        |
+| Amber dot, `…` badge | The capture is being read or is waiting in the outbox.        |
+| Gray dot, `–` badge  | A local rule, the visit bucket or the page itself skipped it. |
+| Red dot, `!` badge   | The last attempt failed, or the API key was rejected.         |
 
 The icon is per tab, so switching back to a page shows its own state. Manual
 capture updates it immediately, even when the page would not be captured
@@ -273,7 +279,8 @@ URL, and a changed body gets a fresh key. The queue is capped at 100 items.
 The popup shows how many captures are waiting and a **Retry now** link. Draining
 stops at the first retryable failure so an unreachable server does not get a
 burst of requests. A permanent rejection (`400`, `413`, an invalid URL) is not
-queued: it is reported and the page is skipped for the recapture window.
+queued: it is reported and the page is skipped for the rest of the current visit
+bucket.
 
 A rejected API key (`401`/`403`) is different: captures already in the outbox
 stay queued, but retries stop until the key changes. The popup says **API key

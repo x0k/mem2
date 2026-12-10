@@ -73,7 +73,7 @@
     </label>
 
     <label class="field">
-      Recapture after
+      New encounter after
       <input
         type="number"
         min="0"
@@ -82,8 +82,8 @@
         oninput={(event) => (recaptureMinutes = event.currentTarget.value)}
       />
       <span class="hint">
-        Minutes. 0 means once per browser session; reloads within the window are skipped. mem2 also
-        dedupes unchanged text.
+        Minutes of quiet between visits to the same page. Closer visits form one encounter bucket
+        and capture once; 0 means once per browser session. mem2 also dedupes unchanged text.
       </span>
     </label>
   </div>

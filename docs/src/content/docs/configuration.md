@@ -46,11 +46,11 @@ signs every browser out. See [API](/api/) for the CSRF header contract.
 | `MEM2_DB_BACKEND` | `sqlite` | `sqlite` or `postgres`. |
 | `MEM2_DB` | `data/mem2.db` | SQLite only. One file; its parent directory must exist. |
 | `MEM2_DATABASE_URL` | — | Postgres only. Required when the backend is `postgres`; never logged in full. |
-| `OPENAI_API_KEY` | — | Enables embeddings, discovery, tagging and capture decisions. |
+| `OPENAI_API_KEY` | — | Enables embeddings, discovery, summaries and capture decisions. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible server. |
 
 Without `OPENAI_API_KEY`, capture and full-text search still work. Semantic
-search, `/discover`, tagging and model-backed capture decisions stay off.
+search, `/discover`, summaries and model-backed capture decisions stay off.
 
 ## Database backend
 
@@ -89,23 +89,16 @@ The model name and vector width are recorded in the database. A later start with
 a different `EMBED_MODEL` or `EMBED_DIM` is refused, because stored similarity
 scores would no longer mean anything. Re-embedding means a fresh `MEM2_DB`.
 
-## Tagging and capture decisions
+## Capture decisions
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `MEM2_TAGGING` | `1` | `0` leaves documents untagged. |
-| `MEM2_TAG_MAX_CHARS` | `6000` | Body characters sent to the decisions endpoint, 500–50 000. |
-| `MEM2_TAG_TIMEOUT_SECS` | `20` | One tagging call. |
-| `MEM2_TOPICS` | `technology,science,health,money,culture,other` | `label` or `label=description`, 2–12 entries. Seeds the variants of each user's `topic` kind; they can edit the taxonomy in the UI afterwards. |
 | `MEM2_DECISIONS_MODEL` | unset | Optional model id for `/decisions`; unset uses the proxy default. |
 | `MEM2_CAPTURE_DECISIONS` | `ambiguous` | `off`, `ambiguous` or `all`; how much `/decide` may ask the model. |
 | `MEM2_DECIDE_TIMEOUT_SECS` | `8` | Capture-decision budget; a timeout falls back to local gates. |
 
-Kind slugs and variant labels are lowercased and restricted to letters, digits,
-`-` and `_` because labels are used as `?tags=` filter values. `MEM2_TOPICS` is only
-a seed: a user who has edited their taxonomy keeps it across restarts. Capture
-decisions see only the URL path, title, source type and readability numbers, never
-page text.
+Capture decisions see only the URL path, title, source type and readability
+numbers, never page text.
 
 ## Summaries
 
@@ -116,24 +109,31 @@ page text.
 | `MEM2_SUMMARY_TIMEOUT_SECS` | `20` | One summary call. |
 | `MEM2_SUMMARY_MODEL` | unset | Optional model id for `/chat/completions`; unset uses the proxy default. |
 
-The summary worker needs `OPENAI_API_KEY` like tagging does and writes one or two
+The summary worker needs `OPENAI_API_KEY` and writes one or two
 plain sentences per document. It runs while the body is still at the `full` tier
 and stores the result on `document.summary`, where it survives every later tier
 move; search returns it as a display fallback when no text excerpt is left.
 
-## Retention
+## Encounter consolidation
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `MEM2_RETENTION_INTERVAL_SECS` | `3600` | How often the background worker applies age-based rules. A manual `POST /api/retention/apply` runs the same pass immediately. |
+| `MEM2_CONSOLIDATION` | `1` | `0` disables automatic consolidation; documents then stay at `full`. |
+| `MEM2_CONSOLIDATE_INTERVAL_SECS` | `3600` | How often the worker reviews documents that are due. |
+| `MEM2_CONSOLIDATE_RETRY_SECS` | `86400` | How long a retry waits when a summary or embeddings are still missing. |
 
-Retention only moves documents between storage tiers (`full`, `archived`,
-`semantic`, `stub`); it never deletes rows. Rules are configured per user through
-the web UI or `/api/retention`. A new account starts with one enabled policy for
-documents tagged `ephemeral`: archived after 7 days, semantic after 365, stub
-after 730. Clearing the policy is respected; it is not re-seeded on the next
-login. The worker is cheap when no rule exists: it only asks for users with an
-enabled rule, and an empty rule list is one indexed query.
+The decision comes from the caller's retention graph, edited on the **Retention**
+page. A capture is due for review as soon as it is stored; the built-in default
+holds verbatim captures with a long defer and otherwise runs
+`entry → age(last capture, 7 days) → settle (semantic)`, with `defer(7 days)` on the
+`else` branch: at seven days the row moves to `semantic` (the source, title, gist,
+chunks and vectors stay; the body does not), while an earlier review keeps the
+text and checks again later. A domain, source type, visit count, age or model
+review can hold a source at `full` with a long `defer`, and no model is called
+unless the graph contains a `model` node. A document with no summary or
+incomplete embeddings is retried rather than reduced, and every capture makes the
+row due again. There is no separate holding-period setting: the `age` node is the
+gate, and a `defer` node sets each later review.
 
 ## Logging and origins
 

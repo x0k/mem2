@@ -50,6 +50,7 @@ pub struct Request {
     pub external_id: Option<String>,
     pub processing: Option<String>,
     pub idempotency_key: Option<String>,
+    pub quality: Option<store::CaptureQuality>,
 }
 
 impl Request {
@@ -63,6 +64,7 @@ impl Request {
             external_id: input.external_id.clone(),
             processing: input.processing.clone(),
             idempotency_key: input.idempotency_key.clone(),
+            quality: input.quality.clone(),
         }
     }
 }
@@ -168,6 +170,27 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
         return Err(CaptureError::VerbatimNeedsExternalId.into());
     }
 
+    // The client's readability numbers are context for the retention policy,
+    // not a decision, so they are normalized rather than trusted: a density
+    // outside [0, 1] is a client bug worth naming, counts saturate at i64,
+    // and the root label is capped like the title.
+    let quality = req.quality.clone().unwrap_or_default();
+    if let Some(density) = quality.link_density {
+        if !density.is_finite() || !(0.0..=1.0).contains(&density) {
+            return Err(CaptureError::BadQuality.into());
+        }
+    }
+    let quality_chars = quality.chars.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let quality_paragraphs = quality
+        .paragraphs
+        .map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let quality_root = quality
+        .root
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| r.chars().take(32).collect::<String>());
+
     Ok(Prepared {
         body_hash: body_hash(&body),
         body,
@@ -178,6 +201,10 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
         external_id,
         processing,
         idempotency_key,
+        quality_root,
+        quality_chars,
+        quality_link_density: quality.link_density,
+        quality_paragraphs,
     })
 }
 
@@ -193,10 +220,15 @@ pub struct Prepared {
     pub external_id: Option<String>,
     pub processing: Processing,
     pub idempotency_key: Option<String>,
+    /// The capture's readability numbers, normalized.
+    pub quality_root: Option<String>,
+    pub quality_chars: Option<i64>,
+    pub quality_link_density: Option<f64>,
+    pub quality_paragraphs: Option<i64>,
 }
 
 impl Prepared {
-    fn doc(&self, user_id: i64) -> store::NewDoc<'_> {
+    fn doc<'a>(&'a self, user_id: i64, consolidate_after: Option<&'a str>) -> store::NewDoc<'a> {
         store::NewDoc {
             user_id,
             body: &self.body,
@@ -207,6 +239,11 @@ impl Prepared {
             source_type: &self.source_type,
             external_id: self.external_id.as_deref(),
             processing: self.processing,
+            consolidate_after,
+            quality_root: self.quality_root.as_deref(),
+            quality_chars: self.quality_chars,
+            quality_link_density: self.quality_link_density,
+            quality_paragraphs: self.quality_paragraphs,
         }
     }
 
@@ -255,6 +292,11 @@ pub fn capture(
     prepared: &Prepared,
 ) -> Result<CaptureOutcome> {
     let tx = db.transaction().context("begin capture transaction")?;
+    // Every real encounter marks the row due for review; a duplicate or refresh
+    // below re-opens it, while an idempotent replay does not, because a retried
+    // POST is one encounter, not two. The graph decides what happens next,
+    // including the branch for verbatim captures.
+    let consolidate_after = crate::time::now_iso();
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not
     //    depend on whether the content also happens to match something else.
@@ -282,6 +324,15 @@ pub fn capture(
         if let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
         {
             if stored_hash == prepared.body_hash {
+                store::mark_seen(
+                    &tx,
+                    &id,
+                    &consolidate_after,
+                    prepared.quality_root.as_deref(),
+                    prepared.quality_chars,
+                    prepared.quality_link_density,
+                    prepared.quality_paragraphs,
+                )?;
                 let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
                 finish_idempotency(&tx, user_id, prepared, &result)?;
                 tx.commit().context("commit keyed duplicate")?;
@@ -299,7 +350,13 @@ pub fn capture(
             // does not need to run: it counts `chunk` rows, all of which are gone.
             store::delete_document_rows(&tx, &id, seq)?;
             let new_seq = store::next_seq(&tx)?;
-            store::insert_rows(&tx, &id, new_seq, &prepared.doc(user_id), &chunks)?;
+            store::insert_rows(
+                &tx,
+                &id,
+                new_seq,
+                &prepared.doc(user_id, Some(&consolidate_after)),
+                &chunks,
+            )?;
 
             let result = CaptureResult {
                 id: id.clone(),
@@ -322,6 +379,15 @@ pub fn capture(
     //    unkeyed captures, so it cannot collide with a keyed document.
     if prepared.external_id.is_none() {
         if let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
+            store::mark_seen(
+                &tx,
+                &id,
+                &consolidate_after,
+                prepared.quality_root.as_deref(),
+                prepared.quality_chars,
+                prepared.quality_link_density,
+                prepared.quality_paragraphs,
+            )?;
             let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
             finish_idempotency(&tx, user_id, prepared, &result)?;
             tx.commit().context("commit duplicate capture")?;
@@ -336,7 +402,13 @@ pub fn capture(
     let chunks = prepared.chunks(cfg)?;
     let id = uuid::Uuid::now_v7().to_string();
     let seq = store::next_seq(&tx)?;
-    store::insert_rows(&tx, &id, seq, &prepared.doc(user_id), &chunks)?;
+    store::insert_rows(
+        &tx,
+        &id,
+        seq,
+        &prepared.doc(user_id, Some(&consolidate_after)),
+        &chunks,
+    )?;
 
     let result = CaptureResult {
         id: id.clone(),
@@ -432,6 +504,8 @@ pub enum CaptureError {
     ExternalIdTooLong,
     #[error("processing verbatim requires a non-empty external_id")]
     VerbatimNeedsExternalId,
+    #[error("quality link_density must be a finite number between 0 and 1")]
+    BadQuality,
 }
 
 #[cfg(test)]
@@ -461,6 +535,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         }
     }
 
@@ -486,6 +561,7 @@ mod tests {
                 external_id: None,
                 processing: None,
                 idempotency_key: None,
+                quality: None,
             },
         );
         assert_eq!(result.status, "created");
@@ -678,15 +754,6 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0, "verbatim must not be embedded");
-        let job_status: String = conn
-            .query_row(
-                "SELECT status FROM document_job
-                 WHERE document_id = ?1 AND kind = 'tag'",
-                [&result.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(job_status, "skipped");
         let summary_state: String = conn
             .query_row(
                 "SELECT status FROM document_job
@@ -696,12 +763,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(summary_state, "skipped");
-        assert!(
-            store::claim_jobs(&conn, store::JOB_TAG, 10)
-                .unwrap()
-                .is_empty(),
-            "the tag worker must leave verbatim documents alone"
-        );
     }
 
     #[test]
@@ -736,15 +797,6 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk", [], |r| r.get(0))
             .unwrap();
         assert_eq!(chunks, 0);
-        let job_status: String = conn
-            .query_row(
-                "SELECT status FROM document_job
-                 WHERE document_id = ?1 AND kind = 'tag'",
-                [&verbatim.id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(job_status, "skipped");
         let summary_state: String = conn
             .query_row(
                 "SELECT status FROM document_job
@@ -884,6 +936,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         }
     }
 
@@ -1179,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn two_users_with_the_same_url_hash_and_tags_stay_isolated() {
+    fn two_users_with_the_same_url_hash_and_body_stay_isolated() {
         let mut conn = db();
         let alice = store::ensure_user(&conn, "forward-auth", "alice", "Alice").unwrap();
         let bob = store::ensure_user(&conn, "forward-auth", "bob", "Bob").unwrap();
@@ -1194,6 +1247,7 @@ mod tests {
             external_id: None,
             processing: None,
             idempotency_key: None,
+            quality: None,
         };
         let prepared = prepare(&cfg, &shared).unwrap();
 
@@ -1240,22 +1294,157 @@ mod tests {
             store::get_document(&conn, bob.id, &b.id).unwrap().is_some(),
             "a cross-user delete must not remove the owner's document"
         );
+    }
+}
 
-        // Tags are attached to a document, so a label shared by both users is
-        // still listed separately for each of them.
-        for (id, label) in [(&a.id, "alice-only"), (&b.id, "bob-only")] {
-            conn.execute(
-                "INSERT INTO document_tag (document_id, kind, label, created_at)
-                 VALUES (?1, 'topic', ?2, '2026-01-01T00:00:00.000Z')",
-                rusqlite::params![id, label],
+#[cfg(test)]
+mod encounter_tests {
+    use super::*;
+    use crate::schema::Expect;
+    use crate::sqlite::open_in_memory;
+    use crate::store::DEFAULT_USER_ID;
+
+    fn db() -> Connection {
+        open_in_memory(&Expect::new("bge-m3", 4)).unwrap()
+    }
+
+    fn cfg() -> Config {
+        Config::from_lookup(|k| (k == "MEM2_TOKEN").then(|| "test-token-value-1234".to_string()))
+            .unwrap()
+    }
+
+    fn capture_one(conn: &mut Connection, req: &Request) -> CaptureResult {
+        let cfg = cfg();
+        let prepared = prepare(&cfg, req).unwrap();
+        capture(conn, &cfg, DEFAULT_USER_ID, &prepared)
+            .unwrap()
+            .result
+    }
+
+    fn req(body: &str, url: &str) -> Request {
+        Request {
+            body: body.into(),
+            title: Some("Encounter".into()),
+            url: Some(url.into()),
+            source_type: Some("web".into()),
+            external_id: Some(url.into()),
+            processing: None,
+            idempotency_key: None,
+            quality: None,
+        }
+    }
+
+    #[test]
+    fn a_repeat_capture_is_a_re_encounter_not_a_new_memory() {
+        let mut conn = db();
+        let first = capture_one(&mut conn, &req("the same page", "https://example.org/a"));
+        let again = capture_one(&mut conn, &req("the same page", "https://example.org/a"));
+        assert_eq!(first.id, again.id);
+
+        let (seen, last, due): (i64, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT seen_count, last_seen_at, consolidate_after FROM document WHERE id = ?1",
+                [&first.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        }
-        let alice_tags = store::list_tags(&conn, alice.id).unwrap();
-        assert_eq!(alice_tags.len(), 1);
-        assert_eq!(alice_tags[0].label, "alice-only");
-        let bob_tags = store::list_tags(&conn, bob.id).unwrap();
-        assert_eq!(bob_tags.len(), 1);
-        assert_eq!(bob_tags[0].label, "bob-only");
+        assert_eq!(seen, 2, "the second capture is the same source seen twice");
+        assert!(last.is_some());
+        assert!(due.is_some(), "a re-encounter is due for another review");
+    }
+
+    #[test]
+    fn an_idempotent_replay_is_not_a_second_encounter() {
+        let mut conn = db();
+        let cfg = cfg();
+        let mut request = req("retried once", "https://example.org/retry");
+        request.idempotency_key = Some("key-1".into());
+        let prepared = prepare(&cfg, &request).unwrap();
+        let first = capture(&mut conn, &cfg, DEFAULT_USER_ID, &prepared)
+            .unwrap()
+            .result;
+        // Same key: replay. The body is irrelevant.
+        request.body = "a retry that lost its body".into();
+        let prepared = prepare(&cfg, &request).unwrap();
+        capture(&mut conn, &cfg, DEFAULT_USER_ID, &prepared).unwrap();
+
+        let seen: i64 = conn
+            .query_row(
+                "SELECT seen_count FROM document WHERE id = ?1",
+                [&first.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(seen, 1, "a retry is one encounter");
+    }
+
+    #[test]
+    fn capture_quality_numbers_reach_the_review_claim() {
+        let mut conn = db();
+        let mut request = req("a readable page", "https://example.org/readable");
+        request.quality = Some(store::CaptureQuality {
+            root: Some("main".into()),
+            chars: Some(4200),
+            link_density: Some(0.12),
+            paragraphs: Some(9),
+        });
+        capture_one(&mut conn, &request);
+
+        let now = crate::time::now_iso();
+        let staged = store::claim_consolidation(&conn, 10, &now).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].quality_root.as_deref(), Some("main"));
+        assert_eq!(staged[0].quality_chars, Some(4200));
+        assert_eq!(staged[0].quality_link_density, Some(0.12));
+        assert_eq!(staged[0].quality_paragraphs, Some(9));
+    }
+
+    #[test]
+    fn an_out_of_range_link_density_is_rejected() {
+        let cfg = cfg();
+        let mut request = req("a page", "https://example.org/bad-density");
+        request.quality = Some(store::CaptureQuality {
+            root: Some("body".into()),
+            chars: Some(10),
+            link_density: Some(1.5),
+            paragraphs: Some(1),
+        });
+        let error = prepare(&cfg, &request).unwrap_err();
+        assert!(
+            error.to_string().contains("link_density"),
+            "expected a quality error, got: {error}"
+        );
+    }
+
+    #[test]
+    fn a_capture_is_due_for_review_until_it_settles() {
+        let mut conn = db();
+        let captured = capture_one(&mut conn, &req("staged page", "https://example.org/staged"));
+
+        // A capture is due immediately: the graph, not a hidden delay, decides
+        // whether to keep or defer it.
+        let now = crate::time::now_iso();
+        let staged = store::claim_consolidation(&conn, 10, &now).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].body_excerpt, "staged page");
+        assert_eq!(staged[0].source_type, "web");
+        assert_eq!(staged[0].seen_count, 1);
+
+        // Settling closes the row for good (CAS on the claimed snapshot).
+        assert!(
+            store::schedule_consolidation(
+                &conn,
+                &captured.id,
+                None,
+                staged[0].consolidate_after.as_deref(),
+                staged[0].seq,
+            )
+            .unwrap()
+        );
+        assert!(
+            store::claim_consolidation(&conn, 10, &crate::time::in_secs(1_000_000))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

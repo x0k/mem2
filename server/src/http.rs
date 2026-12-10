@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, he
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, routing::get};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -30,12 +30,11 @@ use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
 use crate::error::ApiError;
 use crate::persistence::Store;
-use crate::retention;
+
+use crate::decide::DecisionSource;
+use crate::policy;
 use crate::search::{self, Mode, SearchQuery, SearchRequest};
-use crate::store::{CaptureInput, DocBody, RetentionRuleDraft, TagCount};
-use crate::tag::DecisionSource;
-use crate::taxonomy::TagKind;
-use crate::tier::{StorageTier, TierError};
+use crate::store::{CaptureInput, DocBody};
 use crate::ui;
 use crate::vec;
 
@@ -138,15 +137,16 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
     let keys = Router::new()
         .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
         .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
-        // Retention is destructive and archive-wide, so it is session-only too: a
-        // leaked collector key must not be able to forget a corpus.
+        .route_layer(axum::middleware::from_fn(require_session));
+
+    // Rewriting the retention graph is a session-only capability, like key
+    // management: a leaked collector key must not be able to reconfigure (or
+    // reset) how the corpus is forgotten. Reading the graph stays available
+    // to bearer clients in the general router below.
+    let consolidation_write = Router::new()
         .route(
-            "/api/retention",
-            get(list_retention::<E>).put(replace_retention::<E>),
-        )
-        .route(
-            "/api/retention/apply",
-            axum::routing::post(apply_retention::<E>),
+            "/consolidation",
+            axum::routing::put(put_consolidation::<E>).delete(reset_consolidation::<E>),
         )
         .route_layer(axum::middleware::from_fn(require_session));
 
@@ -156,12 +156,8 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route("/search", get(search_get::<E>).post(search_post::<E>))
         .route("/discover", axum::routing::post(discover_route::<E>))
         .route("/decide", axum::routing::post(decide_route::<E>))
-        .route("/tags", get(list_tags::<E>).delete(delete_tag_route::<E>))
-        .route("/tags/rename", axum::routing::post(rename_tag_route::<E>))
-        .route(
-            "/taxonomy",
-            get(list_kinds_route::<E>).put(replace_kinds_route::<E>),
-        )
+        .route("/consolidation", get(get_consolidation::<E>))
+        .merge(consolidation_write)
         .route(
             "/documents",
             get(list_documents::<E>)
@@ -171,10 +167,6 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
         .route(
             "/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
-        )
-        .route(
-            "/documents/{id}/tier",
-            axum::routing::post(set_document_tier::<E>),
         )
         .merge(keys)
         .route("/api/me", get(me::<E>))
@@ -635,7 +627,7 @@ async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
 }
 
 /// Anything that is not an API route or a bundled asset is a client-side route:
-/// `/document/…`, `/labels`, `/keys`, `/account`, `/auth/callback`. Serving the
+/// `/document/…`, `/keys`, `/account`, `/auth/callback`. Serving the
 /// SPA shell here makes a reload or a deep link work without a second web server.
 async fn spa_or_not_found<E: EmbedSource>(
     State(state): State<AppState<E>>,
@@ -659,8 +651,13 @@ async fn spa_or_not_found<E: EmbedSource>(
         "/search",
         "/discover",
         "/decide",
-        "/tags",
         "/documents",
+        // Retired in the encounter redesign. Kept here so stale clients get
+        // a JSON 404 instead of SPA HTML they cannot parse.
+        "/tags",
+        "/taxonomy",
+        "/topics",
+        "/labels",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));
@@ -747,6 +744,9 @@ fn capture_failure(err: anyhow::Error) -> ApiError {
         Ok(CaptureError::ExternalIdTooLong) => ApiError::bad_request("external_id is too long"),
         Ok(CaptureError::VerbatimNeedsExternalId) => {
             ApiError::bad_request("processing verbatim requires a non-empty external_id")
+        }
+        Ok(CaptureError::BadQuality) => {
+            ApiError::bad_request("quality link_density must be a finite number between 0 and 1")
         }
         Err(e) => {
             tracing::error!("capture task failed: {e:#}");
@@ -941,85 +941,10 @@ fn discover_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-/// `GET /tags` — labels in use, with document counts.
-async fn list_tags<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-) -> Result<Response, ApiError> {
-    let tags: Vec<TagCount> = state.store.list_tags(user.0).await?;
-    Ok(Json(serde_json::json!({ "tags": tags })).into_response())
-}
-
-/// `GET /taxonomy` — the caller's tag kinds, seeding them from `MEM2_TOPICS`
-/// the first time a user asks.
-async fn list_kinds_route<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-) -> Result<Response, ApiError> {
-    let defaults = crate::taxonomy::default_tag_kinds(&state.cfg.topics);
-    let kinds = state.store.list_tag_kinds(user.0, defaults).await?;
-    Ok(Json(serde_json::json!({ "kinds": kinds })).into_response())
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ReplaceKindsRequest {
-    #[serde(default)]
-    kinds: Vec<TagKind>,
-}
-
-/// `PUT /taxonomy` — replace the caller's kinds and their variants.
-async fn replace_kinds_route<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let input: ReplaceKindsRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    let kinds = crate::taxonomy::clean_kinds(input.kinds).map_err(ApiError::bad_request)?;
-    let kinds = state.store.replace_tag_kinds(user.0, kinds).await?;
-    Ok(Json(serde_json::json!({ "kinds": kinds })).into_response())
-}
-
 #[derive(Debug, Default, Deserialize)]
 struct CreateKeyRequest {
     #[serde(default)]
     name: String,
-}
-
-fn clean_label(raw: &str, field: &str) -> Result<String, ApiError> {
-    let label = raw.trim();
-    if label.is_empty() {
-        return Err(ApiError::bad_request(format!("{field} is required")));
-    }
-    if label.chars().count() > 200 {
-        return Err(ApiError::bad_request(format!(
-            "{field} must be at most 200 characters"
-        )));
-    }
-    if label.chars().any(char::is_control) {
-        return Err(ApiError::bad_request(format!(
-            "{field} must not contain control characters"
-        )));
-    }
-    Ok(label.to_string())
-}
-
-fn clean_kind(raw: &str) -> Result<String, ApiError> {
-    let kind = raw.trim().to_ascii_lowercase();
-    if kind.is_empty() || kind.chars().count() > 40 {
-        return Err(ApiError::bad_request(
-            "kind must be a non-empty label of at most 40 characters",
-        ));
-    }
-    if !kind
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(ApiError::bad_request(
-            "kind may only contain letters, digits, '-' and '_'",
-        ));
-    }
-    Ok(kind)
 }
 
 /// `GET /api/keys` — list the caller's keys, never their secrets.
@@ -1072,95 +997,6 @@ async fn revoke_key<E: EmbedSource>(
     }
 }
 
-/// `GET /api/retention` — the caller's age-based storage rules.
-async fn list_retention<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-) -> Result<Response, ApiError> {
-    let rules = state.store.list_retention_rules(user.0).await?;
-    Ok(Json(serde_json::json!({ "rules": rules })).into_response())
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RetentionInput {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    after_days: i64,
-    #[serde(default)]
-    target_tier: String,
-    #[serde(default)]
-    filters: search::FilterQuery,
-    #[serde(default = "enabled_by_default")]
-    enabled: bool,
-}
-
-fn enabled_by_default() -> bool {
-    true
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ReplaceRetentionRequest {
-    #[serde(default)]
-    rules: Vec<RetentionInput>,
-}
-
-/// `PUT /api/retention` — replace the caller's rules as one list.
-async fn replace_retention<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let input: ReplaceRetentionRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    let mut drafts = Vec::with_capacity(input.rules.len());
-    for rule in input.rules {
-        let target = StorageTier::parse(rule.target_tier.trim()).ok_or_else(|| {
-            ApiError::bad_request("target_tier must be one of: archived, semantic, stub")
-        })?;
-        drafts.push(RetentionRuleDraft {
-            id: rule.id,
-            name: rule.name.trim().to_string(),
-            after_days: rule.after_days,
-            target_tier: target,
-            filters: rule.filters,
-            enabled: rule.enabled,
-        });
-    }
-    let drafts = retention::clean_drafts(drafts).map_err(ApiError::bad_request)?;
-    let rules = state.store.replace_retention_rules(user.0, drafts).await?;
-    Ok(Json(serde_json::json!({ "rules": rules })).into_response())
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ApplyRetentionParams {
-    /// Kept as text because `?dry_run=1` is the shape people type, while
-    /// `serde_urlencoded` only accepts `true`/`false` for a bool.
-    #[serde(default)]
-    dry_run: Option<String>,
-}
-
-/// `POST /api/retention/apply?dry_run=1` — run the rules now.
-async fn apply_retention<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-    Query(params): Query<ApplyRetentionParams>,
-) -> Result<Response, ApiError> {
-    let dry_run = match params.dry_run.as_deref() {
-        None | Some("0") | Some("false") => false,
-        Some("") | Some("1") | Some("true") => true,
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "dry_run must be 0/1 or true/false, got {other:?}"
-            )));
-        }
-    };
-    let report = retention::apply(state.store.as_ref(), user.0, dry_run).await?;
-    Ok(Json(report).into_response())
-}
-
 /// `GET /api/me` — the identity behind the current bearer token, session cookie
 /// or proxy header.
 async fn me<E: EmbedSource>(
@@ -1182,44 +1018,86 @@ async fn me<E: EmbedSource>(
     .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct RenameTagRequest {
-    kind: String,
-    from: String,
-    to: String,
+/// `GET /consolidation` — the caller's retention graph. Every user has a
+/// stored row, seeded with the built-in default at creation.
+async fn get_consolidation<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+) -> Result<Response, ApiError> {
+    let stored = state.store.consolidation_pipeline(user.0).await?;
+    Ok(Json(consolidation_response(stored)).into_response())
 }
 
-/// `POST /tags/rename` — rename one label across the caller's documents.
-async fn rename_tag_route<E: EmbedSource>(
+/// `PUT /consolidation` — replace the graph. The server is the authority on what
+/// the worker can evaluate, so validation happens here even though the editor
+/// mirrors it.
+async fn put_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let input: RenameTagRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    let kind = clean_kind(&input.kind)?;
-    let from = clean_label(&input.from, "from")?;
-    let to = clean_label(&input.to, "to")?;
-    let updated = state.store.rename_tag(user.0, kind, from, to).await?;
-    Ok(Json(serde_json::json!({ "updated": updated })).into_response())
+    if body.is_empty() {
+        return Err(ApiError::bad_request("request body is empty"));
+    }
+    #[derive(Deserialize)]
+    struct Request {
+        pipeline: policy::Pipeline,
+    }
+    let request: Request = serde_json::from_slice(&body).map_err(|error| {
+        ApiError::bad_request(format!("request body is not valid JSON: {error}"))
+    })?;
+    // Normalise first, then validate what will actually be stored: blanks
+    // and duplicates are dropped by normalisation, so validating the raw
+    // body could accept (and store) a graph that matches nothing.
+    let pipeline = policy::normalise(&request.pipeline);
+    policy::validate(&pipeline).map_err(ApiError::bad_request)?;
+    let json =
+        serde_json::to_string(&pipeline).map_err(|error| ApiError::internal(error.to_string()))?;
+    state
+        .store
+        .save_consolidation_pipeline(user.0, json)
+        .await?;
+    Ok(Json(ConsolidationResponse { pipeline }).into_response())
 }
 
-#[derive(Debug, Deserialize)]
-struct TagQuery {
-    kind: String,
-    label: String,
-}
-
-/// `DELETE /tags?kind=…&label=…` — remove one label from every document.
-async fn delete_tag_route<E: EmbedSource>(
+/// `DELETE /consolidation` — write the built-in default back over the stored
+/// graph and return it. The row always exists; reset replaces its contents.
+async fn reset_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
-    Query(params): Query<TagQuery>,
 ) -> Result<Response, ApiError> {
-    let kind = clean_kind(&params.kind)?;
-    let label = clean_label(&params.label, "label")?;
-    let deleted = state.store.delete_tag(user.0, kind, label).await?;
-    Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
+    let pipeline = policy::default_pipeline();
+    let json =
+        serde_json::to_string(&pipeline).map_err(|error| ApiError::internal(error.to_string()))?;
+    state
+        .store
+        .save_consolidation_pipeline(user.0, json)
+        .await?;
+    Ok(Json(ConsolidationResponse { pipeline }).into_response())
+}
+
+#[derive(Serialize)]
+struct ConsolidationResponse {
+    pipeline: policy::Pipeline,
+}
+
+fn consolidation_response(stored: Option<String>) -> ConsolidationResponse {
+    match stored {
+        Some(raw) => match policy::parse(&raw) {
+            Ok(pipeline) => ConsolidationResponse { pipeline },
+            Err(error) => {
+                tracing::warn!(error = %error, "stored consolidation policy is invalid; using the default");
+                ConsolidationResponse {
+                    pipeline: policy::default_pipeline(),
+                }
+            }
+        },
+        // Defensive only: rows are seeded at user creation (schema v15
+        // backfills older users), so a missing row should not happen.
+        None => ConsolidationResponse {
+            pipeline: policy::default_pipeline(),
+        },
+    }
 }
 
 /// The list takes the same filter fields as `/search`, so a filtered archive
@@ -1270,43 +1148,6 @@ async fn get_document<E: EmbedSource>(
     let doc: Option<DocBody> = state.store.get_document(user.0, id).await?;
     doc.map(|doc| Json(doc).into_response())
         .ok_or_else(|| ApiError::not_found("no such document"))
-}
-
-#[derive(Debug, Deserialize)]
-struct TierRequest {
-    tier: String,
-}
-
-/// `POST /documents/{id}/tier` — move one memory along the storage ladder.
-///
-/// Only the forward moves (`full`/`archived` to a later tier) and the
-/// `archived -> full` restoration are accepted; a move past `semantic` cannot be
-/// undone and needs no confirmation beyond the explicit target.
-async fn set_document_tier<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let input: TierRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    let target = StorageTier::parse(input.tier.trim()).ok_or_else(|| {
-        ApiError::bad_request("tier must be one of: full, archived, semantic, stub")
-    })?;
-    match state.store.set_tier(user.0, id, target).await {
-        Ok(Some(tier)) => Ok(Json(serde_json::json!({ "storage_tier": tier })).into_response()),
-        Ok(None) => Err(ApiError::not_found("no such document")),
-        Err(error) => match error.downcast::<TierError>() {
-            Ok(TierError::Unknown(raw)) => Err(ApiError::bad_request(format!(
-                "tier {raw:?} is not one of: full, archived, semantic, stub"
-            ))),
-            Ok(error) => Err(ApiError::bad_request(error.to_string())),
-            Err(error) => {
-                tracing::error!("could not change storage tier: {error:#}");
-                Err(ApiError::internal("could not change storage tier"))
-            }
-        },
-    }
 }
 
 async fn delete_document<E: EmbedSource>(
@@ -1481,16 +1322,6 @@ mod tests {
             .unwrap()
     }
 
-    fn put_json(path: &str, body: &str) -> Request<Body> {
-        Request::builder()
-            .method("PUT")
-            .uri(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {TOKEN}"))
-            .body(Body::from(body.to_string()))
-            .unwrap()
-    }
-
     fn get_uri(path: &str) -> Request<Body> {
         Request::builder()
             .uri(path)
@@ -1628,7 +1459,6 @@ mod tests {
             ("GET", "/search?q=anything"),
             ("POST", "/discover"),
             ("POST", "/decide"),
-            ("GET", "/tags"),
             ("GET", "/documents"),
             ("POST", "/admin/requeue"),
         ] {
@@ -1835,7 +1665,7 @@ mod tests {
         let app = router(state(cfg, Deterministic::ok()));
 
         // Safe requests still work with the proxy identity alone.
-        let safe = call(&app, forward("GET", "/tags", "alice", None)).await;
+        let safe = call(&app, forward("GET", "/documents", "alice", None)).await;
         assert_eq!(safe.status(), StatusCode::OK);
 
         // Mutations need the session-bound CSRF token, which only exists after
@@ -1862,7 +1692,7 @@ mod tests {
 
         let request = |peer: SocketAddr| {
             let mut req = Request::builder()
-                .uri("/tags")
+                .uri("/documents")
                 .header("remote-user", "alice")
                 .body(Body::empty())
                 .unwrap();
@@ -1899,11 +1729,11 @@ mod tests {
             jsonwebtoken::get_current_timestamp() + 600,
             "alice",
         );
-        let allowed = call(&app, with_token("GET", "/tags", &token)).await;
+        let allowed = call(&app, with_token("GET", "/documents", &token)).await;
         assert_eq!(allowed.status(), StatusCode::OK);
 
         // A non-JWT never reaches a handler.
-        let refused = call(&app, with_token("GET", "/tags", "not-a-jwt")).await;
+        let refused = call(&app, with_token("GET", "/documents", "not-a-jwt")).await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -2371,6 +2201,108 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn consolidation_policy_round_trips_and_resets() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+
+        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert!(default.get("custom").is_none(), "no custom flag: {default}");
+        assert_eq!(default["pipeline"]["version"], 1);
+        assert_eq!(default["pipeline"]["nodes"][0]["kind"], "entry");
+        assert_eq!(
+            default["pipeline"],
+            serde_json::to_value(crate::policy::default_pipeline()).unwrap()
+        );
+
+        // Save a modified copy (the 7-day defer becomes 3), so the round trip
+        // and the reset below have something observable to prove.
+        let mut pipeline = serde_json::to_value(crate::policy::default_pipeline()).unwrap();
+        for node in pipeline["nodes"].as_array_mut().unwrap() {
+            if node["id"] == "defer" {
+                node["deferDays"] = serde_json::json!(3);
+            }
+        }
+        let body = serde_json::json!({ "pipeline": pipeline }).to_string();
+        // Writes are session-only: a bearer (collector) key may read the
+        // graph above but must not rewrite how the corpus is forgotten.
+        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
+        let bearer_put = call(
+            &app,
+            Request::builder()
+                .method("PUT")
+                .uri("/consolidation")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(bearer_put.status(), StatusCode::FORBIDDEN);
+        let saved = call(
+            &app,
+            with_session("PUT", "/consolidation", &cookie, &csrf, Some(body)),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert!(json_of(saved).await.get("custom").is_none());
+
+        let loaded = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert_eq!(
+            loaded["pipeline"]["nodes"].as_array().unwrap().len(),
+            crate::policy::default_pipeline().nodes.len()
+        );
+        let defer_days = loaded["pipeline"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "defer")
+            .map(|node| node["deferDays"].as_u64());
+        assert_eq!(
+            defer_days,
+            Some(Some(3)),
+            "the saved graph is the stored one"
+        );
+        assert!(
+            loaded["pipeline"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["kind"] == "defer")
+        );
+
+        // The server, not the editor, owns the contract.
+        let invalid = serde_json::json!({
+            "pipeline": {
+                "version": 1,
+                "nodes": [{ "id": "settle", "kind": "settle" }],
+                "edges": []
+            }
+        })
+        .to_string();
+        let rejected = call(
+            &app,
+            with_session("PUT", "/consolidation", &cookie, &csrf, Some(invalid)),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+
+        let bearer_delete = call(&app, with_token("DELETE", "/consolidation", TOKEN)).await;
+        assert_eq!(bearer_delete.status(), StatusCode::FORBIDDEN);
+        let reset = call(
+            &app,
+            with_session("DELETE", "/consolidation", &cookie, &csrf, None),
+        )
+        .await;
+        assert_eq!(reset.status(), StatusCode::OK);
+        assert!(json_of(reset).await.get("custom").is_none());
+        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        assert_eq!(
+            default["pipeline"],
+            serde_json::to_value(crate::policy::default_pipeline()).unwrap(),
+            "reset writes the default graph back"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_verbatim_settings_document_is_keyed_and_readable_by_external_id() {
         let app = router(state(config(&[]), Deterministic::ok()));
         let body = "{\n  \"theme\":   \"dark\",\n  \"sync\": true\n}\n";
@@ -2649,9 +2581,10 @@ mod tests {
         fail: bool,
     }
 
-    impl crate::tag::DecisionSource for FakeDecision {
+    impl DecisionSource for FakeDecision {
         fn decide<'a>(
             &'a self,
+            _model: Option<&'a str>,
             _state: serde_json::Value,
             _questions: serde_json::Value,
         ) -> std::pin::Pin<
@@ -2787,53 +2720,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn tags_are_listed_with_counts() {
-        let cfg = config(&[]);
-        let db = shared(open_in_memory(&cfg.expect()).unwrap());
-        let app = router(AppState::new(
-            Arc::new(SqliteStore::new(db.clone())),
-            cfg,
-            Deterministic::ok(),
-            Arc::new(tokio::sync::Notify::new()),
-        ));
-        let empty = call(&app, get_uri("/tags")).await;
-        assert_eq!(empty.status(), StatusCode::OK);
-        assert_eq!(json_of(empty).await["tags"].as_array().unwrap().len(), 0);
-
-        let captured = call(&app, post_json("/documents", &capture_body("tagged body"))).await;
-        assert_eq!(captured.status(), StatusCode::CREATED);
-        let id = json_of(captured).await["id"].as_str().unwrap().to_string();
-
-        // The worker is not running in this test, so plant the tags and check the
-        // listing shape (kind, label, count) rather than the tagging machinery.
-        {
-            let conn = db.lock().unwrap();
-            for (kind, label) in [("topic", "technology"), ("language", "english")] {
-                conn.execute(
-                    "INSERT INTO document_tag (document_id, kind, label, created_at)
-                     VALUES (?1, ?2, ?3, '2026-01-01T00:00:00.000Z')",
-                    rusqlite::params![id, kind, label],
-                )
-                .unwrap();
-            }
-        }
-
-        let listed = call(&app, get_uri("/tags")).await;
-        assert_eq!(listed.status(), StatusCode::OK);
-        let body = json_of(listed).await;
-        let tags = body["tags"].as_array().unwrap();
-        assert_eq!(tags.len(), 2);
-        assert!(
-            tags.iter()
-                .any(|t| t["kind"] == "topic" && t["label"] == "technology" && t["count"] == 1)
-        );
-
-        let found = call(&app, get_uri("/documents")).await;
-        let doc = json_of(found).await;
-        assert_eq!(doc["documents"][0]["tags"].as_array().unwrap().len(), 2);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn api_keys_are_minted_used_and_revoked_immediately() {
         let app = router(state(config(&[]), Deterministic::ok()));
         let (cookie, csrf) = session_for_token(&app, TOKEN).await;
@@ -2913,87 +2799,6 @@ mod tests {
             json_of(call(&app, with_session("GET", "/api/keys", &cookie, &csrf, None)).await).await;
         assert!(listed["keys"][0]["revoked_at"].is_string());
         assert!(listed["keys"][0]["last_used_at"].is_string());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn taxonomy_is_per_user_and_validated() {
-        let app = router(state(config(&[]), Deterministic::ok()));
-
-        // A user who never edited the list gets the configured defaults.
-        let listed = json_of(call(&app, get_uri("/taxonomy")).await).await;
-        let kinds = listed["kinds"].as_array().unwrap();
-        assert_eq!(kinds.len(), 3, "{listed}");
-        assert_eq!(kinds[0]["kind"], "topic");
-        assert!(
-            kinds[0]["variants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|variant| variant["label"] == "technology")
-        );
-
-        let too_few = call(
-            &app,
-            put_json(
-                "/taxonomy",
-                r#"{"kinds":[{"kind":"topic","title":"Topic","instructions":"pick","required":true,"variants":[{"label":"only","description":"one"}]}]}"#,
-            ),
-        )
-        .await;
-        assert_eq!(too_few.status(), StatusCode::BAD_REQUEST);
-
-        let bad_slug = call(
-            &app,
-            put_json(
-                "/taxonomy",
-                r#"{"kinds":[{"kind":"not ok","title":"Topic","instructions":"pick","required":true,"variants":[{"label":"one","description":"x"},{"label":"two","description":"x"}]}]}"#,
-            ),
-        )
-        .await;
-        assert_eq!(bad_slug.status(), StatusCode::BAD_REQUEST);
-
-        let saved = call(
-            &app,
-            put_json(
-                "/taxonomy",
-                r#"{"kinds":[
-                    {"kind":"topic","title":"Topic","instructions":"pick one","required":true,"variants":[{"label":"Rust","description":"systems"},{"label":"cooking","description":"food"}]},
-                    {"kind":"Mood","title":"Mood","instructions":"how it feels","required":false,"variants":[{"label":"calm","description":"quiet"},{"label":"urgent","description":"now"}]}
-                ]}"#,
-            ),
-        )
-        .await;
-        assert_eq!(saved.status(), StatusCode::OK);
-        let saved = json_of(saved).await;
-        assert_eq!(saved["kinds"][0]["kind"], "topic");
-        assert_eq!(saved["kinds"][0]["variants"][0]["label"], "rust");
-        assert_eq!(saved["kinds"][0]["variants"][0]["description"], "systems");
-        assert_eq!(saved["kinds"][1]["kind"], "mood");
-
-        // A second read keeps the user's list instead of reseeding defaults.
-        let listed = json_of(call(&app, get_uri("/taxonomy")).await).await;
-        assert_eq!(listed["kinds"].as_array().unwrap().len(), 2);
-        assert_eq!(listed["kinds"][0]["variants"][0]["label"], "rust");
-
-        // Manual tags are retired: the per-document route no longer exists.
-        let captured = json_of(
-            call(
-                &app,
-                post_json(
-                    "/documents",
-                    &capture_body("A page about systems programming."),
-                ),
-            )
-            .await,
-        )
-        .await;
-        let id = captured["id"].as_str().unwrap();
-        let gone = call(
-            &app,
-            post_json(&format!("/documents/{id}/tags"), r#"{"label":"manual"}"#),
-        )
-        .await;
-        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -3,13 +3,12 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
 
-  import { api, failureText, isUnauthorized, jsonInit } from "#lib/api.ts";
+  import { api, failureText, isUnauthorized } from "#lib/api.ts";
   import Alert from "#lib/components/Alert.svelte";
   import Badge from "#lib/components/Badge.svelte";
   import Button from "#lib/components/Button.svelte";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
   import Panel from "#lib/components/Panel.svelte";
-  import TagChips from "#lib/components/TagChips.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { firstMatchRange } from "#lib/highlight.ts";
@@ -38,7 +37,6 @@
     docQuery.error?.reason === "error" && isUnauthorized(docQuery.error.error),
   );
 
-  let tierError = $state("");
   let deleteError = $state("");
 
   const deleteTask = createTask({
@@ -54,21 +52,6 @@
 
   let deleting = $derived(deleteTask.isProcessing);
 
-  const tierTask = createTask({
-    execute: (signal: AbortSignal, target: "archived" | "full") =>
-      api(`/documents/${encodeURIComponent(id)}/tier`, {
-        ...jsonInit("POST", { tier: target }),
-        signal,
-      }),
-    onSuccess() {
-      tierError = "";
-      docQuery.run(id);
-    },
-    onFailure(failure) {
-      tierError = failureText(failure);
-    },
-  });
-
   /// Scrolls the first match into view once the body is on screen, and again when
   /// the body or the incoming query changes.
   function scrollToMatch(node: HTMLElement): void {
@@ -83,13 +66,6 @@
       top: window.scrollY + rect.top - window.innerHeight / 2 + rect.height / 2,
       behavior: "smooth",
     });
-  }
-
-  let changingTier = $derived(tierTask.isProcessing);
-
-  function moveTier(target: "archived" | "full"): void {
-    tierError = "";
-    tierTask.run(target);
   }
 
   async function removeDocument(): Promise<void> {
@@ -153,25 +129,6 @@
           {/if}
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        {#if doc.storage_tier === "full"}
-          <Button onclick={() => moveTier("archived")} disabled={changingTier || deleting}>
-            {changingTier ? "Archiving…" : "Archive text"}
-          </Button>
-        {:else if doc.storage_tier === "archived"}
-          <Button onclick={() => moveTier("full")} disabled={changingTier || deleting}>
-            {changingTier ? "Restoring…" : "Restore text"}
-          </Button>
-        {/if}
-      </div>
-    </div>
-
-    {#if tierError}
-      <Alert variant="error" class="mt-3">{tierError}</Alert>
-    {/if}
-
-    <div class="mt-4 mb-4">
-      <TagChips tags={doc.tags} />
     </div>
 
     {#if doc.summary}
@@ -187,7 +144,7 @@
         {#if doc.storage_tier === "semantic"}
           The text is no longer stored at the {tier.label} tier; semantic search can still find this memory.
         {:else if doc.storage_tier === "stub"}
-          The text is no longer stored at the {tier.label} tier; only the memory's row, tags and hashes
+          The text is no longer stored at the {tier.label} tier; only the memory's row, hashes and gist
           remain, so its content cannot be found by search.
         {:else}
           The text is not available at the {tier.label} tier.
@@ -201,10 +158,10 @@
         <div>
           <h2 class="text-sm font-semibold">Danger zone</h2>
           <p class="text-muted mt-1 text-sm leading-6">
-            Remove this memory and its chunks, embeddings and tags. This cannot be undone.
+            Remove this memory and its chunks and embeddings. This cannot be undone.
           </p>
         </div>
-        <Button variant="danger" onclick={removeDocument} disabled={deleting || changingTier}>
+        <Button variant="danger" onclick={removeDocument} disabled={deleting}>
           {deleting ? "Deleting…" : "Delete memory"}
         </Button>
       </div>

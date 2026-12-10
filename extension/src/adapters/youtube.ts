@@ -4,7 +4,7 @@
 // caption tracks and `ytcfg` are page globals. The worker only sees the
 // normalised document, so the rest of the capture pipeline has no YouTube branches.
 
-import { buildYouTubeDocument, youtubeVideoId } from "../youtube";
+import { buildYouTubeDocument, transcriptLines, youtubeVideoId } from "../youtube";
 import type { TranscriptSegment } from "../youtube";
 import type { Adapter } from "./types";
 
@@ -480,7 +480,10 @@ export const youtubeAdapter: Adapter<YouTubeExtraction | null> = {
         root: "video",
         chars: doc.body.length,
         linkDensity: 0,
-        paragraphs: 0,
+        // Transcript lines are the body's paragraphs. Reporting 0 here made
+        // short transcripts fail the server's readability node even though
+        // trusted adapters skip the local quality gate.
+        paragraphs: transcriptLines(info.segments).length,
         password: false,
       },
       youtube: {

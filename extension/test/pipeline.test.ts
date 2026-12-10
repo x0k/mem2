@@ -1,7 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { applySiteRule, matchingSiteRule, runPipeline } from "../src/pipeline";
-import { defaultPipeline, markSeen, parsePipeline, validatePipeline } from "../src/settings";
+import {
+  defaultPipeline,
+  markSeen,
+  markSkipped,
+  normalizedUrl,
+  parsePipeline,
+  readSkipped,
+  validatePipeline,
+  visitBucket,
+} from "../src/settings";
 import type {
   CompiledRegistry,
   Decision,
@@ -11,6 +20,7 @@ import type {
   PipelineNode,
   Settings,
 } from "../src/types";
+import { canonicalWatchUrl } from "../src/youtube";
 
 function node(
   id: string,
@@ -501,7 +511,7 @@ describe("runPipeline", () => {
     }
   });
 
-  it("keeps a recapture-window skip silent", async () => {
+  it("keeps a same-bucket visit silent", async () => {
     const pipeline = defaultPipeline();
     const url = "https://example.com/seen-window-test";
     await markSeen(url);
@@ -512,7 +522,158 @@ describe("runPipeline", () => {
     });
     expect(outcome.action).toBe("skip");
     expect(outcome.silent).toBe(true);
-    expect(outcome.reason).toContain("recapture window");
+    expect(outcome.reason).toContain("visit bucket");
+  });
+
+  it("serialises concurrent seen and skip writes so no entry is lost", async () => {
+    const urls = Array.from(
+      { length: 8 },
+      (_, index) => `https://example.com/concurrent-write-${index}`,
+    );
+    await Promise.all(urls.map((url) => markSeen(url)));
+    for (const url of urls) {
+      expect(await visitBucket(url, 60)).toBe("same");
+    }
+    // markSeen clears skips, so exercise the skip map separately.
+    await Promise.all(urls.map((url) => markSkipped(normalizedUrl(url), "concurrent skip")));
+    for (const url of urls) {
+      expect(await readSkipped(normalizedUrl(url))).not.toBeNull();
+    }
+  });
+
+  it("treats a visit exactly recaptureMinutes later as a new bucket", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "https://example.com/bucket-boundary-test";
+      const start = new Date("2026-01-01T13:00:00Z").getTime();
+      vi.setSystemTime(start);
+      await markSeen(url);
+
+      vi.setSystemTime(start + 60 * 60_000 - 1);
+      expect(await visitBucket(url, 60)).toBe("same");
+
+      // The boundary itself is outside the bucket: "same" needs < minutes.
+      vi.setSystemTime(start + 60 * 60_000);
+      expect(await visitBucket(url, 60)).toBe("new");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses every YouTube variant after a rejection marks both keys", async () => {
+    const pipeline = defaultPipeline();
+    const id = "variant1234";
+    // The rejection path marks the tab key and the canonical page key, as the
+    // success path does. Every variant must then read as the same bucket.
+    await markSeen([normalizedUrl(`https://youtu.be/${id}`), normalizedUrl(canonicalWatchUrl(id))]);
+    for (const url of [
+      `https://youtu.be/${id}`,
+      `https://www.youtube.com/watch?v=${id}&t=42`,
+      `https://www.youtube.com/shorts/${id}`,
+    ]) {
+      const outcome = await runPipeline(pipeline, {
+        settings: settings(pipeline),
+        url,
+        registries: [],
+      });
+      expect(outcome.action).toBe("skip");
+      expect(outcome.silent).toBe(true);
+    }
+  });
+
+  it("refreshes the visit bucket on skipped visits", async () => {
+    vi.useFakeTimers();
+    try {
+      const pipeline = defaultPipeline();
+      const url = "https://example.com/visit-bucket-test";
+      const start = new Date("2026-01-01T10:00:00Z").getTime();
+      vi.setSystemTime(start);
+      const run = (trackVisits: boolean) =>
+        runPipeline(pipeline, {
+          settings: settings(pipeline),
+          url,
+          registries: [],
+          trackVisits,
+        });
+
+      expect((await run(true)).action).toBe("capture");
+      // The capture path records the visit once the page has been stored.
+      await markSeen(url);
+      vi.setSystemTime(start + 50 * 60_000);
+      expect((await run(true)).action).toBe("skip");
+      // The skipped visit refreshed the bucket, so 40 minutes later is still
+      // inside the same encounter.
+      vi.setSystemTime(start + 90 * 60_000);
+      expect((await run(true)).action).toBe("skip");
+      // 70 minutes after the last visit starts a new bucket.
+      vi.setSystemTime(start + 160 * 60_000);
+      expect((await run(true)).action).toBe("capture");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start a bucket before the page is captured", async () => {
+    vi.useFakeTimers();
+    try {
+      const pipeline = defaultPipeline();
+      const url = "https://example.com/visit-uncaptured-test";
+      const start = new Date("2026-01-01T11:00:00Z").getTime();
+      vi.setSystemTime(start);
+      const run = () =>
+        runPipeline(pipeline, {
+          settings: settings(pipeline),
+          url,
+          registries: [],
+          trackVisits: true,
+        });
+
+      expect((await run()).action).toBe("capture");
+      // A visit that never reached a successful capture does not create the
+      // bucket, so the next visit is still allowed to try.
+      vi.setSystemTime(start + 10 * 60_000);
+      expect((await run()).action).toBe("capture");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not refresh the visit bucket from a preview", async () => {
+    vi.useFakeTimers();
+    try {
+      const pipeline = defaultPipeline();
+      const url = "https://example.com/visit-preview-test";
+      const start = new Date("2026-01-01T12:00:00Z").getTime();
+      vi.setSystemTime(start);
+      await markSeen(url);
+
+      vi.setSystemTime(start + 50 * 60_000);
+      expect(
+        (
+          await runPipeline(pipeline, {
+            settings: settings(pipeline),
+            url,
+            registries: [],
+          })
+        ).action,
+      ).toBe("skip");
+
+      // A read-only preview must not keep the page in the same bucket: 70
+      // minutes after the capture is a new encounter.
+      vi.setSystemTime(start + 70 * 60_000);
+      expect(
+        (
+          await runPipeline(pipeline, {
+            settings: settings(pipeline),
+            url,
+            registries: [],
+            trackVisits: true,
+          })
+        ).action,
+      ).toBe("capture");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps YouTube videos out of the readability gate", async () => {
@@ -827,7 +988,25 @@ describe("legacy migration", () => {
     expect(pipeline.nodes.find((entry) => entry.id === "allowlist")?.kind).toBe("url");
   });
 
-  it("keeps a repaired graph's recapture window between the global lists", () => {
+  it("renames the legacy Recapture window label to Visit bucket", () => {
+    const pipeline = parsePipeline({
+      version: 1,
+      nodes: [
+        node("entry", "entry"),
+        node("seen", "seen", { label: "Recapture window" }),
+        node("capture", "capture"),
+        node("skip", "skip"),
+      ],
+      edges: [
+        edge("entry", "out", "seen"),
+        edge("seen", "pass", "capture"),
+        edge("seen", "fail", "skip"),
+      ],
+    });
+    expect(pipeline.nodes.find((entry) => entry.kind === "seen")?.label).toBe("Visit bucket");
+  });
+
+  it("keeps a repaired graph's visit bucket between the global lists", () => {
     const pipeline = parsePipeline({
       version: 1,
       nodes: [

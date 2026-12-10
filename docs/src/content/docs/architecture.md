@@ -4,8 +4,8 @@ description: "How mem2 is built: request paths, storage, workers and invariants.
 ---
 
 What the binary is, how a request moves through it, and which invariants the code
-enforces. Written against the MVP as implemented; `plan.md` keeps the requirements,
-[benchmark](/benchmark/) keeps the measurements.
+enforces. Written against the MVP as implemented; [benchmark](/benchmark/) keeps
+the measurements.
 
 ## Shape
 
@@ -26,10 +26,10 @@ axum router  ──►  auth gate  ──►  handler
    │                                       │  one Arc<Mutex<Connection>>
    ▼                                       ▼
 embedding worker  ◄── chunk queue ──  SQLite (WAL)
-tag worker        ◄── document queue ── ├─ document / chunk  (rows)
-   │                                     ├─ document_tag      (labels)
-   └─ POST {base}/decisions ────────────►├─ document_fts      (FTS5, trigram)
-      (bge-m3 vectors: {base}/embeddings)└─ chunk_vec         (vec0, int8[1024])
+consolidation     ◄── due reviews ────── ├─ document / chunk  (rows)
+   │                                     ├─ document_fts      (FTS5, trigram)
+   └─ POST {base}/decisions ────────────►└─ chunk_vec         (vec0, int8[1024])
+      (bge-m3 vectors: {base}/embeddings)
 ```
 
 Two threads carry the whole service: the current-thread tokio runtime (HTTP, the
@@ -48,7 +48,7 @@ so automatic capture does not make the archive a browsing-history log.
 
 The dependency direction is one-way, documented in `server/src/lib.rs`: nothing in the
 leaf modules (`store`, `vec`, `chunk`, `url`, `time`) knows HTTP exists. That is why
-110-odd unit tests and the benchmark drive the same code the API does, without a
+the unit tests and the benchmark drive the same code the API does, without a
 server and without a network.
 
 ## Module map
@@ -59,11 +59,12 @@ server and without a network.
 | `config` | every environment variable, its default and its bounds; `Debug` redacts secrets |
 | `schema` | the schema version and embedding contract shared by both backends |
 | `sqlite` | SQLite migrations, `PRAGMA` setup, vec0 extension registration, the shared connection, and `SqliteStore` |
-| `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping, tier changes and retention rules |
+| `store` | SQLite implementations of lookups, listing, deletion, queue bookkeeping and tier changes |
 | `persistence` | the `Store`, `TextIndex` and `VectorIndex` ports every backend implements |
 | `postgres` | `PostgresStore`: the same contract on `sqlx`, its own migrations, `tsvector`/`pg_trgm` and `pgvector` |
-| `tier` | the storage ladder: tier order, allowed moves, gzip helpers |
-| `retention` | age-based rules, the apply pass and its background worker |
+| `tier` | the storage ladder: tier order and allowed moves |
+| `policy` | the per-user consolidation graph: types, validation, default and evaluation |
+| `consolidate` | the retention decision: keep or reduce an encounter to a semantic row |
 | `capture` | validate → normalise → identify → write, in one transaction |
 | `chunk` | body normalisation and the ~3500-char chunker with ~300-char overlap |
 | `url` | URL helpers: the `domain` filter; canonicalisation lives in the shared `urlcanon` crate |
@@ -72,14 +73,13 @@ server and without a network.
 | `embed` | OpenAI-compatible client, retry policy, the background worker |
 | `discover` | the `/discover` proxy: `SearchSource` trait, `HttpSearch`, validation |
 | `decide` | URL-only `/decide` request/response, confidence short-circuit, fail-open |
-| `tag` | decisions client, closed-label questions, the background tag worker |
 | `http` | routes, auth, JSON shapes, limits — a translation layer and nothing else |
 | `ui` | the built SvelteKit SPA in `web/dist`, embedded by `server/build.rs` |
 | `time` | one fixed-width UTC timestamp format, used as a sortable key |
 
 ## The database
 
-`SCHEMA_VERSION = 9`, recorded in `PRAGMA user_version` and mirrored in
+`SCHEMA_VERSION = 15`, recorded in `PRAGMA user_version` and mirrored in
 `meta(key, value)` for humans (`sqlite3 data/mem2.db 'select * from meta'`). Each
 migration runs in one transaction. The migration list describes the schema the
 current build creates; it is not a record of every historical iteration. The
@@ -87,9 +87,16 @@ current build creates; it is not a record of every historical iteration. The
 growing with corpus size (see [benchmark](/benchmark/)). Migration 4 adds
 `document.external_id` and a unique partial index on `(user_id, external_id)`,
 backfilling only the newest row per URL so pre-dedupe duplicates cannot collide.
-Migration 5 adds the storage tiers (see below); 6 adds `retention_rule`; 7 adds
-`user.retention_seeded`; 8 moves the tag queue from columns on `document` to
-`document_job`; 9 adds `document.summary` and queues the `summary` stage.
+Migration 5 adds the storage tiers (see below); 6 adds retention rules and 7
+their seed marker (both retired by 11); 8 moves the tag queue from columns on
+`document` to `document_job`; 9 adds `document.summary` and queues the `summary`
+stage; 10 adds the encounter columns (`seen_count`, `last_seen_at`,
+`consolidate_after`) and the `document_event` table; 11 restores former
+`archived` bodies to `full` and drops tagging and retention entirely; 12 removes
+the unused event table; 13 adds `consolidation_policy` for the per-user graph;
+14 adds the capture quality columns (`quality_root`, `quality_chars`,
+`quality_link_density`, `quality_paragraphs`); 15 seeds a
+`consolidation_policy` row per user.
 
 Pragmas at open: `journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
 `busy_timeout = 10 s`.
@@ -110,30 +117,16 @@ recapture are identical on both backends.
   used as both the FTS5 rowid and vec0's `document_seq`. `body_hash`, `captured_at`
   and `domain` are indexed for identity and filter paths, and a unique partial
   index on `(user_id, external_id)` makes a client key one document. `storage_tier`
-  names how much is kept; `body_z` holds the gzipped body of an `archived`
-  document, so `body` can be empty without losing the text. `summary` is the
-  one-line preview written while the body was available; it stays at every tier.
+  names how much is kept; `body` is empty once the text has been dropped.
+  `summary` is the one-line gist written while the body was available; it stays at
+  every tier.
+  `seen_count` and `last_seen_at` record re-encounters; `consolidate_after` is
+  the review deadline the consolidation worker reads (NULL means settled).
 - `document_job` — one queue row per `(document_id, kind)`: `status`, `attempts`,
-  `next_attempt`, `error` and the `body_hash` claimed for the stage. Tagging is
-  kind `tag`; a future stage is another kind rather than another four columns on
-  `document`. `(kind, status, next_attempt)` is the claim index, and the FK
-  cascades on delete.
-- `retention_rule` — one row per user rule: a name, `after_days`, a target tier,
-  a JSON `filters` object in the same shape as `/search`, and an `enabled` flag.
-  `(user_id, enabled)` is indexed because the worker only asks for users that have
-  a rule to run.
-- `document_tag` — `(document_id, kind, label)` primary key, FK cascades on delete.
-  `kind` names one of the owner's configured kinds; `label` is the filter value,
-  indexed with `document_id` for `?tags=`. Labels are a closed set (the owner's
-  variants), so the model cannot invent filter values.
-- `user_tag_kind` — `(user_id, kind)` primary key with a title, instructions, a
-  `required` flag and a `position` for display order. It is the question the
-  tagging worker asks. A new user starts with `topic` (variants from
-  `MEM2_TOPICS`), `durability` and `language`; `user.taxonomy_seeded` records
-  that the copy happened, so deleting a default does not bring it back.
-- `user_tag_variant` — `(user_id, kind, label)` primary key with a description
-  and a `position`. It is the closed answer set for that kind. The tagging worker
-  reads the document owner's rows; changing them never rewrites stored tags.
+  `next_attempt`, `error` and the `body_hash` claimed for the stage. The summary
+  stage is kind `summary`; a future stage is another kind rather than another four
+  columns on `document`. `(kind, status, next_attempt)` is the claim index, and the
+  FK cascades on delete.
 - `chunk` — one row per chunk, `status` doubles as the embedding queue
   (`pending → running → embedded`, `running → failed → dead` at 8 attempts).
   Keeping the queue beside the text avoids a second copy of every chunk and makes
@@ -148,47 +141,127 @@ recapture are identical on both backends.
   payload, so a query filters and projects with no join.
 - `chunk_vec` — sqlite-vec `vec0`: `chunk_id INTEGER PRIMARY KEY`,
   `document_seq integer`, `embedding int8[1024] distance_metric=cosine`.
+- `consolidation_policy` — exactly one row per user: `pipeline` (JSON) and
+  `updated_at`, cascading on user delete. The row is seeded with the built-in
+  default when the user is created, so readers never synthesise a fallback;
+  resetting writes the default back over it.
 
 ### Storage tiers
 
 Disk use is dominated by the trigram FTS index, so keeping every memory fully
 indexed forever is the expensive default. A document moves along a monotone
-ladder; each step only removes data, and the first step is where most of the
-saving is.
+ladder; each step only removes data.
 
 | tier | body | FTS | chunk geometry | vectors |
 | --- | --- | --- | --- | --- |
 | `full` | plain | yes | yes | yes |
-| `archived` | gzip (`body_z`) | no | yes | yes |
 | `semantic` | gone | no | yes | yes |
 | `stub` | gone | no | no | no |
 
-- `archived` still answers the semantic leg. Its chunk text is blank, but the
-  character offsets survive, so a search hit or a read rebuilds the excerpt from
-  the decompressed body. `archived -> full` is local CPU only: decompress,
-  refill `chunk.text` with `substr(body, start + 1, length)`, reinsert the FTS
-  row. No embedding call is needed because the boundaries did not move.
-- `semantic` and `stub` discard the body; only a fresh capture brings it back.
-  `semantic -> stub` is the one move out of `semantic`.
-- Keeping the chunk rows (with empty text) through `semantic` keeps `chunk.id`
+- `semantic` keeps the gist, chunk geometry and vectors. A search hit still
+  finds the source by meaning, even though the body is gone; only a fresh
+  capture brings the text back.
+- `semantic -> stub` is the one move out of `semantic`, and it discards the
+  vectors too. Keeping the chunk rows through `semantic` keeps `chunk.id`
   stable, so `chunk_vec` cannot attach a stale vector to a reused rowid.
-- A document may only drop its text index when every chunk already has a vector;
-  otherwise it would have no searchable surface left. `set_tier` checks coverage
-  and refuses with `NotEmbedded`. `stub` is exempt because it is the explicit
-  "forget" move. A chunkless (verbatim) document can be archived or stubbed but
-  never made semantic, because there is no vector leg to find it.
-- The embedding and tagging workers only claim `full` documents. A recapture
-  resets the row to `full` and clears `body_z`, since it writes a new body and a
-  new `seq`.
+- A document may only drop its text index when every chunk already has a vector
+  and a gist exists; otherwise it would have no searchable surface left.
+  Consolidation retries later instead. A chunkless (verbatim) document stays at
+  `full`: it has no vector leg to find it, and the graph's `verbatim` branch
+  holds it rather than demoting.
+- The embedding worker only claims `full` documents. A recapture resets the row
+  to `full`, since it writes a new body and a new `seq`.
 
-`POST /documents/{id}/tier` moves one document. Age-based rules are stored in
-`retention_rule` and applied by a worker every
-`MEM2_RETENTION_INTERVAL_SECS` (default one hour). A new account is created with
-one enabled rule ladder for `ephemeral` documents (`7d` archived, `365d`
-semantic, `730d` stub); clearing it is not re-seeded. Rules are applied
-most-aggressive-first and only move forward, so running them repeatedly is
-idempotent. The same pass is available on demand through
-`POST /api/retention/apply`, with `dry_run=1` to count without writing.
+No route moves a document by hand. Consolidation is the only path down the
+ladder, and deletion is the only explicit user control.
+
+### Encounter review and consolidation
+
+Capture stores the full body and makes the row due for review. On the next worker
+pass the user's graph runs, and it can keep the text, settle at a pointer with the
+title, URL, gist, chunks and vectors intact, or defer the row for another review.
+The worker runs every `MEM2_CONSOLIDATE_INTERVAL_SECS` and is on unless
+`MEM2_CONSOLIDATION=0`.
+
+The decision is a per-user graph stored in `consolidation_policy` and edited on
+the **Retention** page. Its node kinds are deliberately few:
+
+| node | what it does |
+| --- | --- |
+| `entry` | the single start; runs at every review (the first after capture, and again after each defer) |
+| `domain` | branches on the captured host and its subdomains |
+| `url` | branches on substrings of the URL past the host (path and query), case-sensitively |
+| `source` | branches on the capture source type |
+| `verbatim` | branches on the capture format: verbatim (chunkless, no index) or prose |
+| `readability` | branches on the readability numbers reported at capture (root element, characters, link density, paragraphs), using the same rule as the extension's capture gate |
+| `visits` | branches on `seen_count`: at least N captures, or fewer |
+| `age` | branches on whole days since the first or last capture |
+| `model` | asks the decision model one closed question and branches on `keep`, `demote` or `unsure` |
+| `settle` | terminal: settle at `semantic` (pointer keeps gist and vectors) or at `stub` (chunks and vectors discarded too), per its `settleTo` setting |
+| `defer` | keep the text and run the graph again after N days |
+
+The built-in default starts with a `verbatim` check: a chunkless capture goes to
+`defer(36500)` (labelled **Hold text**), because there is no index to downscale. A
+prose capture continues to `age(last capture, 7 days) → settle (semantic)`, with an `else`
+edge to `defer(7 days)`. Age is therefore the retention gate, and it lives in the
+graph rather than in server configuration: there is no separate holding period
+for the server to apply, so the graph cannot disagree with itself. A row reviewed
+before it is seven days old keeps its text and is checked again when the gate
+passes. A `defer` terminal always re-enters at the entry node, so pair it with a
+check that changes over time (age or visit count) or it will defer forever. A
+`settle` decision closes the row permanently. There is no separate "keep forever"
+terminal: holding text is a `defer` with a long delay, which keeps the choice
+visible in the graph and editable later.
+
+`age` can measure from the first capture or the last. The last-capture basis is
+the default, so a recapture moves the row back under the age gate; the
+first-capture basis answers a different question ("how old is this memory?") and
+is stable across re-encounters. The built-in policy uses the last-capture basis
+and does not consult visit frequency.
+
+A `readability` node applies the extension's capture-gate rule to the numbers
+stored at capture: a page extracted from a `main`/`article` root counts as
+readable once it clears the node's character floor; a body-rooted page must
+also stay under the node's link-density ceiling and, when short, have enough
+paragraphs. Captures that reported no numbers (notes, API captures, rows from
+before schema v14) read as not readable, so wire that output deliberately.
+A `settle` node's two modes differ only in what survives: `semantic` keeps the
+gist and vectors for semantic search, `stub` keeps title, URL and gist only.
+Settling is refused for chunkless verbatim captures in either mode, for the
+same reason.
+
+Edges are named by output handle, so a conditional node must wire every handle
+it exposes. A model node chooses what the model may see: metadata only; metadata
+and the gist; or metadata, gist and a capped body excerpt. Its prompt adds
+guidance to fixed instructions, and its labels stay fixed, so a model cannot
+invent a new action. A model failure or a missing model keeps the text
+without following the `unsure` edge; only a genuine `unsure` answer follows
+it, and an unconnected `unsure` output keeps the text, which is the safe
+direction.
+
+A user can hold a domain, source type, visit count or age at full text with a
+long `defer`, route verbatim captures explicitly, add a model review, or defer a
+branch, without changing any other document's treatment.
+
+Two safety rules stay outside the graph because they are not preferences:
+
+- A prose row without a gist retries soon; a pointer with no summary is not
+  findable later.
+- A chunkful row without complete vectors retries soon; `semantic` would
+  otherwise leave it with no searchable surface.
+
+A chunkless (verbatim) capture has no gist and no vectors by design, so those
+checks do not apply to it; the graph's `verbatim` node decides instead. It is
+never demoted, even by a graph that wires it to a `settle` node: a pointer would
+have no full-text row and no vectors, so search could not find it.
+
+Every new capture marks the row due again, and the worker reviews it on the next
+pass; the age node then sees the new last-capture time, so a source still in use
+is never downscaled mid-use. Settling a row sets `consolidate_after` to NULL; a
+policy `defer` sets it to now plus the node's delay. The partial index therefore
+scans pending rows, not the whole archive. Recency re-opens review automatically;
+`seen_count` and both age bases are available to the graph, but the built-in
+policy ignores visit frequency.
 
 ### Two virtual-table rules that cost real debugging time
 
@@ -234,19 +307,19 @@ reason this service fits a 1 GB box (no crawler, no headless browser).
 3. Identity, in this order:
    1. `Idempotency-Key` → replay the recorded response (`matched_by: idempotency_key`);
    2. `external_id` → look it up for this user. Same key and same `body_hash` is a
-      duplicate (`external_id`); a different body refreshes in place with the same
-      `id` and a **new `seq`** (`external_id`). Keyed captures never consult the
-      content hash;
+      duplicate (`external_id`) and bumps `seen_count`; a different body refreshes
+      in place with the same `id` and a **new `seq`** (`external_id`). Keyed
+      captures never consult the content hash;
    3. `body_hash` → only when no `external_id` was sent; duplicate, nothing written
-      (`content_hash`);
+      (`content_hash`), and `seen_count` is bumped;
    4. otherwise insert (`none`) with a new `id` and `seq`.
 4. Chunk (`prose` only: ~3500 chars target, ~300 overlap, ≤ 512 chunks, UTF-8-safe
    cuts), insert `document` + `chunk` rows + one FTS row keyed by `seq`, all inside
    one transaction together with the idempotency record. A retry after a crash can
-   therefore never see half a capture. A refresh also clears the document's tags and
-   resets the `tag` job to `pending`, because labels for the old body are no longer
-   true. `verbatim` writes the document row only, marks the `tag` job `skipped`,
+   therefore never see half a capture. `verbatim` writes the document row only,
    `word_count = 0` and creates no chunk or FTS row, so it has no search surface.
+   Every real encounter—insert, duplicate or refresh—also marks the row due for
+   review; an idempotent replay does not, because a retried POST is one encounter.
 5. `state.wake.notify_one()` when the capture queued new chunks (a replay, a duplicate
    or a verbatim write queued none), so the worker starts a batch immediately instead
    of after its idle poll.
@@ -260,18 +333,18 @@ capture got, so a retry is indistinguishable from the request it retries). Body:
 `chunk_count: 0` is the verbatim case (0 of 0 chunks embedded).
 
 `GET /documents` (newest first, `limit` ≤ 200, narrowed by the same
-`source_type`, `domain`, `since`, `until`, `tags`/`tag_mode`, `external_id`
-and `url` filters as `/search`),
+`source_type`, `domain`, `since`, `until`, `external_id` and `url` filters as
+`/search`),
 `GET /documents/{id}` (with the body), `DELETE /documents/{id}` (one transaction: chunk rows, their vec0 vectors via
-`store::delete_chunk_rows`, the FTS row, the idempotency records, the document row)
-and `POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
+`store::delete_chunk_rows`, the FTS row, the idempotency records, the document row) and
+`POST /admin/requeue` round out the surface. `requeue` is the blunt instrument:
 every non-`pending` chunk goes back to `pending` with its attempt counter cleared and
 the vector index is emptied. It rebuilds the index for the **same** dimension — a
 dimension change is refused at startup (`verify_vec`) and needs a fresh `MEM2_DB`.
 
 ## Search path
 
-`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=&tags=a,b&tag_mode=any|all&external_id=&url=`
+`GET /search?q=…&mode=hybrid|text|semantic&limit=&offset=&source_type=&domain=&since=&until=&external_id=&url=`
 — and the same fields as JSON via `POST /search`.
 
 Three legs, one answer:
@@ -304,10 +377,7 @@ search answers 503, hybrid answers from full text with `degraded: true` and a
 
 Filters are applied in SQL where possible and re-checked in Rust after KNN
 (`vec0` can only filter by metadata equality), so `source_type`/`domain`/`since`/
-`until` mean the same thing in every mode. Tag filters are always a post-filter:
-they live in `document_tag`, which neither leg joins, and matching them in Rust
-keeps all three modes identical. `tags` with `tag_mode=any` needs one of the
-labels; `all` needs every one of them.
+`until` mean the same thing in every mode.
 
 Each hit carries both the text around the match (or a chunk preview when only the
 semantic leg found it) and the document's stored `summary`. A document whose text
@@ -348,7 +418,7 @@ search; semantic search is disabled, chunks stay `pending`, and the reason is lo
 once at startup. The worker is not started at all in that case — otherwise it would
 spend all 8 attempts on every chunk and mark the corpus `dead` for nothing.
 
-## Discover and tagging
+## Discover
 
 `POST /discover` takes `{"query": …, "max_results": 5}` (1–20) and proxies one call
 to `{OPENAI_BASE_URL}/search`, returning `{query, results: [{title, url, content,
@@ -359,54 +429,33 @@ Discover page (`/discover`) shows the results and offers a per-result **Capture*
 button, which is an ordinary `POST /documents` with the result's `content`, `title`
 and `url`.
 
-Tagging is a second background worker on the same runtime. A prose capture creates
-a `document_job` row of kind `tag` with `status = 'pending'`; the worker claims one
-at a time (`running`, attempts incremented in the claim transaction), sends the
-title, URL and first `MEM2_TAG_MAX_CHARS` characters to `{base}/decisions`, and
-stores the answers in `document_tag`:
+Summaries are a background job on the same runtime. A prose capture queues a
+`summary` row in `document_job`; the worker claims one at a time (`running`,
+attempts incremented in the claim transaction), sends the title, URL and first
+`MEM2_SUMMARY_MAX_CHARS` characters to `{base}/chat/completions`, collapses the
+answer to one line and stores it in `document.summary` in the same transaction
+that marks the job done. The same claimed-`body_hash` guard applies, so a refresh
+during the call discards the stale answer. Failures back off `30 s / 2 min /
+10 min / 30 min` and the job is `dead` after 5 attempts. Verbatim captures and
+documents without text start `skipped`; moving to `semantic` or `stub` marks a
+still-pending summary job `skipped`, because the text is gone, while a summary
+already written survives every tier. At startup `store::reset_running_jobs`
+requeues claims interrupted by a crash, just as `reset_running` does for chunks.
 
-- one question per kind in the document owner's taxonomy. The built-in seed is
-  **topic** (the `MEM2_TOPICS` labels), **durability** (`evergreen`/`ephemeral`)
-  and **language** (English, German, French, Spanish, Russian, Chinese, other),
-  but users can add, remove and reorder kinds and their variants.
+Summaries never block capture or search. Without `OPENAI_API_KEY`, no summary is
+produced, and consolidation keeps the text rather than reducing a document with
+no gist.
 
-Every question is a `choice` with an object `criteria` (variant label →
-description). The answer is validated against the closed set before it is stored;
-an unknown or missing answer for a required kind is a failed attempt, not a new
-label. Optional kinds may be left unanswered. Failures back off `30 s / 2 min /
-10 min / 30 min` and the job is `dead` after 5 attempts. On success the write
-carries the `body_hash` that was claimed: a capture that refreshed the body in the
-meantime has already reset the job and cleared its tags, and the stale result
-must not resurrect them. Every tagging pass replaces all of the document's labels;
-the taxonomy is the only user-managed vocabulary. At startup
-`store::reset_running_jobs` requeues claims interrupted by a crash, just as
-`reset_running` does for chunks.
-
-Tagging never blocks capture or search. Without `OPENAI_API_KEY`, or with
-`MEM2_TAGGING=0`, the worker is simply not started; `GET /tags` still answers, with
-an empty list. The `?tags=` search filter matches a label in any kind and is applied
-after the candidate legs, so it behaves the same in text, semantic and hybrid mode.
-`tag_mode=any|all` chooses whether one label or every label must match.
-
-Summaries are the second job kind on the same queue. A prose capture queues a
-`summary` row next to `tag`; the worker claims only `full` documents (it needs the
-body), sends the title, URL and first `MEM2_SUMMARY_MAX_CHARS` characters to
-`{base}/chat/completions`, collapses the answer to one line and stores it in
-`document.summary` in the same transaction that marks the job done. The same
-claimed-`body_hash` guard applies, so a refresh during the call discards the stale
-answer. Verbatim captures and documents without text start `skipped`; moving to
-`semantic` or `stub` marks a still-pending summary job `skipped`, because the text
-is gone, while a summary already written survives every tier.
-
-A summary is a display fallback, not an index: it is never written to FTS and never
-embedded. `/search` returns it as its own `summary` field beside `snippet`, and the
-client chooses what to show when a hit has no excerpt left.
+A summary is a display fallback and the gist consolidation preserves, not an
+index: it is never written to FTS and never embedded. `/search` returns it as its
+own `summary` field beside `snippet`, and the client chooses what to show when a
+hit has no excerpt left.
 
 ## Capture decisions
 
 Automatic capture is a policy question, and the browser answers most of it without
 the server: user filters, optional site lists uploaded by the user, a
-readability gate and the recapture window. No site list is bundled. `POST /decide`
+readability gate and the visit bucket. No site list is bundled. `POST /decide`
 is the second stage for candidates that survive those gates.
 
 Privacy shaped the request: it carries the URL (query string and fragment removed),
@@ -423,7 +472,7 @@ already known to be durable content.
 - `all` — ask about every candidate.
 
 The model answers one closed question (`capture`: `keep` / `skip` / `unsure`)
-through the same decisions proxy the tag worker uses. An unknown label becomes
+through the same decisions proxy. An unknown label becomes
 `unsure`, not a new action. Only an explicit `skip` stops a capture. A missing key,
 disabled endpoint, timeout or upstream error returns `degraded: true` and `unsure`:
 a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SECS`
@@ -437,15 +486,12 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /`, SPA routes | open | the bundled SvelteKit app; unknown non-API paths get its shell |
 | `GET /_app/{path}` | open | hashed SvelteKit assets embedded in the binary |
 | `POST /documents` | auth | store a document |
-| `GET /search`, `POST /search` | auth | text / semantic / hybrid, including `tags` |
+| `GET /search`, `POST /search` | auth | text / semantic / hybrid |
 | `POST /discover` | auth | proxy one web search, persist nothing |
 | `POST /decide` | auth | classify one candidate from URL, title and readability numbers; closed label |
-| `GET /tags` | auth | tag labels and document counts |
-| `POST /tags/rename`, `DELETE /tags` | auth | rename or remove one label on every document |
-| `GET /taxonomy`, `PUT /taxonomy` | auth | read or replace the caller's tag kinds and variants |
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200, same filters as `/search` |
 | `DELETE /documents` | auth | remove the caller's whole archive |
-| `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body and tags) / remove |
+| `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body) / remove |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
 | `GET /api/session` | open | rotate and return the CSRF token for an existing session |
 | `DELETE /api/session` | open | delete the session row and clear the cookie |
@@ -580,16 +626,17 @@ the property that matters: nothing is fetched or stored on the server's initiati
 The client may capture automatically, but the decision to send a page is made at the
 edge, where the user can see and override it.
 
-**Tags are derived, never authoritative.** `document_tag` is rebuilt by a worker
-from the body, so a body refresh clears it; the labels come from closed sets and a
-model answer outside them is a failure, not a new category. Nothing in search
-depends on tagging: a dead decisions endpoint degrades the tag menu, not retrieval.
+**The archive is an index of encounters, not a knowledge base.** Each row keeps
+identity (URL, title, domain, hashes), the gist, and how often and when it was
+seen; full text is a temporary asset that a user's retention policy can drop once
+the age check passes. Search always has a surface to answer with, because a
+document is never reduced without a gist and complete embeddings.
 
-`plan.md` says not to build a custom memory engine, and that still holds: what
-looked like a large re-implementation turned out to be chunking (~120 lines), an
-embeddings client (~150 lines), three indexed identity lookups, and indexing delegated
-to two SQLite extensions. The warning was against rebuilding a product, not against
-using an index SQLite already ships.
+The project deliberately does not build a custom memory engine: what looked like
+a large re-implementation turned out to be chunking (~120 lines), an embeddings
+client (~150 lines), three indexed identity lookups, and indexing delegated to two
+SQLite extensions. The warning was against rebuilding a product, not against using
+an index SQLite already ships.
 
 ## Deliberate limits
 

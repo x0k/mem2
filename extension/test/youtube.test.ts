@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { youtubeAdapter } from "../src/adapters/youtube";
 import {
   buildYouTubeDocument,
   canonicalWatchUrl,
@@ -79,6 +80,30 @@ describe("buildYouTubeDocument", () => {
     expect(doc.body).toContain("Language: en (auto-generated)");
     expect(doc.body).toContain("Transcript:");
     expect(doc.body).toContain("[0:00] hello");
+  });
+
+  it("reports the transcript line count as quality paragraphs", () => {
+    const doc = youtubeAdapter.format(
+      {
+        videoId: "dQw4w9WgXcQ",
+        title: "A video",
+        channel: "",
+        description: "",
+        durationSeconds: 0,
+        published: "",
+        language: "",
+        automatic: false,
+        segments: [
+          { startMs: 0, text: "one" },
+          { startMs: 40_000, text: "two" },
+          { startMs: 80_000, text: "three" },
+        ],
+        error: "",
+      },
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    );
+    expect(doc.quality.paragraphs).toBe(3);
+    expect(doc.quality.linkDensity).toBe(0);
   });
 
   it("records an unavailable transcript", () => {

@@ -2,24 +2,11 @@
   import { api, jsonInit } from "../api";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
   import { debounce } from "../task.svelte";
-  import {
-    SOURCE_TYPES,
-    type DocumentSummary,
-    type SearchResponse,
-    type TagCount,
-    type TagMode,
-  } from "../types";
+  import { SOURCE_TYPES, type DocumentSummary, type SearchResponse } from "../types";
   import Button from "./Button.svelte";
   import PagedList from "./PagedList.svelte";
   import Panel from "./Panel.svelte";
   import SectionHeader from "./SectionHeader.svelte";
-  import TagFilter from "./TagFilter.svelte";
-
-  interface Props {
-    tags?: TagCount[];
-  }
-
-  let { tags: knownTags = [] }: Props = $props();
 
   let q = $state("");
   let mode = $state("hybrid");
@@ -27,13 +14,9 @@
   let domain = $state("");
   let since = $state("");
   let until = $state("");
-  let selectedTags = $state<string[]>([]);
-  let tagMode = $state<TagMode>("any");
 
   let searching = $derived(q.trim() !== "");
-  let filtering = $derived(
-    Boolean(sourceType || domain.trim() || since || until || selectedTags.length),
-  );
+  let filtering = $derived(Boolean(sourceType || domain.trim() || since || until));
 
   /// Resets the filter fields but keeps the query, so the same search can be
   /// widened without retyping it.
@@ -42,8 +25,6 @@
     domain = "";
     since = "";
     until = "";
-    selectedTags = [];
-    tagMode = "any";
   }
 
   let listTitle = $derived(searching ? "Results" : "Latest");
@@ -62,13 +43,11 @@
     domain?: string;
     since?: string;
     until?: string;
-    tags?: string[];
-    tag_mode?: TagMode;
   }
 
   /// One cursor, one list: the key decides which source the list pages through.
   function requestKey(): string {
-    const filters = [sourceType, domain.trim(), since, until, selectedTags.join(","), tagMode];
+    const filters = [sourceType, domain.trim(), since, until];
     return searching
       ? JSON.stringify(["search", q.trim(), mode, ...filters])
       : JSON.stringify(["latest", ...filters]);
@@ -83,10 +62,6 @@
       ["until", until],
     ] as const) {
       if (value) body[key] = value;
-    }
-    if (selectedTags.length > 0) {
-      body.tags = selectedTags;
-      body.tag_mode = tagMode;
     }
     return body;
   }
@@ -114,11 +89,6 @@
       until,
     })) {
       if (value) params.push([key, value]);
-    }
-    if (selectedTags.length > 0) {
-      // A query string cannot repeat `tags`; the server splits commas.
-      params.push(["tags", selectedTags.join(",")]);
-      params.push(["tag_mode", tagMode]);
     }
     return params.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
   }
@@ -198,8 +168,6 @@
         <input class="field-sm w-full" type="date" bind:value={until} />
       </label>
     </div>
-
-    <TagFilter tags={knownTags} bind:selected={selectedTags} bind:mode={tagMode} />
 
     {#if filtering}
       <div class="flex justify-end">

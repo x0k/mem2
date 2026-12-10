@@ -167,7 +167,7 @@ share the same id and switching between them keeps settings.
 `CHANGELOG.md` is written by the release workflow (`knope prepare-release`).
 Knope turns the pending change files into a version section, so the change
 files should read like release notes, not like commit messages. Breaking
-changes, configuration changes and backend/auth/tag/migration changes are
+changes, configuration changes and backend/auth/migration changes are
 called out under their own headings. Each entry also links to the pull request,
 commit and author that introduced it.
 
@@ -192,6 +192,6 @@ understands makes startup fail. Postgres migrations also run
 
 Authentication has no separate migration: `MEM2_AUTH_MODE` and its settings are
 read from the environment at startup, and users, sessions and API keys live in
-the same schema. Tag jobs left `running` by a crash are requeued at startup;
-manual `user` tags survive a recapture. `/health` reports the running
+the same schema. Jobs left `running` by a crash are requeued at startup, and a
+recapture keeps the document's existing identity. `/health` reports the running
 `schema_version`.
