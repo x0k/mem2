@@ -1205,6 +1205,14 @@ impl Store for SqliteStore {
         sqlite(&db, move |conn| store::delete_all_documents(conn, user_id)).await
     }
 
+    async fn reset_deferred_reviews(&self, user_id: i64, now: String) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::reset_deferred_reviews(conn, user_id, &now)
+        })
+        .await
+    }
+
     async fn requeue_user(&self, user_id: i64) -> Result<usize> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::requeue_user(conn, user_id)).await

@@ -1628,6 +1628,20 @@ impl Store for PostgresStore {
         Ok(deleted)
     }
 
+    async fn reset_deferred_reviews(&self, user_id: i64, now: String) -> Result<u64> {
+        let reset = sqlx::query(
+            "UPDATE document SET consolidate_after = $2
+             WHERE user_id = $1 AND consolidate_after IS NOT NULL AND consolidate_after > $2",
+        )
+        .bind(user_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .context("reset deferred reviews")?
+        .rows_affected();
+        Ok(reset)
+    }
+
     async fn requeue_user(&self, user_id: i64) -> Result<usize> {
         let mut tx = self.pool.begin().await.context("begin requeue")?;
         let n = sqlx::query(
