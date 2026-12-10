@@ -56,12 +56,31 @@ const SNIPPET_TOKENS: usize = 64;
 /// What FTS5 is asked to put where the excerpt is cut.
 const SNIPPET_MARKER: &str = " … ";
 
-/// Preview length for a semantic-only hit, which has no match position to centre a
-/// snippet on.
-const PREVIEW_CHARS: usize = 320;
-
 /// RRF smoothing constant.
 const RRF_K: f64 = 60.0;
+
+/// Largest cosine distance a related document may have. Beyond it the closest
+/// chunk pair is nearer orthogonal than related (distance 1.0), and calling
+/// the document "related" would be a lie the distance badge then has to
+/// excuse. 0.7 (similarity 0.3) is generous for `bge-m3`: same-topic passages
+/// from different documents typically land well under it, unrelated ones do
+/// not. Exported so the threshold is visible — and testable — in one place.
+pub const MAX_RELATED_DISTANCE: f64 = 0.7;
+
+/// Candidates one query chunk examines when looking for related documents.
+/// Larger than the page size by enough that several candidates belonging to
+/// the same document cannot crowd the others out.
+pub const RELATED_CANDIDATES: usize = 50;
+
+/// Most of a document's chunk vectors used as related-search queries. A long
+/// document can have hundreds of chunks; running one KNN per chunk would make
+/// the document page pay for all of them. Evenly spaced sampling (see
+/// `sample_vectors`) keeps coverage of the whole text at a bounded cost.
+pub const MAX_RELATED_QUERY_CHUNKS: usize = 16;
+
+/// Default and maximum number of related documents one response carries.
+pub const DEFAULT_RELATED_LIMIT: usize = 5;
+pub const MAX_RELATED_LIMIT: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -482,7 +501,8 @@ pub struct Hit {
     pub score: f64,
     /// Which legs found it.
     pub matched: MatchKind,
-    /// Text around the match, or a preview of the chunk for a semantic-only hit.
+    /// Text around the match, or the matching chunk's full text for a
+    /// semantic-only hit (display shortening is the client's job).
     /// Empty when no text is left at the document's tier; the client decides
     /// whether `summary` is a good stand-in for display.
     pub snippet: String,
@@ -643,9 +663,9 @@ pub async fn run(
             captured_at: doc.captured_at.clone(),
             score,
             matched,
-            // The matching passage when the text leg found it, or the best chunk
-            // preview for a semantic-only hit. A document whose text is gone has
-            // neither; `summary` rides alongside for the client to show.
+            // The matching passage when the text leg found it, or the best
+            // chunk's full text for a semantic-only hit. A document whose
+            // text is gone has neither; `summary` rides alongside.
             snippet: candidate
                 .snippet
                 .or_else(|| chunk.map(|c| preview(&c.text)).filter(|s| !s.is_empty()))
@@ -669,6 +689,131 @@ pub async fn run(
     let total = hits.len();
     let page: Vec<Hit> = hits.into_iter().skip(req.offset).take(req.limit).collect();
     Ok(response(req, started, total, page, notes))
+}
+
+/// Documents related to the one with `document_seq`, closest first.
+///
+/// The document's own stored chunk vectors are the queries — no embedding
+/// call, so this works without an API key as long as the chunks are embedded,
+/// and it works at the `semantic` tier, whose vectors survive its text. Each
+/// other document is scored by its closest chunk pair with this one (the same
+/// grouping semantic search uses), kept only within
+/// [`MAX_RELATED_DISTANCE`], and returned as a [`Hit`] whose `score` is the
+/// pair's similarity (`1 - distance`) rather than a fusion score.
+///
+/// A document with no vectors — not yet embedded, `verbatim`, or `stub` —
+/// relates to nothing and returns an empty list; that is a normal state, not
+/// an error. The document needs no lookup first: an unknown `seq` has no
+/// vectors either, and the HTTP layer resolves existence (404 for a missing
+/// document) before calling this.
+pub async fn related(
+    store: &dyn Store,
+    user_id: i64,
+    document_seq: i64,
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    let limit = limit.clamp(1, MAX_RELATED_LIMIT);
+    let vectors = store.document_vectors(user_id, document_seq).await?;
+    if vectors.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Neighbours of a chunk include the document's own chunks (distance 0 to
+    // itself), and the index cannot exclude a `document_seq` in the KNN
+    // prefilter (`vec0` metadata filters are equalities). Examining
+    // `RELATED_CANDIDATES` plus every own vector guarantees at least
+    // `RELATED_CANDIDATES` other chunks are examined per query; the self
+    // hits are then dropped below.
+    let examined = RELATED_CANDIDATES + vectors.len();
+    let queries = sample_vectors(&vectors, MAX_RELATED_QUERY_CHUNKS);
+
+    let mut best: HashMap<i64, Candidate> = HashMap::new();
+    for query in queries {
+        let hits = store
+            .vector_search(user_id, query.clone(), examined, Some(MAX_RELATED_DISTANCE))
+            .await?;
+        for hit in hits {
+            if hit.document_seq == document_seq {
+                continue;
+            }
+            let entry = best.entry(hit.document_seq).or_default();
+            if entry.distance.is_none_or(|current| hit.distance < current) {
+                entry.distance = Some(hit.distance);
+                entry.chunk_id = Some(hit.chunk_id);
+            }
+        }
+    }
+    if best.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut ranked: Vec<(i64, Candidate)> = best.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        a.1.distance
+            .unwrap_or(f64::INFINITY)
+            .partial_cmp(&b.1.distance.unwrap_or(f64::INFINITY))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.0.cmp(&a.0))
+    });
+    ranked.truncate(limit);
+
+    let seqs: Vec<i64> = ranked.iter().map(|(seq, _)| *seq).collect();
+    let docs = store.documents_by_seq(user_id, seqs).await?;
+    let chunk_ids: Vec<i64> = ranked
+        .iter()
+        .filter_map(|(_, candidate)| candidate.chunk_id)
+        .collect();
+    let chunks = store.chunks_by_id(chunk_ids).await?;
+
+    let mut hits = Vec::new();
+    for (seq, candidate) in ranked {
+        let Some(doc) = docs.get(&seq) else {
+            // Deleted between the index lookup and here, as in `run`.
+            continue;
+        };
+        let distance = candidate.distance.unwrap_or(1.0);
+        let chunk = chunks.get(&seq);
+        hits.push(Hit {
+            document_id: doc.id.clone(),
+            seq: doc.seq,
+            title: doc.title.clone(),
+            url: doc.url.clone(),
+            domain: doc.domain.clone(),
+            source_type: doc.source_type.clone(),
+            captured_at: doc.captured_at.clone(),
+            // Similarity, not fusion: there is only one leg here, and
+            // `1 - distance` keeps the "higher is better" reading of `score`.
+            score: 1.0 - distance,
+            matched: MatchKind::Semantic,
+            snippet: chunk
+                .map(|c| preview(&c.text))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default(),
+            summary: doc.summary.clone(),
+            categories: doc.categories.clone(),
+            distance: Some(distance),
+            chunk_ordinal: chunk.map(|c| c.ordinal),
+        });
+    }
+    Ok(hits)
+}
+
+/// Evenly spaced picks from `vectors`, first and last included.
+///
+/// Sampling in chunk order rather than taking the first chunks keeps a long
+/// document's later sections represented; a document whose related passage
+/// sits in an unsampled chunk simply ranks that neighbour lower, it does not
+/// break. Indices are deduplicated by construction when `max` is at least 2
+/// and the input is longer than `max` (consecutive picks strictly increase).
+fn sample_vectors<T: Clone>(vectors: &[T], max: usize) -> Vec<T> {
+    if vectors.len() <= max || max == 0 {
+        return vectors.to_vec();
+    }
+    if max == 1 {
+        return vec![vectors[0].clone()];
+    }
+    (0..max)
+        .map(|i| vectors[i * (vectors.len() - 1) / (max - 1)].clone())
+        .collect()
 }
 
 fn response(
@@ -1059,14 +1204,14 @@ pub(crate) fn chunks_by_id(conn: &Connection, ids: &[i64]) -> Result<HashMap<i64
     Ok(out)
 }
 
+/// The snippet for a hit that has no match position to centre an excerpt on
+/// (semantic-only search, related documents): the chunk's full text, trimmed.
+/// No server-side truncation or marker — a chunk is one bounded unit
+/// (`chunk::TARGET_CHARS`), and shortening for display is the client's job
+/// (the web UI clamps card snippets with CSS). An artificial cut with a
+/// trailing "…" only produced a stray token wrapping onto its own line.
 fn preview(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= PREVIEW_CHARS {
-        return trimmed.to_string();
-    }
-    let mut out: String = trimmed.chars().take(PREVIEW_CHARS).collect();
-    out.push_str(" …");
-    out
+    text.trim().to_string()
 }
 
 /// Shortens a query for a log line, so a 2000-character query does not end up in
@@ -1995,6 +2140,202 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("q is required"), "{err}");
+    }
+
+    /// Runs the related-documents lookup on a current-thread runtime, like
+    /// `search` above.
+    fn related_docs(db: &Shared, seq: i64, limit: usize) -> Result<Vec<Hit>> {
+        let store = SqliteStore::new(db.clone());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(related(&store, DEFAULT_USER_ID, seq, limit))
+    }
+
+    #[test]
+    fn related_groups_by_document_excludes_self_and_the_distant() {
+        // Source doc-1; doc-2 close twice (the second chunk closest of all);
+        // doc-4 also close; doc-3 orthogonal; doc-5 identical but another
+        // user's.
+        let conn = db();
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO user (id, issuer, subject, display_name, created_at)
+             VALUES (2, 'test', 'bob', 'Bob', '2026-11-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        let docs: [(i64, i64, &str, &str, [f32; 4]); 6] = [
+            (1, 1, "doc-1", "source chunk", [1.0, 0.0, 0.0, 0.0]),
+            (2, 1, "doc-2", "a close motor chunk", [0.9, 0.1, 0.0, 0.0]),
+            (3, 2, "doc-3", "unrelated bread chunk", [0.0, 1.0, 0.0, 0.0]),
+            (4, 1, "doc-4", "another close chunk", [0.8, 0.2, 0.0, 0.0]),
+            (
+                5,
+                2,
+                "doc-5",
+                "someone else's identical chunk",
+                [1.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                6,
+                1,
+                "doc-2",
+                "the closest chunk of all",
+                [0.99, 0.05, 0.0, 0.0],
+            ),
+        ];
+        let mut inserted: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for (chunk_id, user_id, doc_id, text, direction) in docs {
+            let seq: i64 = doc_id.strip_prefix("doc-").unwrap().parse().unwrap();
+            if inserted.insert(seq) {
+                conn.lock()
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO document (id, seq, user_id, body, body_hash, source_type,
+                                            captured_at, updated_at, chunk_count)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'note', '2026-11-01T00:00:00.000Z',
+                             '2026-11-01T00:00:00.000Z', 1)",
+                        params![doc_id, seq, user_id, text, format!("hash-{seq}")],
+                    )
+                    .unwrap();
+            }
+            let ordinal = if chunk_id == 6 { 1 } else { 0 };
+            conn.lock().unwrap().execute(
+                "INSERT INTO chunk (id, document_id, document_seq, ordinal, text, start, length, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, 8, 'embedded')",
+                params![chunk_id, doc_id, seq, ordinal, text],
+            )
+            .unwrap();
+            vec::upsert(
+                &conn.lock().unwrap(),
+                user_id,
+                chunk_id,
+                seq,
+                &unit(direction),
+            )
+            .unwrap();
+        }
+
+        let out = related_docs(&conn, 1, 5).unwrap();
+        let ids: Vec<&str> = out.iter().map(|h| h.document_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["doc-2", "doc-4"],
+            "closest document first; self, orthogonal and another user's are absent: {out:?}"
+        );
+        // Grouped by document, scored by the closest chunk pair.
+        assert_eq!(out[0].chunk_ordinal, Some(1));
+        assert!(
+            out[0].snippet.contains("the closest chunk of all"),
+            "{out:?}"
+        );
+        assert_eq!(out[0].matched, MatchKind::Semantic);
+        let distance = out[0].distance.expect("a related hit carries its distance");
+        assert!(distance < MAX_RELATED_DISTANCE, "{distance}");
+        assert!(
+            (out[0].score - (1.0 - distance)).abs() < 1e-9,
+            "score is the pair's similarity"
+        );
+
+        let one = related_docs(&conn, 1, 1).unwrap();
+        assert_eq!(one.len(), 1, "the limit caps the list");
+        assert_eq!(one[0].document_id, "doc-2");
+    }
+
+    #[test]
+    fn related_without_vectors_is_empty_not_an_error() {
+        // Captured but not yet embedded (and, by the same token, `verbatim`
+        // and `stub` documents): nothing to query with, so nothing related.
+        let conn = db();
+        add(
+            &conn,
+            1,
+            "Pending",
+            "waiting for its embedding",
+            "https://example.org/p",
+            "note",
+            "2026-11-01T00:00:00.000Z",
+        );
+        assert!(related_docs(&conn, 1, 5).unwrap().is_empty());
+        assert!(
+            related_docs(&conn, 999, 5).unwrap().is_empty(),
+            "an unknown seq has no vectors and relates to nothing"
+        );
+    }
+
+    #[test]
+    fn a_semantic_snippet_is_the_full_chunk_without_a_truncation_marker() {
+        // Well over the old 320-character preview cut: the snippet is the
+        // chunk's whole text, with no trailing "…" appended. Shortening for
+        // display is the client's job (CSS line-clamp), not the server's.
+        let conn = db();
+        let text = format!("{}tail-marker", "filler words here. ".repeat(60));
+        conn.lock().unwrap().execute(
+            "INSERT INTO document (id, seq, user_id, body, body_hash, source_type, captured_at, updated_at, chunk_count)
+             VALUES ('doc-1', 1, 1, ?1, 'hash-1', 'note', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 1)",
+            params![text],
+        )
+        .unwrap();
+        conn.lock().unwrap().execute(
+            "INSERT INTO chunk (document_id, document_seq, ordinal, text, start, length, status)
+             VALUES ('doc-1', 1, 0, ?1, 0, 8, 'embedded')",
+            params![text],
+        )
+        .unwrap();
+        vec::upsert(
+            &conn.lock().unwrap(),
+            DEFAULT_USER_ID,
+            1,
+            1,
+            &unit([1.0, 0.0, 0.0, 0.0]),
+        )
+        .unwrap();
+
+        let request = SearchRequest::parse(
+            SearchQuery {
+                q: "anything".into(),
+                mode: Some("semantic".into()),
+                ..SearchQuery::default()
+            },
+            MAX_QUERY_CHARS,
+        )
+        .unwrap();
+        let out = search(
+            &conn,
+            DEFAULT_USER_ID,
+            &request,
+            Some(&unit([1.0, 0.0, 0.0, 0.0])),
+        )
+        .unwrap();
+
+        assert_eq!(out.total, 1);
+        assert_eq!(
+            out.results[0].snippet,
+            text.trim(),
+            "the full chunk text, not a 320-character preview"
+        );
+        assert!(!out.results[0].snippet.ends_with('…'));
+    }
+
+    #[test]
+    fn sampling_spreads_queries_over_the_whole_document() {
+        let many: Vec<i32> = (0..100).collect();
+        let picked = sample_vectors(&many, MAX_RELATED_QUERY_CHUNKS);
+        assert_eq!(picked.len(), MAX_RELATED_QUERY_CHUNKS);
+        assert_eq!(picked.first(), Some(&0), "the opening chunk is a query");
+        assert_eq!(picked.last(), Some(&99), "the closing chunk is one too");
+        assert!(
+            picked.windows(2).all(|pair| pair[1] > pair[0]),
+            "picks advance through the document: {picked:?}"
+        );
+        assert_eq!(
+            sample_vectors(&[1, 2, 3], MAX_RELATED_QUERY_CHUNKS),
+            vec![1, 2, 3],
+            "short documents keep every chunk"
+        );
     }
 
     // Keeps the helper honest: CaptureInput is what capture.rs builds, and this

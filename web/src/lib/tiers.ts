@@ -19,13 +19,13 @@ export const TIERS: readonly TierInfo[] = [
     tier: "semantic",
     label: "Semantic only",
     description: "Text is gone; vectors still answer meaning-based searches. Irreversible.",
-    badge: "border-warn/40 text-warn",
+    badge: "border-line text-muted",
   },
   {
     tier: "stub",
     label: "Stub",
-    description: "Only the row, hashes and gist remain. Nothing about the content is searchable.",
-    badge: "border-err/40 text-err",
+    description: "Only the row and hashes remain. Nothing about the content is searchable.",
+    badge: "border-line text-muted",
   },
 ] as const;
 

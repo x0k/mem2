@@ -47,6 +47,14 @@ pub trait VectorIndex: Send + Sync {
         k: usize,
         min_distance: Option<f64>,
     ) -> Result<Vec<VectorMatch>>;
+
+    /// The stored vectors of one document's embedded chunks, in chunk order.
+    /// Empty for a document with no embedded chunks (not yet embedded,
+    /// `verbatim`, or reduced to `stub`); a `semantic` document keeps its
+    /// vectors, so it still answers. This is what makes related-document
+    /// lookup a pure index query: the document's own chunks are the queries,
+    /// so no embedding-endpoint call is needed.
+    async fn document_vectors(&self, user_id: i64, document_seq: i64) -> Result<Vec<Vec<i8>>>;
 }
 
 /// Everything the service needs from a database.

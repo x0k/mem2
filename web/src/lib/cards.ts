@@ -49,6 +49,17 @@ export function documentCard(doc: DocumentSummary): MemoryCard {
 }
 
 export function hitCard(hit: Hit): MemoryCard {
+  // Server excerpts end with an ellipsis marker (" …" for semantic previews,
+  // " … " for FTS). Drop a trailing one: it can wrap onto its own line in a
+  // wide card, and the snippet's line-clamp already ellipsizes overflow. A
+  // leading marker stays — it signals a mid-text excerpt.
+  // Collapse whitespace runs first: full chunk previews contain "\n\n"
+  // paragraph breaks, which would otherwise render as a blank line inside
+  // the card's line-clamped snippet.
+  const snippet = hit.snippet
+    .replace(/\s+/g, " ")
+    .replace(/\s*…\s*$/, "")
+    .trim();
   return {
     key: `${hit.document_id}:${hit.seq}`,
     document_id: hit.document_id,
@@ -60,7 +71,7 @@ export function hitCard(hit: Hit): MemoryCard {
     matched: hit.matched,
     // The server returns the excerpt and the stored summary as separate fields;
     // when the text is gone the summary is the useful line to show.
-    snippet: hit.snippet || hit.summary || undefined,
+    snippet: snippet || hit.summary || undefined,
     categories: hit.categories,
     distance: hit.distance,
     chunk_ordinal: hit.chunk_ordinal,

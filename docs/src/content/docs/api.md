@@ -48,6 +48,7 @@ reload works.
 | `POST /consolidation/reset-reviews` | Make every deferred review due now (future `consolidate_after` becomes now); settled documents are untouched. Returns `{"reset": n}`; session-only. |
 | `GET /documents` | List newest first. Takes the same `source_type`, `domain`, `since`, `until`, `external_id`, `url` and `category` filters as `/search`, plus `limit` and `offset`. |
 | `GET /documents/{id}` | One document, with body (when still stored) and `storage_tier`. |
+| `GET /documents/{id}/related` | The caller's documents closest to this one by chunk embedding, closest first. Optional `limit` (default 5, max 20). Answered from stored vectors — no embedding call. |
 | `DELETE /documents/{id}` | Remove it from documents, chunks, vectors and FTS. |
 | `DELETE /documents` | Delete every document owned by the caller, with their derived rows; returns `{"deleted": n}`. |
 | `POST /api/session` | Exchange `MEM2_TOKEN`, an OIDC JWT, or a forward-auth identity for an HttpOnly session cookie and `csrf_token`. API keys are rejected. |
@@ -136,7 +137,7 @@ Every document has a `storage_tier`, and the ladder only moves forward:
 | --- | --- |
 | `full` | plain body, FTS row, chunk geometry, vectors |
 | `semantic` | gist, chunk geometry and vectors; no body and no FTS row |
-| `stub` | the document row, title, URL, hashes and gist only |
+| `stub` | the document row, title, URL and hashes (plus the gist, when one was written before the text went) |
 
 A document may only leave `full` once every chunk has a vector; otherwise
 consolidation defers it and retries later. A chunkless (`verbatim`) document is
@@ -224,6 +225,27 @@ comma-separated) takes `kind:label` entries such as
 faceted: OR within a kind (`topic:technology` or `topic:culture`), AND across
 kinds. The kind must be one of the three fixed questions, and an unknown
 label simply matches nothing.
+
+## Related documents
+
+`GET /documents/{id}/related?limit=5` answers with
+`{"document_id": …, "related": […], "limit": …}`, where each entry is a search
+hit: the other document's metadata, its closest chunk's preview as `snippet`
+(or `summary` when no text remains), its `categories`, and the pair's cosine
+`distance` (`score` is the similarity, `1 - distance`). The document page
+shows these as its "Related memories" section.
+
+The queries are the document's own stored chunk vectors, so the route makes
+no embedding-endpoint call: it works without an API key once chunks are
+embedded, and a `semantic`-tier document still relates through its surviving
+vectors. Each other document is scored by its closest chunk pair with this
+one — the same grouping semantic search uses — and only pairs within a
+cosine distance of 0.7 count as related. Long documents contribute an evenly
+spaced sample of at most 16 chunk vectors as queries, so the cost stays
+bounded however many chunks a capture produced. A document with no embedded
+chunks (`verbatim`, `stub`, or still waiting for the embedding worker)
+answers with an empty `related` list rather than an error; a missing
+document answers `404`, like `GET /documents/{id}`.
 
 ## Keys
 

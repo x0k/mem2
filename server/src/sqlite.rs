@@ -1109,6 +1109,14 @@ impl VectorIndex for SqliteStore {
         })
         .await
     }
+
+    async fn document_vectors(&self, user_id: i64, document_seq: i64) -> Result<Vec<Vec<i8>>> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            vec::vectors_for_document(conn, user_id, document_seq)
+        })
+        .await
+    }
 }
 
 #[async_trait]

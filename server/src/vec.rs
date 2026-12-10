@@ -149,6 +149,34 @@ pub fn search(
     rows.map(|r| r.context("read vec0 KNN row")).collect()
 }
 
+/// The stored vectors of one document's chunks, in ordinal order.
+///
+/// Read through the `chunk` join so the order is chunk order rather than
+/// `chunk_vec` storage order; related-document sampling spreads its queries
+/// evenly over the document, which only means anything in this order.
+pub fn vectors_for_document(
+    conn: &Connection,
+    user_id: i64,
+    document_seq: i64,
+) -> Result<Vec<Vec<i8>>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.embedding FROM chunk_vec v
+             JOIN chunk c ON c.id = v.chunk_id
+             WHERE v.document_seq = ?1 AND v.user_id = ?2
+             ORDER BY c.ordinal, c.id",
+        )
+        .context("prepare document vector read")?;
+    let rows = stmt
+        .query_map(params![document_seq, user_id], |r| {
+            r.get::<_, Vec<u8>>(0)
+                .map(|bytes| bytes.iter().map(|b| *b as i8).collect::<Vec<i8>>())
+        })
+        .context("read document vectors")?;
+    rows.collect::<Result<_, _>>()
+        .context("collect document vectors")
+}
+
 fn read_match(r: &rusqlite::Row<'_>) -> rusqlite::Result<Match> {
     Ok(Match {
         chunk_id: r.get(0)?,

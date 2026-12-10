@@ -173,6 +173,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             "/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
         )
+        .route("/documents/{id}/related", get(get_related_documents::<E>))
         .merge(keys)
         .route("/api/me", get(me::<E>))
         .route("/admin/requeue", axum::routing::post(requeue::<E>));
@@ -1179,6 +1180,43 @@ async fn get_document<E: EmbedSource>(
     let doc: Option<DocBody> = state.store.get_document(user.0, id).await?;
     doc.map(|doc| Json(doc).into_response())
         .ok_or_else(|| ApiError::not_found("no such document"))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RelatedParams {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// `GET /documents/{id}/related?limit=5` — the caller's documents closest to
+/// this one by chunk embedding, closest first (see [`search::related`]).
+/// Hits carry the closest chunk's distance and preview, like a semantic
+/// search over the document itself. A document with no embedded chunks
+/// (verbatim, `stub`, still embedding) relates to nothing and answers with
+/// an empty list; a missing document is a 404, exactly as `GET
+/// /documents/{id}` answers.
+async fn get_related_documents<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    Query(params): Query<RelatedParams>,
+) -> Result<Response, ApiError> {
+    let doc = state
+        .store
+        .get_document(user.0, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("no such document"))?;
+    let limit = params
+        .limit
+        .unwrap_or(search::DEFAULT_RELATED_LIMIT as u32)
+        .clamp(1, search::MAX_RELATED_LIMIT as u32) as usize;
+    let related = search::related(state.store.as_ref(), user.0, doc.seq, limit).await?;
+    Ok(Json(serde_json::json!({
+        "document_id": doc.id,
+        "related": related,
+        "limit": limit,
+    }))
+    .into_response())
 }
 
 async fn delete_document<E: EmbedSource>(
@@ -2229,6 +2267,92 @@ mod tests {
         )
         .await;
         assert_eq!(counts["counts"]["documents"], 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn related_documents_route_uses_stored_vectors() {
+        let app_state = state(config(&[]), Deterministic::ok());
+        let store = app_state.store.clone();
+        let app = router(app_state);
+
+        // Capture and embed one document at a time (no worker runs in this
+        // test): the first two directions are close, the third orthogonal.
+        let mut ids = Vec::new();
+        for (key, text, direction) in [
+            (
+                "related:a",
+                "A brushless motor commutation timing note.",
+                [1.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                "related:b",
+                "Another brushless motor controller note.",
+                [0.9, 0.1, 0.0, 0.0],
+            ),
+            (
+                "related:c",
+                "Sourdough hydration and ferment times.",
+                [0.0, 1.0, 0.0, 0.0],
+            ),
+        ] {
+            let created =
+                json_of(call(&app, post_json("/documents", &keyed_body(text, key))).await).await;
+            ids.push(created["id"].as_str().unwrap().to_string());
+            let claimed = store.claim_chunks(100).await.unwrap();
+            assert!(
+                !claimed.is_empty(),
+                "the capture just made has pending chunks"
+            );
+            for chunk in &claimed {
+                assert!(
+                    store
+                        .finish_chunk(chunk.clone(), crate::vec::quantize(&direction))
+                        .await
+                        .unwrap()
+                );
+            }
+        }
+
+        let related =
+            json_of(call(&app, get_uri(&format!("/documents/{}/related", ids[0]))).await).await;
+        assert_eq!(related["document_id"], ids[0]);
+        assert_eq!(related["limit"], 5, "the default limit");
+        let hits = related["related"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "only the close document relates: {related}");
+        assert_eq!(hits[0]["document_id"], ids[1]);
+        assert_eq!(hits[0]["matched"], "semantic");
+        assert!(
+            hits[0]["distance"].as_f64().unwrap() < 0.7,
+            "the hit carries its cosine distance: {hits:?}"
+        );
+        assert!(
+            hits[0]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains("brushless motor controller"),
+            "the snippet previews the closest chunk: {hits:?}"
+        );
+
+        // Orthogonal to both others: related to nothing, but the route is
+        // still a 200 with an empty list.
+        let none =
+            json_of(call(&app, get_uri(&format!("/documents/{}/related", ids[2]))).await).await;
+        assert_eq!(none["related"].as_array().unwrap().len(), 0);
+
+        // The limit clamps instead of erroring.
+        let clamped = json_of(
+            call(
+                &app,
+                get_uri(&format!("/documents/{}/related?limit=0", ids[0])),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(clamped["limit"], 1);
+
+        let missing = call(&app, get_uri("/documents/no-such-id/related")).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_of(missing).await["error"], "not_found");
     }
 
     #[tokio::test(flavor = "current_thread")]

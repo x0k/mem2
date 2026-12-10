@@ -2,20 +2,24 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Badge, Button, Panel } from "mem2-ui";
+  import { Alert, Badge, Button, Panel, PanelHead } from "mem2-ui";
   import Globe from "~icons/lucide/globe";
+  import Layers from "~icons/lucide/layers";
+  import Shapes from "~icons/lucide/shapes";
   import Tags from "~icons/lucide/tags";
 
   import { api, failureText, isUnauthorized } from "#lib/api.ts";
+  import { hitCard } from "#lib/cards.ts";
   import { categoryIcons } from "#lib/category-icons.ts";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
+  import MemoryCard from "#lib/components/MemoryCard.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { firstMatchRange } from "#lib/highlight.ts";
   import { ExternalLink } from "#lib/icons.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
-  import type { DocumentBody as DocumentDetail } from "#lib/types.ts";
+  import type { DocumentBody as DocumentDetail, RelatedResponse } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
   let { params }: PageProps = $props();
@@ -27,6 +31,14 @@
       api<DocumentDetail>(`/documents/${encodeURIComponent(documentId)}`, { signal }),
     deps: (): [string] => [id],
   });
+  const relatedQuery = createQuery({
+    execute: (signal: AbortSignal, documentId: string) =>
+      api<RelatedResponse>(`/documents/${encodeURIComponent(documentId)}/related?limit=5`, {
+        signal,
+      }),
+    deps: (): [string] => [id],
+  });
+  let related = $derived(relatedQuery.isSuccess ? (relatedQuery.current?.related ?? []) : []);
   let doc = $derived(docQuery.current ?? null);
   let tier = $derived(tierInfo(doc?.storage_tier ?? "full"));
   let loading = $derived(docQuery.isProcessing);
@@ -95,14 +107,14 @@
           {doc.title || doc.url || doc.id}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge>{doc.source_type}</Badge>
+          <Badge><Shapes class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
           <Badge
             variant="custom"
             class={tier.badge}
             title={tier.description}
             aria-label={`Storage tier: ${tier.label}. ${tier.description}`}
           >
-            {tier.label}
+            <Layers class="size-3.5" aria-hidden="true" />{tier.label}
           </Badge>
           {#if doc.domain}
             <Badge><Globe class="size-3.5" aria-hidden="true" />{doc.domain}</Badge>
@@ -143,12 +155,17 @@
         <DocumentBody body={doc.body} url={doc.url} sourceType={doc.source_type} {highlightQuery} />
       </div>
     {:else}
-      <p class="text-muted text-sm leading-6">
+      <p class="text-muted mt-5 text-sm leading-6">
         {#if doc.storage_tier === "semantic"}
           The text is no longer stored at the {tier.label} tier; semantic search can still find this memory.
         {:else if doc.storage_tier === "stub"}
-          The text is no longer stored at the {tier.label} tier; only the memory's row, hashes and gist
-          remain, so its content cannot be found by search.
+          The text is no longer stored at the {tier.label} tier;
+          {#if doc.summary}
+            only the memory's row, hashes and gist remain, so its content cannot be found by search.
+          {:else}
+            only the memory's row and hashes remain — no gist was ever written for this memory — so
+            its content cannot be found by search.
+          {/if}
         {:else}
           The text is not available at the {tier.label} tier.
         {/if}
@@ -172,4 +189,18 @@
       {/if}
     </div>
   </Panel>
+  {#if relatedQuery.isSuccess && related.length > 0}
+    <section aria-labelledby="related-title" class="mt-8">
+      <PanelHead
+        id="related-title"
+        title="Related memories"
+        description="Closest to this one by meaning, from stored embeddings."
+      />
+      <div class="mt-3 space-y-3">
+        {#each related as hit (hit.document_id)}
+          <MemoryCard item={hitCard(hit)} />
+        {/each}
+      </div>
+    </section>
+  {/if}
 {/if}

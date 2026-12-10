@@ -232,7 +232,8 @@ also stay under the node's link-density ceiling and, when short, have enough
 paragraphs. Captures that reported no numbers (notes, API captures, rows from
 before schema v14) read as not readable, so wire that output deliberately.
 A `settle` node's two modes differ only in what survives: `semantic` keeps the
-gist and vectors for semantic search, `stub` keeps title, URL and gist only.
+gist and vectors for semantic search, `stub` keeps title, URL and — when one
+was written before the text went — the gist only.
 Settling is refused for chunkless verbatim captures in either mode, for the
 same reason.
 
@@ -399,6 +400,18 @@ semantic leg found it) and the document's stored `summary`. A document whose tex
 is gone has an empty `snippet`; the fallback to `summary` is the client's choice,
 not part of the ranking.
 
+Related documents (`GET /documents/{id}/related`) reuse the semantic leg with
+the document itself as the query: its stored chunk vectors (read back through
+`chunk_vec`, ordered by chunk ordinal) each run a KNN, grouped by document and
+scored by the closest chunk pair, kept only within cosine distance 0.7
+(`MAX_RELATED_DISTANCE`). Queries are capped at 16 evenly spaced chunks
+(`sample_vectors`) so a long document's page load stays bounded, and each
+query examines the candidates plus the document's own vector count, because
+`vec0` cannot exclude a `document_seq` in the KNN prefilter — the self hits
+are dropped in Rust instead. No embedding call happens on this path, which is
+why a `semantic`-tier document (vectors kept, text gone) still relates, and
+why a document with no vectors answers empty rather than degraded.
+
 ### Timestamps
 
 Every timestamp is `YYYY-MM-DDTHH:MM:SS.mmmZ`, fixed width, UTC. That makes
@@ -519,6 +532,7 @@ a decision outage must not silently stop the extension. `MEM2_DECIDE_TIMEOUT_SEC
 | `GET /documents` | auth | list, newest first, `limit` ≤ 200, same filters as `/search` |
 | `DELETE /documents` | auth | remove the caller's whole archive |
 | `GET /documents/{id}`, `DELETE /documents/{id}` | auth | read (with body) / remove |
+| `GET /documents/{id}/related` | auth | closest other documents by chunk embedding, from stored vectors; `limit` ≤ 20 |
 | `POST /api/session` | open | exchange `MEM2_TOKEN`, an OIDC JWT or a forward-auth identity for a server-side session; API keys are rejected |
 | `GET /api/session` | open | rotate and return the CSRF token for an existing session |
 | `DELETE /api/session` | open | delete the session row and clear the cookie |
