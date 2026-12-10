@@ -256,7 +256,12 @@
         {isValidConnection}
       >
         <FlowFit {active} />
-        <Background gap={20} size={1.2} bgColor="#0f1318" patternColor="#2b3747" />
+        <Background
+          gap={20}
+          size={1.2}
+          bgColor="var(--mem2-canvas)"
+          patternColor="var(--mem2-line)"
+        />
         <Controls />
       </SvelteFlow>
     </div>
@@ -460,7 +465,7 @@
     padding: 9px 14px;
     border-radius: 7px;
     background: var(--accent);
-    color: #10131a;
+    color: var(--mem2-on-accent);
     font-weight: 600;
     list-style: none;
     cursor: pointer;
@@ -561,13 +566,13 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     overflow: hidden;
-    background: #0f1318;
-    --xy-background-color: #0f1318;
-    --xy-edge-stroke: #60a5fa;
-    --xy-edge-stroke-selected: #93c5fd;
-    --xy-connectionline-stroke: #60a5fa;
-    --xy-selection-background-color: rgb(96 165 250 / 12%);
-    --xy-selection-border: 1px dashed #60a5fa;
+    background: var(--bg);
+    --xy-background-color: var(--bg);
+    --xy-edge-stroke: var(--accent);
+    --xy-edge-stroke-selected: color-mix(in srgb, var(--accent) 65%, var(--fg));
+    --xy-connectionline-stroke: var(--accent);
+    --xy-selection-background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+    --xy-selection-border: 1px dashed var(--accent);
     --xy-attribution-background-color: transparent;
   }
 
@@ -575,7 +580,7 @@
     border: 1px solid var(--line);
     border-radius: 8px;
     overflow: hidden;
-    box-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--fg) 22%, transparent);
   }
 
   .pipeline-canvas :global(.svelte-flow__controls-button) {
@@ -584,12 +589,12 @@
     padding: 4px;
     border-radius: 0;
     border-bottom: 1px solid var(--line);
-    background: #1b2129;
-    color: #cbd5e1;
+    background: var(--panel);
+    color: var(--fg);
   }
 
   .pipeline-canvas :global(.svelte-flow__controls-button:hover) {
-    background: #252d38;
+    background: var(--panel-2);
   }
 
   .pipeline-canvas :global(.svelte-flow__attribution) {
@@ -597,7 +602,7 @@
   }
 
   .pipeline-canvas :global(.svelte-flow__attribution a) {
-    color: #475569;
+    color: var(--dim);
   }
 
   .pipeline-config {
@@ -740,21 +745,21 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #60a5fa;
+    background: var(--accent);
   }
 
   .legend-dot.pass {
-    background: #4ade80;
+    background: var(--ok);
   }
 
   .legend-dot.fail {
-    background: #fbbf24;
+    background: var(--warn);
   }
 
   .pipeline-errors {
     margin: 0;
     padding: 10px 14px 10px 30px;
-    border: 1px solid #5c2e2e;
+    border: 1px solid color-mix(in srgb, var(--err) 35%, var(--line));
     border-radius: 10px;
     background: color-mix(in srgb, var(--err) 8%, var(--panel));
     color: var(--err);

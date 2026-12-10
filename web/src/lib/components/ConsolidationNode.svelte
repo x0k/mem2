@@ -12,18 +12,19 @@
   import { policyIcons } from "#lib/policy-icons.ts";
   // Accent per node kind; the shared FlowNode owns the card layout, handles
   // and typography (same component the extension's pipeline nodes use).
+  // Mid-tones (and tokens for entry/settle) read on both themes.
   const ACCENTS: Record<string, string> = {
-    entry: "#7fb4ff",
-    domain: "#f472b6",
-    url: "#93c5fd",
-    source: "#fbbf24",
-    readability: "#5eead4",
-    visits: "#38bdf8",
-    age: "#fb923c",
-    model: "#c084fc",
-    settle: "#f4d38a",
-    remove: "#f87171",
-    defer: "#a3e6e0",
+    entry: "var(--mem2-accent)",
+    domain: "#ec4899",
+    url: "#3b82f6",
+    source: "#f59e0b",
+    readability: "#14b8a6",
+    visits: "#0ea5e9",
+    age: "#f97316",
+    model: "#a855f7",
+    settle: "var(--mem2-warn)",
+    remove: "#ef4444",
+    defer: "#0d9488",
   };
   let { data, selected }: NodeProps = $props();
   const node = $derived((data as PolicyNodeData).node);

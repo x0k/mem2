@@ -133,11 +133,6 @@
     return usedCategories.find((entry) => entry.kind === kind && entry.label === label)?.count ?? 0;
   }
   let listTitle = $derived(searching ? "Results" : "Latest");
-  let listDescription = $derived.by(() => {
-    if (searching) return "Matches, best first. Loads more as you scroll.";
-    if (filtering) return "Newest matches for your filters. Loads more as you scroll.";
-    return "Everything you captured, newest first. Loads more as you scroll.";
-  });
   interface SearchBody {
     q: string;
     mode: string;
@@ -386,7 +381,7 @@
     : "space-y-4"}
 >
   <section aria-labelledby="memory-list-title">
-    <PanelHead id="memory-list-title" title={listTitle} description={listDescription} />
+    <PanelHead id="memory-list-title" title={listTitle} />
     <PagedList
       requestKey={requestKey()}
       {loadPage}

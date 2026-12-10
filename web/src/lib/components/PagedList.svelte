@@ -136,16 +136,18 @@
   </Alert>
 {/if}
 {#if summary}
-  <p class="text-muted mt-4 text-sm">{summary}</p>
+  <!-- Deliberately mirrors PanelHead's description spacing (mt-1, leading-6) so
+       the Results and Discover columns align when shown side by side. -->
+  <p class="text-muted mt-1 text-sm leading-6">{summary}</p>
 {/if}
 {#each notes as note, index (index)}
   <p class="border-accent/40 text-muted mt-2 border-l-2 pl-3 text-sm">{note}</p>
 {/each}
 {#if items.length === 0}
   {#if pageQuery.status === "idle" || pageQuery.isProcessing}
-    <p class="text-muted mt-4 text-sm">loading…</p>
+    <p class="text-muted mt-1 text-sm leading-6">loading…</p>
   {:else if showEmpty}
-    <p class="text-muted mt-4 text-sm">{emptyText}</p>
+    <p class="text-muted mt-1 text-sm leading-6">{emptyText}</p>
   {/if}
 {:else}
   <div class="mt-3 space-y-3">

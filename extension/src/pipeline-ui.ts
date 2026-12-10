@@ -139,11 +139,13 @@ export function flowFromPipeline(pipeline: Pipeline): {
   };
 }
 
+// Colours are theme tokens, not hexes: the pastel dark-mode values would
+// vanish on the light canvas, while the tokens carry a light variant.
 function edgeStyle(handle: string): string {
-  if (handle === "else" || handle === "fail" || handle === "skip") return "stroke:#fbbf24";
-  if (handle === "match" || handle === "keep" || handle === "pass") return "stroke:#4ade80";
-  if (handle === "unsure") return "stroke:#c4b5fd";
-  return "stroke:#60a5fa";
+  if (handle === "else" || handle === "fail" || handle === "skip") return "stroke:var(--mem2-warn)";
+  if (handle === "match" || handle === "keep" || handle === "pass") return "stroke:var(--mem2-ok)";
+  if (handle === "unsure") return "stroke:#8b5cf6";
+  return "stroke:var(--mem2-accent)";
 }
 
 /** Converts one stored edge to SvelteFlow, with a readable label and colour. */
@@ -155,7 +157,7 @@ export function flowEdgeFor(edge: PipelineEdge, source?: PipelineNode): Edge {
     target: edge.target,
     sourceHandle: handle || null,
     label: source ? handleLabel(source, handle) : handle || undefined,
-    labelStyle: "fill:#cbd5e1;font-size:10px;font-weight:600",
+    labelStyle: "fill:var(--mem2-muted);font-size:10px;font-weight:600",
     style: edgeStyle(handle),
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
   };

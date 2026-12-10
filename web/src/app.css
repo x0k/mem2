@@ -2,17 +2,15 @@
 @import "mem2-ui/theme.css";
 
 @layer base {
-  html {
-    color-scheme: dark;
-  }
-
+  /* color-scheme comes from tokens.css: it follows data-theme ("system"
+     defers to the OS), which the inline script in app.html stamps early. */
   body {
     @apply bg-canvas text-ink antialiased;
     font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
 
   ::selection {
-    @apply bg-accent/30 text-white;
+    @apply bg-accent/30 text-ink;
   }
 
   a {

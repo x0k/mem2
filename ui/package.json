@@ -15,6 +15,14 @@
     },
     "./tokens.css": "./dist/tokens.css",
     "./theme.css": "./dist/theme.css",
+    "./theme.js": {
+      "types": "./dist/theme.d.ts",
+      "default": "./dist/theme.js"
+    },
+    "./theme.svelte.js": {
+      "types": "./dist/theme.svelte.d.ts",
+      "default": "./dist/theme.svelte.js"
+    },
     "./*.svelte": {
       "types": "./dist/*.svelte.d.ts",
       "svelte": "./dist/*.svelte",

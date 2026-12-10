@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import { Button, Toast } from "mem2-ui";
+  import { Button, ThemeToggle, Toast } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons, type UiIcon } from "./icons";
@@ -661,9 +661,12 @@
         <span class="meta">Settings · v{version}</span>
       </div>
     </div>
-    <Button variant="secondary" size="lg" onclick={openServer}>
-      <ExternalIcon class="icon-sm" aria-hidden="true" /> Open mem2
-    </Button>
+    <div class="header-actions">
+      <ThemeToggle />
+      <Button variant="secondary" size="lg" onclick={openServer}>
+        <ExternalIcon class="icon-sm" aria-hidden="true" /> Open mem2
+      </Button>
+    </div>
   </div>
 </header>
 
@@ -772,6 +775,7 @@
 
   .app-header-inner {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
@@ -779,6 +783,13 @@
     max-width: 1180px;
     margin: 0 auto;
     padding: 14px 24px;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
 
   .brand {

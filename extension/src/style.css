@@ -6,7 +6,8 @@
    Component style blocks stay unlayered and still win over this base. */
 @layer base {
   :root {
-    color-scheme: dark;
+    /* color-scheme comes from tokens.css (loaded first): it follows
+       data-theme, with "system" deferring to the OS preference. */
     --bg: var(--mem2-canvas);
     --panel: var(--mem2-panel);
     --panel-2: var(--mem2-panel-2);

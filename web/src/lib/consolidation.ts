@@ -777,18 +777,20 @@ export function flowEdgeFor(edge: PolicyEdge, source?: PolicyNode): Edge {
     target: edge.target,
     sourceHandle: handle || null,
     label: source ? handleLabel(source, handle) : handle || undefined,
-    labelStyle: "fill:#9a9aa8;font-size:10px;font-weight:600",
+    labelStyle: "fill:var(--mem2-muted);font-size:10px;font-weight:600",
     style: edgeStyle(handle),
     // `MarkerType.ArrowClosed`; the literal avoids a runtime import.
     markerEnd: { type: "arrowclosed", width: 14, height: 14 },
   };
 }
 
+// Colours are theme tokens, not hexes: the pastel dark-mode values would
+// vanish on the light canvas, while the tokens carry a light variant.
 function edgeStyle(handle: string): string {
-  if (handle === MATCH || handle === KEEP) return "stroke:#9ee6a8";
-  if (handle === ELSE || handle === DEMOTE) return "stroke:#f4d38a";
-  if (handle === UNSURE) return "stroke:#c4b5fd";
-  return "stroke:#7fb4ff";
+  if (handle === MATCH || handle === KEEP) return "stroke:var(--mem2-ok)";
+  if (handle === ELSE || handle === DEMOTE) return "stroke:var(--mem2-warn)";
+  if (handle === UNSURE) return "stroke:#8b5cf6";
+  return "stroke:var(--mem2-accent)";
 }
 
 export function policyFromFlow(nodes: FlowNode[], edges: Edge[]): Policy {

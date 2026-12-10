@@ -143,7 +143,7 @@
   }
 
   .mem2-flow-node :global(.handle-unsure) {
-    background: #c4b5fd;
+    background: #8b5cf6;
   }
 
   :global(.in-handle) {
