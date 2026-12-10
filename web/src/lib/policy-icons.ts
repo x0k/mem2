@@ -8,10 +8,10 @@ import Visits from "~icons/lucide/eye";
 import Domain from "~icons/lucide/globe";
 import Defer from "~icons/lucide/hourglass";
 import Source from "~icons/lucide/layers";
-import Category from "~icons/lucide/tags";
 import Entry from "~icons/lucide/play";
 import Url from "~icons/lucide/route";
 import Model from "~icons/lucide/sparkles";
+import Category from "~icons/lucide/tags";
 
 import type { PolicyNodeKind } from "./consolidation";
 
