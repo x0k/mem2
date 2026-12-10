@@ -1667,7 +1667,7 @@ impl Store for PostgresStore {
         let rows = sqlx::query(
             "SELECT d.id, d.user_id, d.seen_count, d.title, d.url, d.domain,
                     d.source_type, d.captured_at, d.last_seen_at, d.word_count, d.summary,
-                    left(d.body, $3) AS body_excerpt,
+                    left(d.body, $3::int) AS body_excerpt,
                     d.chunk_count, d.embedded_count, d.storage_tier,
                     d.quality_root, d.quality_chars, d.quality_link_density,
                     d.quality_paragraphs, d.seq, d.consolidate_after
