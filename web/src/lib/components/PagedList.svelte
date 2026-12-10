@@ -2,6 +2,11 @@
   import { resolve } from "$app/paths";
   import { Alert, Badge, Button } from "mem2-ui";
   import { tick } from "svelte";
+  import Clapperboard from "~icons/lucide/clapperboard";
+  import FileText from "~icons/lucide/file-text";
+  import Globe from "~icons/lucide/globe";
+  import Layers from "~icons/lucide/layers";
+  import StickyNote from "~icons/lucide/sticky-note";
 
   import { failureText, isUnauthorized } from "../api";
   import type { CardPage, MemoryCard } from "../cards";
@@ -19,6 +24,14 @@
     highlightQuery?: string;
   }
   let { requestKey, loadPage, emptyText = "", highlightQuery = "" }: Props = $props();
+  /// Per-source glyph shown in the card's leading chip.
+  const sourceIcons: Record<string, typeof FileText> = {
+    note: StickyNote,
+    web: Globe,
+    video: Clapperboard,
+    document: FileText,
+    other: Layers,
+  };
   /// How close the sentinel gets to the viewport before the next page starts.
   const LOAD_MARGIN = 400;
   interface LoadedPage {
@@ -112,7 +125,64 @@
 </script>
 
 {#snippet memoryCard(item: MemoryCard)}
-  <article class="card-sm relative">
+  {const SourceIcon = $derived(sourceIcons[item.source_type] ?? FileText)}
+  <article class="card-sm focus-within:border-accent/60 relative flex gap-3">
+    <span
+      role="img"
+      aria-label={item.source_type}
+      title={item.source_type}
+      class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
+    >
+      <SourceIcon class="size-4" />
+    </span>
+    <div class="min-w-0 flex-1">
+      <h3 class="text-base leading-snug font-semibold">
+        <!-- The query rides along so the detail page can mark and scroll to it.
+             The stretched ::after link makes the whole card clickable. -->
+        <a
+          href={highlightQuery
+            ? resolve(`/document/[id]?highlight=${encodeURIComponent(highlightQuery)}`, {
+                id: item.document_id,
+              })
+            : resolve("/document/[id]", { id: item.document_id })}
+          class="text-ink after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none"
+        >
+          <Highlight text={item.title || item.url || item.document_id} query={highlightQuery} />
+        </a>
+      </h3>
+      {#if item.snippet}
+        <p
+          class="text-ink/85 mt-1.5 line-clamp-3 text-sm leading-6 break-words whitespace-pre-wrap"
+        >
+          <Highlight text={item.snippet} query={highlightQuery} />
+        </p>
+      {/if}
+      <div class="border-line/60 mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs">
+        {#if item.matched}
+          <Badge
+            variant="accent"
+            title={item.distance !== null && item.distance !== undefined
+              ? `Vector distance ${item.distance.toFixed(3)}`
+              : undefined}>{item.matched}</Badge
+          >
+        {/if}
+        {#if item.domain}
+          <Badge>{item.domain}</Badge>
+        {/if}
+        {#if item.embedded === false}
+          <Badge variant="warn">not fully embedded</Badge>
+        {/if}
+        <span class="text-muted ml-auto flex flex-wrap items-center gap-1.5">
+          <span>{formatDateTime(item.captured_at)}</span>
+          {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
+            <span>· chunk {item.chunk_ordinal}</span>
+          {/if}
+          {#if item.word_count !== undefined}
+            <span>· {item.word_count} words</span>
+          {/if}
+        </span>
+      </div>
+    </div>
     {#if item.url}
       <a
         href={item.url}
@@ -120,50 +190,10 @@
         target="_blank"
         title="Open original"
         aria-label="Open original"
-        class="text-muted hover:text-accent absolute top-2 right-2 rounded p-1 transition-colors hover:no-underline"
+        class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
       >
         <ExternalLink aria-hidden="true" class="h-4 w-4" />
       </a>
-    {/if}
-    <h3 class="pr-8 text-sm font-semibold break-words">
-      <!-- The query rides along so the detail page can mark and scroll to it. -->
-      <a
-        href={highlightQuery
-          ? resolve(`/document/[id]?highlight=${encodeURIComponent(highlightQuery)}`, {
-              id: item.document_id,
-            })
-          : resolve("/document/[id]", { id: item.document_id })}
-        class="text-ink hover:text-accent no-underline hover:underline"
-      >
-        <Highlight text={item.title || item.url || item.document_id} query={highlightQuery} />
-      </a>
-    </h3>
-    <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-      {#if item.matched}
-        <Badge>{item.matched}</Badge>
-      {/if}
-      <Badge>{item.source_type}</Badge>
-      {#if item.domain}
-        <Badge>{item.domain}</Badge>
-      {/if}
-      <span>{formatDateTime(item.captured_at)}</span>
-      {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined}
-        <span>· chunk {item.chunk_ordinal}</span>
-      {/if}
-      {#if item.distance !== null && item.distance !== undefined}
-        <span>· d={item.distance.toFixed(3)}</span>
-      {/if}
-      {#if item.word_count !== undefined}
-        <span>· {item.word_count} words</span>
-      {/if}
-      {#if item.embedded === false}
-        <Badge variant="warn">not fully embedded</Badge>
-      {/if}
-    </div>
-    {#if item.snippet}
-      <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
-        <Highlight text={item.snippet} query={highlightQuery} />
-      </p>
     {/if}
   </article>
 {/snippet}

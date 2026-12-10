@@ -9,6 +9,7 @@
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
   import { firstMatchRange } from "#lib/highlight.ts";
+  import { ExternalLink } from "#lib/icons.ts";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
   import type { DocumentBody as DocumentDetail } from "#lib/types.ts";
@@ -88,13 +89,7 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h1 class="text-lg font-semibold wrap-break-word">
-          {#if doc.url}
-            <a href={doc.url} rel="external noreferrer noopener" target="_blank"
-              >{doc.title || doc.url}</a
-            >
-          {:else}
-            {doc.title || doc.id}
-          {/if}
+          {doc.title || doc.url || doc.id}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
           <Badge>{doc.source_type}</Badge>
@@ -109,20 +104,33 @@
           {#if doc.domain}
             <Badge>{doc.domain}</Badge>
           {/if}
-          <Badge>{formatDateTime(doc.captured_at)}</Badge>
-          <Badge>{doc.word_count} words</Badge>
-          <Badge>{doc.embedded_count}/{doc.chunk_count} embedded</Badge>
+          <span>{formatDateTime(doc.captured_at)}</span>
+          <span>· {doc.word_count} words</span>
+          <span>· {doc.embedded_count}/{doc.chunk_count} embedded</span>
           {#if !doc.embedded}
             <Badge variant="warn">not fully embedded</Badge>
           {/if}
         </div>
       </div>
+      {#if doc.url}
+        {const originalUrl = $derived(doc.url)}
+        <Button
+          variant="secondary"
+          size="sm"
+          class="shrink-0"
+          onclick={() => window.open(originalUrl, "_blank", "noopener")}
+        >
+          <ExternalLink aria-hidden="true" class="h-4 w-4" /> Open original
+        </Button>
+      {/if}
     </div>
     {#if doc.summary}
-      <p class="text-muted mb-4 text-sm leading-6">{doc.summary}</p>
+      <p class="border-accent/40 text-muted mt-5 border-l-2 pl-3 text-sm leading-6">
+        {doc.summary}
+      </p>
     {/if}
     {#if doc.body}
-      <div {@attach scrollToMatch}>
+      <div {@attach scrollToMatch} class="mt-5">
         <DocumentBody body={doc.body} url={doc.url} sourceType={doc.source_type} {highlightQuery} />
       </div>
     {:else}
