@@ -1,46 +1,28 @@
 ---
 title: mem2
-description: A private, searchable second memory for what you read.
+description: A private, searchable second memory for what you read and watch.
 template: splash
 hero:
-  tagline: One Rust binary, one SQLite file, and no crawler. Capture what you choose, then find it again by phrase, meaning, or source.
+  tagline: Pages and videos are saved automatically as you browse — no clipping by hand — so you can find them again later by exact words or by meaning.
+  image:
+    file: ../../assets/logo.svg
+    alt: "mem2 app mark"
   actions:
     - text: Get started
-      link: configuration/
+      link: /mem2/getting-started/
       icon: rocket
-    - text: Architecture
-      link: architecture/
+    - text: Capturing pages
+      link: /mem2/capturing/
       icon: document
 ---
 
 import { Card, CardGrid } from "@astrojs/starlight/components";
 
-## Start here
-
-<CardGrid>
-  <Card title="Configuration" icon="setting">
-    Every environment variable, its default, and how to choose SQLite or
-    Postgres.
-  </Card>
-  <Card title="API" icon="document">
-    Capture, search, discover and key-management routes, with request and
-    response shapes.
-  </Card>
-  <Card title="Architecture" icon="open-book">
-    The request path, storage layout, background workers and the invariants they
-    enforce.
-  </Card>
-  <Card title="Benchmark" icon="star">
-    Measured storage footprint and latency on synthetic corpora, generated
-    offline.
-  </Card>
-</CardGrid>
-
-## Why mem2
-
-- **Memory without the screen recorder.** Nothing is captured unless a
-  client you installed decides to send it.
-- **Search that matches memory.** Trigram FTS for exact substrings, embeddings
-  for meaning, and reciprocal rank fusion when you want both.
-- **Small and yours.** One binary, one file, and an archive that stays
-  searchable after the original page changes.
+mem2 is your own small archive of things you have read or watched. The
+browser extension saves worth-keeping pages and video transcripts
+automatically while you browse — you never have to decide, page by page,
+what is worth clipping. Saving by hand (the extension's popup, a script, or
+the web app's Capture page) is there whenever you want it. Your server never
+fetches pages itself. Everything stays on your machine unless you choose to
+use an AI provider for meaning-based search and summaries — and mem2 still
+works without one.

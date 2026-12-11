@@ -1,12 +1,9 @@
 // Prefixes root-absolute Markdown links with the site base.
 //
-// Astro does not rewrite `[Configuration](/configuration/)` when `base` is set,
-// so on a project site (`/<repo>/`) every such link would point outside the
-// site. The deploy workflow passes the base from `actions/configure-pages` in
-// `DOCS_BASE`; local builds leave it empty and the links stay at the root.
-//
-// Starlight's `hero.actions` links are frontmatter, not Markdown, so they are
-// written relative to the splash page instead.
+// Astro does not rewrite `[Getting started](/getting-started/)` when `base` is
+// set, so on the deployed site (`/mem2/`) every such link would point outside
+// the site without this prefix. The base is the constant from `astro.config.mjs`,
+// the same in dev and production.
 
 /**
  * @param {string} base
