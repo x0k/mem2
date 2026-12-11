@@ -30,6 +30,8 @@ extension/project.inlang/.meta.json
 
 # mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
 data/
+docker/release/
+docker/release-collect/
 *.db
 *.db-wal
 *.db-shm

@@ -80,6 +80,7 @@
           ./Cargo.lock
           ./server
           ./urlcanon
+          ./collector
         ];
       };
 
