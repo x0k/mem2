@@ -2,6 +2,46 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.1.2 (2026-12-11)
+
+### Features
+
+#### Native Android client
+
+A new native Android app (`android/`, Kotlin + Jetpack Compose, minSdk 26 / targetSdk 36) for searching and capturing into your own mem2 server. Search supports hybrid/exact/meaning modes with source-type filters and paging, with the latest memories listed when the query is blank; opening a result shows the saved text and a link to the original page. Capture works by typing, by voice dictation (on-device speech recognition preferred on Android 12+, cloud recognition only as an opt-in setting), from any app's share sheet ("Save to mem2"), and from the text-selection toolbar. Captures made offline wait in an on-device outbox and retry with stable idempotency keys, so a lost response cannot duplicate. The UI is localized in English and Russian, and the API key is stored encrypted with the Android Keystore.
+
+The Nix dev shell now provides the Android toolchain (JDK 21, Gradle, and an `androidenv`-built SDK platform/build-tools 36), and `mk ab` / `mk ad` / `mk ar` build and install debug or signed-release builds. Releases sign the APK in CI from dedicated `MEM2_ANDROID_*` GitHub secrets (separate from the extension CRX key; the `android` job fails the release if they are missing) and attach `mem2-<version>-android.apk` to the GitHub release with checksums. Local release builds without those variables fall back to the debug key for on-device testing only and must never be published.
+
+_By [@x0k](https://github.com/x0k) in [#42](https://github.com/x0k/mem2/pull/42) ([`512ff46`](https://github.com/x0k/mem2/commit/512ff46))._
+
+#### mem2-collect: user-hosted collector daemon
+
+A new `mem2-collect` binary (workspace crate `collector/`) imports local files and external services into mem2 from your own machine — the server still never fetches anything. One YAML config declares sources: watched folders (PDF/EPUB/DOCX/Markdown, Obsidian vaults as folder sources, chat exports, bookmark exports, images, audio and video), maildir and IMAP mail, RSS/podcast feeds, and YouTube history (Takeout exports) plus channel uploads (Data API). Files are scoped only by explicitly defined matching rules (`path_glob`, `filename_glob`, `ext`, mail header/content matchers); documents matching no rule are ignored, and `skip: true` rules exclude matches before extraction.
+
+External integrations are wired through one capability registry (`tools.commands`): the collector asks by task (`extract_pdf_text`, `ocr_pdf`, `transcribe`, `fetch_subtitles`, …) and you supply the command template — nothing is auto-detected. Transcription prefers published subtitles/transcripts, then a configured STT API (with size-based chunking for uploads over 25 MiB), then local Whisper; PDFs go through text extraction, `prepare_pdf` for encrypted/invalid files (per-source `pdf_passwords` glob→password map), and OCRmyPDF/tesseract for scans. State only advances for captures the server accepted, and `--check` validates the config and probes every configured connection.
+
+Deployment: release tarballs now ship `mem2-collect` next to `mem2`, and the collector image is published in two variants — `full` (default `latest`, with poppler/tesseract/ocrmypdf/qpdf/ffmpeg and a pinned yt-dlp) and `lite` (`<version>-lite`, no tool binaries, pure-Rust paths only). A generated JSON Schema for the config (`mem2-collect --print-schema`, committed as `collector/collector.schema.json`) drives editor validation and completion. See the new [collector documentation page](https://x0k.github.io/mem2/collector/).
+
+_By [@x0k](https://github.com/x0k) in [#40](https://github.com/x0k/mem2/pull/40) ([`dbd963d`](https://github.com/x0k/mem2/commit/dbd963d))._
+
+#### Firefox build of the mem2 Capture extension
+
+The extension is now also available for Firefox: releases ship `mem2-extension-<version>-firefox.zip` next to the Chromium package, with the same automatic capture, manual capture, highlights, and YouTube transcripts as on Chromium. Load it via `about:debugging` (**Load Temporary Add-on…**) — a temporary add-on is removed when Firefox restarts, and permanent installs await Mozilla signing.
+
+Requirements changed for Chromium, too: the extension now needs Chrome/ Chromium 148 or newer (current Edge, Brave, and Vivaldi releases qualify), and Firefox 128 or newer. Older browsers will refuse to load it.
+
+_By [@x0k](https://github.com/x0k) in [#38](https://github.com/x0k/mem2/pull/38) ([`afc1bba`](https://github.com/x0k/mem2/commit/afc1bba))._
+
+### Fixes
+
+#### Dependency updates and Nixpkgs 26.11 migration
+
+All dependencies were updated to their latest releases. On the Rust side that includes sqlx 0.9, reqwest 0.13, jsonwebtoken 12, utoipa 6, tower-http 0.7, rusqlite 0.44 and base64 0.23 (the workspace MSRV rises from 1.85 to 1.94 to match, and about fifty nested conditionals collapsed into let-chains as clippy now suggests them). The JavaScript workspace moved to the latest Astro 7.5, Vite 8.4, SvelteKit 3.5.2 and Node 26 types; TypeScript stays on 6.0.3, the last release the lint and type-check tooling can load, since TypeScript 7 has no stable programmatic API for typescript-eslint, svelte-check or Astro's checker yet.
+
+The Nix flake now tracks nixpkgs 26.11 (rustc 1.99.1) instead of 26.05, with the Docker and CI Rust pins raised to match. The OpenAPI document's `info.version` is now `OPENAPI_VERSION` in `server/src/lib.rs` ("1"), decoupled from the crate version so releases no longer rewrite the committed schema. Two latent Nix build issues surfaced and were fixed along the way: the web sandbox source now includes the Paraglide project and messages (its inlang plugins are vendored npm dependencies instead of CDN imports, so the build works offline), and the sandbox check phase gets a CA bundle for reqwest's platform verifier.
+
+_By [@x0k](https://github.com/x0k) in [#41](https://github.com/x0k/mem2/pull/41) ([`8499906`](https://github.com/x0k/mem2/commit/8499906))._
+
 ## 0.1.1 (2026-12-11)
 
 ### Features

@@ -1,6 +1,6 @@
 [package]
 name = "mem2-collect"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.94"
 description = "mem2-collect: user-hosted collector that imports local files, mail and feeds into a mem2 server"
