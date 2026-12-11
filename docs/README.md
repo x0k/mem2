@@ -16,13 +16,6 @@ The production output is in `dist/`.
 touches `docs/` and publishes it to GitHub Pages.
 
 One-time setup: open the repository's **Settings → Pages** and set **Source** to
-**GitHub Actions**. A project site is served from
-`https://<owner>.github.io/<repo>/`; the workflow reads the origin and base path
-from `actions/configure-pages`, so neither is hard-coded. A custom domain works
-without a workflow change: Pages reports the new origin and an empty base path.
-
-To reproduce the Pages build locally:
-
-```sh
-DOCS_SITE=https://x0k.github.io DOCS_BASE=/mem2 pnpm --filter mem2-docs run build
-```
+**GitHub Actions**. The site is served from `https://x0k.github.io/mem2/`; the
+`/mem2` base is a constant in `astro.config.mjs`, the same in dev and production,
+so a plain `pnpm --filter mem2-docs run build` reproduces the deployed output.

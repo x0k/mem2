@@ -2,46 +2,64 @@
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import starlightLinksValidator from "starlight-links-validator";
+import starlightLlmsTxt from "starlight-llms-txt";
 
 import baseLinks from "./base-links.mjs";
 
-// GitHub Pages serves a project site under `/<repo>/`, so the deploy workflow
-// fills these from `actions/configure-pages`. Local builds leave them unset and
-// serve from the root. A custom domain only needs the same two variables.
+// The site is deployed to GitHub Pages at `/mem2` — the same base in dev and
+// in production, no configuration.
+const docsBase = "/mem2";
 export default defineConfig({
-  site: process.env.DOCS_SITE || undefined,
-  base: process.env.DOCS_BASE || undefined,
+  site: "https://x0k.github.io",
+  base: docsBase,
   markdown: {
     // Root-absolute links in the content, e.g. `[API](/api/)`. Starlight adds
     // its own mdast and hast plugins to this processor.
     processor: satteri({
-      mdastPlugins: [baseLinks(process.env.DOCS_BASE || "")],
+      mdastPlugins: [baseLinks(docsBase)],
     }),
   },
   integrations: [
     starlight({
       title: "mem2",
+      logo: { src: "./src/assets/logo.svg", alt: "mem2" },
       description: "A private, searchable second memory for what you read.",
+      plugins: [starlightLinksValidator(), starlightLlmsTxt()],
+      head: [
+        {
+          tag: "script",
+          attrs: {
+            "data-goatcounter": "https://mem2.counter.x0k.dev/count",
+            async: true,
+            src: "https://mem2.counter.x0k.dev/count.js",
+          },
+        },
+      ],
       sidebar: [
         {
-          label: "Overview",
-          items: [{ label: "Introduction", slug: "index" }],
-        },
-        {
-          label: "Guides",
+          label: "Start here",
           items: [
-            { label: "Configuration", slug: "configuration" },
-            { label: "Deployment", slug: "deployment" },
-            { label: "Releases", slug: "releases" },
-            { label: "Development", slug: "development" },
+            { label: "Introduction", slug: "index" },
+            { label: "Getting started", slug: "getting-started" },
           ],
         },
         {
-          label: "Reference",
+          label: "Using mem2",
           items: [
-            { label: "Architecture", slug: "architecture" },
-            { label: "API", slug: "api" },
-            { label: "Benchmark", slug: "benchmark" },
+            { label: "Capturing pages", slug: "capturing" },
+            { label: "Searching", slug: "searching" },
+            { label: "Retention", slug: "retention" },
+          ],
+        },
+        {
+          label: "Running your own",
+          items: [
+            { label: "Settings & API keys", slug: "settings" },
+            { label: "From scripts", slug: "scripts" },
+            { label: "Backup & upgrades", slug: "backup" },
+            { label: "Changelog", slug: "changelog" },
+            { label: "Troubleshooting", slug: "troubleshooting" },
           ],
         },
       ],

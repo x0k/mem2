@@ -1,86 +1,58 @@
 # mem2
 
-A private, searchable second memory for the pages you read and the videos you
-watch.
+A private, searchable second memory for the pages you read and the videos
+you watch. Run it on your own machine: one small program, one database file,
+no account with anyone else.
 
-mem2 is one Rust process with one SQLite file by default (FTS5 + `sqlite-vec`;
-an optional Postgres backend uses `pgvector` + `pg_trgm`). Capture is opt-in:
-clients you install extract text at the edge and send it to `POST /documents`.
-The server has no crawler, no headless browser and no screen recorder, so your
-archive stays small and remains searchable after the original page changes.
+The browser extension saves worth-keeping pages and video transcripts
+automatically as you browse — no clipping by hand — and scripts or the web
+app's Capture page can save things manually. mem2 never fetches pages
+itself, so what you saved stays searchable even after the original page
+changes or disappears. Search finds things by exact words, by meaning, or
+both.
 
 ## Quick start
 
+You need a Docker installation, or [Nix](https://nixos.org/download/):
+
 ```sh
+# Docker (first generate a sign-in token and keep it):
+openssl rand -hex 16
+docker run -d --name mem2 \
+  -p 127.0.0.1:8799:8799 \
+  -v mem2-data:/data \
+  -e MEM2_TOKEN=<paste-the-token-here> \
+  -e MEM2_ADDR=0.0.0.0:8799 \
+  -e MEM2_DB=/data/mem2.db \
+  ghcr.io/x0k/mem2:latest
+
+# …or from a checkout, with Nix:
 nix build path:.#default
-cp .env.example .env        # set MEM2_TOKEN and OPENAI_API_KEY
-./result/bin/mem2           # UI and API on http://127.0.0.1:8799
+cp .env.example .env        # set MEM2_TOKEN (and optionally OPENAI_API_KEY)
+./result/bin/mem2
 ```
 
-Without `OPENAI_API_KEY`, capture and full-text search still work; semantic
-search, summaries and discovery stay off.
+Then open <http://127.0.0.1:8799>, sign in with your token, and save
+something with the **Capture** page. Setting `OPENAI_API_KEY` additionally
+enables meaning-based search, summaries, and web results; without it,
+capture and exact-word search still work entirely locally.
 
-Build the browser extension (**mem2 Capture**):
+## The browser extension
 
-```sh
-pnpm install
-pnpm --filter mem2-extension run build
-```
-
-Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**,
-and select `extension/dist/`. Enter the server URL and an API key created under
-**Settings → API keys**.
-
-## Clients
-
-- **Browser extension, mem2 Capture** (`extension/`) — a Manifest V3 extension
-  for Chromium browsers. It captures pages, selections, highlights and YouTube
-  transcripts, with URLPattern filters, optional site lists, a readability
-  gate and a recapture window. See [`extension/README.md`](extension/README.md)
-  for the filters and the popup overrides.
-- **Scripts and other clients** — anything that can send JSON:
-
-  ```sh
-  curl -X POST http://127.0.0.1:8799/documents \
-    -H "authorization: Bearer $MEM2_TOKEN" -H 'content-type: application/json' \
-    -d '{"title":"Brushless commutation","url":"https://example.org/bldc",
-         "external_id":"https://example.org/bldc",
-         "source_type":"web","body":"three hall sensors, six steps, back-EMF…"}'
-  ```
-
-  `external_id` is the document's identity: send the same key to update a
-  capture in place. Without it, an identical body is a duplicate by content hash.
-
-  See [`docs/src/content/docs/api.md`](docs/src/content/docs/api.md) for the
-  routes and capture semantics. The machine-readable contract is the
-  generated OpenAPI 3 document served unauthenticated at
-  `GET /openapi.json` (committed as `server/openapi.json`).
-
-## How it works
-
-```text
-client (browser / script) ──► POST /documents ──► SQLite
-                                                   ├─ documents
-                                                   ├─ FTS5 trigram index
-                                                   └─ bge-m3 vectors
-                                                   ▲
-                              background workers ──┘ (embeddings, summaries, consolidation)
-GET /search ──► text | semantic | hybrid
-```
-
-The only outbound calls are to an OpenAI-compatible endpoint for embeddings,
-summaries and capture decisions, plus the explicit `/discover` proxy. The bundled
-SvelteKit UI serves search at `/`, capture at `/capture`, and discovery at
-`/discover`; it is embedded in the binary.
+The **mem2 Capture** extension saves pages automatically as you read, or on
+demand from its popup, the right-click menu, or a keyboard shortcut —
+including YouTube transcripts and passages you highlight. Builds are in the
+[GitHub releases](https://github.com/x0k/mem2/releases); see
+[`extension/README.md`](extension/README.md) to install and connect it.
 
 ## Documentation
 
-Full documentation is in [`docs/`](docs) (Astro Starlight; preview with
-`pnpm --filter mem2-docs run dev`). Start with
-[architecture](docs/src/content/docs/architecture.md),
-[configuration](docs/src/content/docs/configuration.md),
-[API](docs/src/content/docs/api.md) or
-[deployment](docs/src/content/docs/deployment.md).
+The user guide lives in [`docs/`](docs) — installation, capturing,
+searching, retention, keys, backup, and troubleshooting. Preview it with
+`pnpm --filter mem2-docs run dev`.
+
+For building a client, your running instance serves its own API reference at
+`/openapi.json`.
 
 ## License
 
