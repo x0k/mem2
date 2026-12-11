@@ -13,6 +13,10 @@
 
   let { data, selected }: NodeProps = $props();
   const node = $derived((data as PipelineNodeData).node);
+  // `node.label` itself is stored data and stays untranslated; only the
+  // kind/summary fallbacks come from the localized helpers.
+  const title = $derived(nodeLabel(node));
+  const summary = $derived(nodeSummary(node));
   const Icon = $derived(nodeIcons[node.kind]);
   const outputs = $derived(outputsFor(node));
   const terminal = $derived(node.kind === "capture" || node.kind === "skip");
@@ -35,8 +39,8 @@
 </script>
 
 <FlowNode
-  title={nodeLabel(node)}
-  summary={nodeSummary(node)}
+  {title}
+  {summary}
   kindLabel={shownKindLabel}
   icon={Icon}
   accent={accents[node.kind]}
@@ -44,5 +48,5 @@
   showTarget={node.kind !== "entry"}
   {terminal}
   {selected}
-  ariaLabel={nodeLabel(node)}
+  ariaLabel={title}
 />

@@ -36,7 +36,21 @@ uses the same formatter and ESLint setup, plus `tsc` and Vitest;
 also compiles `urlcanon` to WebAssembly, so it needs the Rust toolchain with the
 `wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides them).
 `pnpm --filter mem2-web run build` writes `web/dist/`; `server/build.rs` embeds
-that directory into the Rust binary. A plain `cargo test` without Node still
+that directory into the Rust binary.
+
+Both UIs are localized en/ru with Paraglide JS v3: the web catalog is
+`web/messages/{en,ru}.json` (ICU format, compiled to the git-ignored
+`web/src/lib/paraglide/`), the extension's is `extension/messages/`
+(compiled to `extension/src/paraglide/`). The web SPA uses a
+stored-preference strategy (`localStorage` → `cookie` →
+`preferredLanguage`), so switching reloads the same URL; the extension
+persists the locale in `chrome.storage.local` and re-renders in place.
+`compile:i18n` regenerates the output before typecheck/test (the Vite
+plugins also compile on dev/build), and `check:i18n` (inlang check)
+runs in both packages' `verify`. The shared `mem2-ui` package owns the
+`localeManager`/`LanguageToggle` and the few strings its own components
+render; extension worker-composed diagnostic strings and server API
+messages stay English. A plain `cargo test` without Node still
 compiles and serves a small placeholder page that names the missing build step,
 so the Rust tests do not depend on Node. The runtime is Node 26 and the package
 manager is pnpm 12 (the root `package.json` pins the exact pnpm version and

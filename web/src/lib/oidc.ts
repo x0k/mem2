@@ -1,3 +1,5 @@
+import { m } from "#lib/paraglide/messages.js";
+
 import { createSession, loadHealth } from "./api";
 
 const VERIFIER = "mem2.oidc.verifier";
@@ -47,11 +49,11 @@ async function discovery(issuer: string): Promise<Discovery> {
     headers: { Accept: "application/json" },
   });
   if (!response.ok) {
-    throw new Error(`OIDC discovery failed with ${response.status}`);
+    throw new Error(m.api_oidc_discovery_failed({ status: response.status }));
   }
   const document = (await response.json()) as Partial<Discovery>;
   if (!document.authorization_endpoint || !document.token_endpoint) {
-    throw new Error("OIDC discovery is missing the authorization or token endpoint");
+    throw new Error(m.api_oidc_discovery_missing_endpoint());
   }
   return document as Discovery;
 }
@@ -60,7 +62,7 @@ async function discovery(issuer: string): Promise<Discovery> {
 export async function beginOidcLogin(): Promise<void> {
   const health = await loadHealth(true);
   if (!health.oidc_issuer || !health.oidc_client_id) {
-    throw new Error("this instance is not configured for OIDC login");
+    throw new Error(m.api_oidc_not_configured());
   }
   const document = await discovery(health.oidc_issuer);
   const verifier = randomValue();
@@ -107,19 +109,19 @@ export async function completeOidcLogin(search: string): Promise<void> {
   let tokenEndpoint = sessionStorage.getItem(TOKEN_ENDPOINT);
 
   if (!code || !state || !expectedState || state !== expectedState) {
-    throw new Error("the OIDC callback state does not match; start the login again");
+    throw new Error(m.api_oidc_callback_state_mismatch());
   }
   if (!verifier || !redirectUri) {
-    throw new Error("the OIDC login verifier is missing; start the login again");
+    throw new Error(m.api_oidc_verifier_missing());
   }
   if (!tokenEndpoint) {
-    if (!issuer) throw new Error("the OIDC issuer is missing; start the login again");
+    if (!issuer) throw new Error(m.api_oidc_issuer_missing());
     tokenEndpoint = (await discovery(issuer)).token_endpoint;
   }
 
   const health = await loadHealth(true);
   if (!health.oidc_client_id) {
-    throw new Error("this instance is not configured for OIDC login");
+    throw new Error(m.api_oidc_not_configured());
   }
 
   const body = new URLSearchParams({
@@ -146,7 +148,9 @@ export async function completeOidcLogin(search: string): Promise<void> {
   }
   if (!response.ok) {
     throw new Error(
-      tokens.error_description || tokens.error || `the token endpoint answered ${response.status}`,
+      tokens.error_description ||
+        tokens.error ||
+        m.api_oidc_token_endpoint_answered({ status: response.status }),
     );
   }
   // The server verifies JWTs, so prefer whichever token is a JWT; many providers
@@ -157,7 +161,7 @@ export async function completeOidcLogin(search: string): Promise<void> {
     tokens.access_token ??
     tokens.id_token;
   if (!token) {
-    throw new Error("the token endpoint returned no access token");
+    throw new Error(m.api_oidc_no_access_token());
   }
   await createSession(token);
 

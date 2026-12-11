@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 
+import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
@@ -81,7 +82,10 @@ export default defineConfig(({ mode }) => {
   const authMode = env.MEM2_AUTH_MODE?.trim() || "static";
 
   return {
+    // Compiler options (outdir, strategy) live in project.inlang/paraglide.config.mjs,
+    // shared with the CLI compile step that check/test run before typechecking.
     plugins: [
+      paraglideVitePlugin({ project: "./project.inlang" }),
       tailwindcss(),
       sveltekit({
         adapter: adapter({
@@ -96,20 +100,32 @@ export default defineConfig(({ mode }) => {
       ...(authMode === "static" && token ? [devSignIn(token)] : []),
     ],
     server: {
-      proxy: Object.fromEntries(
-        [
-          "/health",
-          "/capture",
-          "/search",
-          "/discover",
-          "/decide",
-          "/consolidation",
-          "/categories",
-          "/documents",
-          "/api",
-          "/admin",
-        ].map((path) => [path, API]),
-      ),
+      proxy: {
+        ...Object.fromEntries(
+          [
+            "/health",
+            "/capture",
+            "/search",
+            "/discover",
+            "/decide",
+            "/consolidation",
+            "/categories",
+            "/documents",
+            "/api",
+            "/admin",
+          ].map((path) => [path, API]),
+        ),
+        // `/capture` is also the SPA route's path. Document navigations
+        // (Accept: text/html) must stay on the dev server, which serves
+        // the app shell for the router; everything else (the panel's
+        // POSTs) still proxies to the API. Without this, a direct load
+        // or refresh of /capture fetches the backend's production shell
+        // and its hashed assets 404 on the dev origin.
+        "/capture": {
+          target: API,
+          bypass: (req) => (req.headers.accept?.includes("text/html") ? req.url : undefined),
+        },
+      },
     },
   };
 });

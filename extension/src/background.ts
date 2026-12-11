@@ -8,11 +8,13 @@
 // Only the server URL and API key are stored (chrome.storage.local). A short
 // session map remembers what was already captured.
 
+import { isAppLocale, uiString, type AppLocale, type UiStringKey } from "mem2-ui/locale.js";
+
 import { readDocument, readSelection } from "./adapters";
 import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
 import { decideCapture } from "./decision";
-import { startHighlighter } from "./highlighter";
+import { startHighlighter, type HighlighterStrings } from "./highlighter";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
 import { assessQuality, qualitySummary } from "./quality";
@@ -952,6 +954,49 @@ async function preview(tabId: number): Promise<Preview> {
   };
 }
 
+/// Toolbar text for the page-injected highlighter, in the stored locale.
+/// The key mirrors LOCALE_KEY in ./locale.ts (importing that module would
+/// pull the Paraglide runtime into the worker); the strings themselves come
+/// from the shared ui dictionary — the worker has no Paraglide catalogs.
+async function highlighterStrings(): Promise<HighlighterStrings> {
+  let locale: AppLocale = "en";
+  try {
+    const stored = await chrome.storage.local.get("mem2.lang");
+    if (isAppLocale(stored["mem2.lang"])) locale = stored["mem2.lang"];
+  } catch (_) {
+    // Fall through with English, like an unreadable store elsewhere.
+  }
+  const text = (key: UiStringKey): string => uiString(locale, key);
+  const forms = (one: UiStringKey, few: UiStringKey, many: UiStringKey, other: UiStringKey) => ({
+    one: text(one),
+    few: text(few),
+    many: text(many),
+    other: text(other),
+  });
+  return {
+    locale,
+    save: text("highlightSave"),
+    clear: text("highlightClear"),
+    cancel: text("highlightCancel"),
+    saving: text("highlightSaving"),
+    selectFirst: text("highlightSelectFirst"),
+    saveFailed: text("highlightSaveFailed"),
+    savedToOutbox: text("highlightSavedToOutbox"),
+    highlightCount: forms(
+      "highlightCountOne",
+      "highlightCountFew",
+      "highlightCountMany",
+      "highlightCountOther",
+    ),
+    highlightSaved: forms(
+      "highlightSavedOne",
+      "highlightSavedFew",
+      "highlightSavedMany",
+      "highlightSavedOther",
+    ),
+  };
+}
+
 async function handleMessage(
   message: Message,
   sender: chrome.runtime.MessageSender,
@@ -997,7 +1042,12 @@ async function handleMessage(
     return { ok: true, ...(await setSiteRule(message.tabId, message.action)) };
   }
   if (message.type === "highlight") {
-    const active = await runInTab(message.tabId, startHighlighter, [], null);
+    const active = await runInTab(
+      message.tabId,
+      startHighlighter,
+      [await highlighterStrings()],
+      null,
+    );
     return { ok: true, active: Boolean(active) };
   }
   if (message.type === "save-highlights") {

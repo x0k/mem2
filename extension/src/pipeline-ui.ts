@@ -6,6 +6,7 @@
 
 import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
 
+import { m } from "./paraglide/messages.js";
 import {
   DEFAULT_MAX_LINK_DENSITY,
   DEFAULT_MIN_CHARS,
@@ -26,43 +27,92 @@ export type FlowNode = Node<PipelineNodeData>;
  * menu: they are pre-wired and edited in place.
  */
 export interface NodeGroup {
-  label: string;
+  labelKey: "pipeline_group_checks" | "pipeline_group_outcomes";
   kinds: PipelineNodeKind[];
 }
 
 export const NODE_GROUPS: NodeGroup[] = [
-  { label: "Checks", kinds: ["url", "seen", "quality"] },
-  { label: "Outcomes", kinds: ["decision"] },
+  { labelKey: "pipeline_group_checks", kinds: ["url", "seen", "quality"] },
+  { labelKey: "pipeline_group_outcomes", kinds: ["decision"] },
 ];
+
+/** Resolves a group's label at call time so it follows the current locale. */
+export function nodeGroupLabel(group: NodeGroup): string {
+  return group.labelKey === "pipeline_group_checks"
+    ? m.pipeline_group_checks()
+    : m.pipeline_group_outcomes();
+}
 
 export interface OutputHandle {
   id: string;
   label: string;
 }
 
-const OUTPUTS: Partial<Record<PipelineNodeKind, OutputHandle[]>> = {
-  entry: [{ id: "out", label: "Start" }],
+type OutputLabelKey =
+  | "pipeline_handle_start"
+  | "pipeline_handle_matched"
+  | "pipeline_handle_not_matched"
+  | "pipeline_handle_new_encounter"
+  | "pipeline_handle_same_visit"
+  | "pipeline_handle_pass"
+  | "pipeline_handle_low_quality"
+  | "pipeline_handle_keep"
+  | "pipeline_handle_skip"
+  | "pipeline_handle_unsure";
+
+// Handle ids are identifiers and stay as-is; only their displayed labels are
+// localized, resolved in `outputsFor` at call time.
+const OUTPUTS: Partial<Record<PipelineNodeKind, { id: string; labelKey: OutputLabelKey }[]>> = {
+  entry: [{ id: "out", labelKey: "pipeline_handle_start" }],
   url: [
-    { id: "match", label: "Matched" },
-    { id: "else", label: "Not matched" },
+    { id: "match", labelKey: "pipeline_handle_matched" },
+    { id: "else", labelKey: "pipeline_handle_not_matched" },
   ],
   seen: [
-    { id: "pass", label: "New encounter" },
-    { id: "fail", label: "Same visit" },
+    { id: "pass", labelKey: "pipeline_handle_new_encounter" },
+    { id: "fail", labelKey: "pipeline_handle_same_visit" },
   ],
   quality: [
-    { id: "pass", label: "Pass" },
-    { id: "fail", label: "Low quality" },
+    { id: "pass", labelKey: "pipeline_handle_pass" },
+    { id: "fail", labelKey: "pipeline_handle_low_quality" },
   ],
   decision: [
-    { id: "keep", label: "Keep" },
-    { id: "skip", label: "Skip" },
-    { id: "unsure", label: "Unsure" },
+    { id: "keep", labelKey: "pipeline_handle_keep" },
+    { id: "skip", labelKey: "pipeline_handle_skip" },
+    { id: "unsure", labelKey: "pipeline_handle_unsure" },
   ],
 };
 
+function outputLabel(key: OutputLabelKey): string {
+  switch (key) {
+    case "pipeline_handle_start":
+      return m.pipeline_handle_start();
+    case "pipeline_handle_matched":
+      return m.pipeline_handle_matched();
+    case "pipeline_handle_not_matched":
+      return m.pipeline_handle_not_matched();
+    case "pipeline_handle_new_encounter":
+      return m.pipeline_handle_new_encounter();
+    case "pipeline_handle_same_visit":
+      return m.pipeline_handle_same_visit();
+    case "pipeline_handle_pass":
+      return m.pipeline_handle_pass();
+    case "pipeline_handle_low_quality":
+      return m.popup_low_quality();
+    case "pipeline_handle_keep":
+      return m.pipeline_handle_keep();
+    case "pipeline_handle_skip":
+      return m.pipeline_handle_skip();
+    case "pipeline_handle_unsure":
+      return m.pipeline_handle_unsure();
+  }
+}
+
 export function outputsFor(node: PipelineNode): OutputHandle[] {
-  return OUTPUTS[node.kind] || [];
+  return (OUTPUTS[node.kind] || []).map((output) => ({
+    id: output.id,
+    label: outputLabel(output.labelKey),
+  }));
 }
 
 export function handleLabel(node: PipelineNode, handle: string): string {
@@ -72,19 +122,19 @@ export function handleLabel(node: PipelineNode, handle: string): string {
 export function kindLabel(kind: PipelineNodeKind): string {
   switch (kind) {
     case "entry":
-      return "Page loaded";
+      return m.pipeline_kind_entry();
     case "url":
-      return "URL matcher";
+      return m.pipeline_kind_url();
     case "seen":
-      return "Visit bucket";
+      return m.pipeline_kind_seen();
     case "quality":
-      return "Readability";
+      return m.pipeline_kind_quality();
     case "decision":
-      return "Decision model";
+      return m.pipeline_kind_decision();
     case "capture":
-      return "Capture";
+      return m.options_tab_capture();
     case "skip":
-      return "Skip";
+      return m.pipeline_kind_skip();
   }
 }
 
@@ -96,30 +146,37 @@ export function nodeLabel(node: PipelineNode): string {
 export function nodeSummary(node: PipelineNode): string {
   switch (node.kind) {
     case "entry":
-      return "when a page finishes loading";
+      return m.pipeline_summary_entry();
     case "url": {
       const count = node.patterns.length;
-      const plural = count === 1 ? "" : "s";
       if (isGlobalBlocklist(node)) {
-        return count ? `${count} pattern${plural} + site lists` : "site lists only";
+        return count
+          ? m.pipeline_summary_patterns_site_lists({ count })
+          : m.pipeline_summary_site_lists_only();
       }
-      return count ? `${count} pattern${plural}` : "no patterns";
+      return count ? m.pipeline_summary_patterns({ count }) : m.pipeline_summary_no_patterns();
     }
     case "seen":
-      return "group visits into one encounter";
+      return m.pipeline_summary_seen();
     case "quality": {
       const parts: string[] = [];
-      if (node.minChars > 0) parts.push(`≥ ${node.minChars} chars`);
-      if (node.minParagraphs > 0) parts.push(`≥ ${node.minParagraphs} paragraphs`);
-      if (node.maxLinkDensity < 1) parts.push(`≤ ${Math.round(node.maxLinkDensity * 100)}% links`);
-      return parts.join(" · ") || "all checks off";
+      if (node.minChars > 0) parts.push(m.pipeline_summary_min_chars({ count: node.minChars }));
+      if (node.minParagraphs > 0) {
+        parts.push(m.pipeline_summary_min_paragraphs({ count: node.minParagraphs }));
+      }
+      if (node.maxLinkDensity < 1) {
+        parts.push(
+          m.pipeline_summary_max_links({ percent: Math.round(node.maxLinkDensity * 100) }),
+        );
+      }
+      return parts.join(" · ") || m.pipeline_summary_all_checks_off();
     }
     case "decision":
-      return node.prompt ? "ask the server · custom prompt" : "ask the server";
+      return node.prompt ? m.pipeline_summary_decision_custom() : m.pipeline_summary_decision();
     case "capture":
-      return "save to mem2";
+      return m.pipeline_summary_capture();
     case "skip":
-      return node.reason || "stop here";
+      return node.reason || m.pipeline_summary_skip_default();
   }
 }
 

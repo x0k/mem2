@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Alert, Badge, Button, PanelHead } from "mem2-ui";
 
+  import { m } from "#lib/paraglide/messages.js";
+
   import { api, errorText, failureText, jsonInit } from "../api";
   import { ExternalLink } from "../icons";
   import { sourceIcon } from "../source-icons";
@@ -55,11 +57,13 @@
   });
   let description = $derived.by(() => {
     if (discover) {
-      const count = discover.results.length;
-      return `${count} ${count === 1 ? "result" : "results"} · ${discover.took_ms} ms · not saved`;
+      return m.discover_results_summary({
+        count: discover.results.length,
+        tookMs: discover.took_ms,
+      });
     }
-    if (discovering) return "Searching the web…";
-    return "Web results are not saved until you capture one.";
+    if (discovering) return m.discover_searching_web();
+    return m.discover_not_saved_hint();
   });
 
   async function captureDiscovered(result: DiscoverResult): Promise<void> {
@@ -69,11 +73,14 @@
     if (!text) {
       captureStates = {
         ...captureStates,
-        [result.url]: { text: "This result has no excerpt to capture.", error: true },
+        [result.url]: { text: m.discover_no_excerpt(), error: true },
       };
       return;
     }
-    captureStates = { ...captureStates, [result.url]: { text: "Capturing…", error: false } };
+    captureStates = {
+      ...captureStates,
+      [result.url]: { text: m.capture_capturing(), error: false },
+    };
     capturing = { ...capturing, [result.url]: true };
     const payload: Record<string, string> = { body: text, source_type: "web" };
     if (result.title) payload.title = result.title;
@@ -101,7 +108,7 @@
 
 {#if enabled && trimmed}
   <section aria-labelledby="discover-results-title">
-    <PanelHead id="discover-results-title" title="Discover" {description} />
+    <PanelHead id="discover-results-title" title={m.discover_title()} {description} />
     {#if discoverError}
       <Alert variant="error" class="mt-3">{discoverError}</Alert>
     {/if}
@@ -124,7 +131,7 @@
                     <Highlight text={result.title || result.url} query={trimmed} />
                   </a>
                 {:else}
-                  <Highlight text={result.title || "Untitled result"} query={trimmed} />
+                  <Highlight text={result.title || m.discover_untitled_result()} query={trimmed} />
                 {/if}
               </h3>
               <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
@@ -134,7 +141,9 @@
                    rendered (Capture is always there); only the score Badge is conditional. -->
               <div class="border-line/60 mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5">
                 {#if result.score !== null}
-                  <Badge title="Relevance score">score {result.score.toFixed(3)}</Badge>
+                  <Badge title={m.discover_relevance_score_title()}
+                    >{m.discover_score({ score: result.score.toFixed(3) })}</Badge
+                  >
                 {/if}
                 <span class="ml-auto flex items-center gap-2">
                   {#if captureStates[result.url]}
@@ -151,7 +160,7 @@
                     disabled={capturing[result.url] ?? false}
                     onclick={() => void captureDiscovered(result)}
                   >
-                    {capturing[result.url] ? "Capturing…" : "Capture"}
+                    {capturing[result.url] ? m.capture_capturing() : m.discover_capture()}
                   </Button>
                 </span>
               </div>
@@ -161,8 +170,8 @@
                 href={result.url}
                 rel="external noreferrer noopener"
                 target="_blank"
-                title="Open original"
-                aria-label="Open original"
+                title={m.common_open_original()}
+                aria-label={m.common_open_original()}
                 class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
               >
                 <ExternalLink aria-hidden="true" class="h-4 w-4" />
@@ -171,13 +180,13 @@
           </article>
         {/each}
         {#if discover.results.length === 0 && !discovering}
-          <p class="text-muted text-sm">No web results.</p>
+          <p class="text-muted text-sm">{m.discover_no_web_results()}</p>
         {/if}
       </div>
     {:else if discovering}
-      <p class="sr-only" aria-live="polite">Searching the web…</p>
+      <p class="sr-only" aria-live="polite">{m.discover_searching_web()}</p>
     {:else if !discoverError}
-      <p class="text-muted mt-3 text-sm">No web results.</p>
+      <p class="text-muted mt-3 text-sm">{m.discover_no_web_results()}</p>
     {/if}
   </section>
 {/if}

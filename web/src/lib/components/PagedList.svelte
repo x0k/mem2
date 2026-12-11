@@ -3,6 +3,8 @@
   import { Alert, Button } from "mem2-ui";
   import { tick } from "svelte";
 
+  import { m } from "#lib/paraglide/messages.js";
+
   import { failureText, isUnauthorized } from "../api";
   import type { CardPage, MemoryCard as MemoryCardData } from "../cards";
   import { createQuery } from "../task.svelte";
@@ -131,7 +133,7 @@
   <Alert variant="error" class="mt-3">
     {pageError}
     {#if pageAuthError}
-      · <a href={resolve("/account")}>Open Account</a>
+      · <a href={resolve("/account")}>{m.list_open_account()}</a>
     {/if}
   </Alert>
 {/if}
@@ -145,7 +147,7 @@
 {/each}
 {#if items.length === 0}
   {#if pageQuery.status === "idle" || pageQuery.isProcessing}
-    <p class="text-muted mt-1 text-sm leading-6">loading…</p>
+    <p class="text-muted mt-1 text-sm leading-6">{m.list_loading()}</p>
   {:else if showEmpty}
     <p class="text-muted mt-1 text-sm leading-6">{emptyText}</p>
   {/if}
@@ -165,12 +167,12 @@
 {/if}
 <div {@attach observeSentinel} class="mt-4 flex justify-center">
   {#if pageQuery.isProcessing && items.length > 0}
-    <span class="text-muted text-sm" aria-live="polite">Loading…</span>
+    <span class="text-muted text-sm" aria-live="polite">{m.list_loading()}</span>
   {:else if pageQuery.isFailed}
-    <Button onclick={loadMore}>Retry</Button>
+    <Button onclick={loadMore}>{m.list_retry()}</Button>
   {:else if hasMore && items.length > 0}
-    <Button onclick={loadMore}>Load more</Button>
+    <Button onclick={loadMore}>{m.list_load_more()}</Button>
   {:else if items.length > 0}
-    <span class="text-muted text-sm">No more results.</span>
+    <span class="text-muted text-sm">{m.list_no_more_results()}</span>
   {/if}
 </div>

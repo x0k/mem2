@@ -1,3 +1,5 @@
+import { m } from "#lib/paraglide/messages.js";
+
 import type { Health } from "./types";
 
 const SESSION_PATH = "/api/session";
@@ -70,7 +72,7 @@ export function ensureCsrf(): Promise<void> {
     }
     const health = await loadHealth();
     if (health.auth_mode !== "forward-auth") {
-      throw new ApiError(401, "not signed in", "unauthorized");
+      throw new ApiError(401, m.api_not_signed_in(), "unauthorized");
     }
     rememberSession(await request<SessionResponse>(SESSION_PATH, { method: "POST" }));
   })().finally(() => {
@@ -86,7 +88,7 @@ export function ensureCsrf(): Promise<void> {
  */
 export async function createSession(token: string): Promise<void> {
   const value = token.trim();
-  if (!value) throw new Error("enter a bearer token");
+  if (!value) throw new Error(m.api_enter_bearer_token());
   rememberSession(
     await request<SessionResponse>(SESSION_PATH, {
       method: "POST",
@@ -185,8 +187,8 @@ export function failureText(failure: {
   reason: "timeout" | "aborted" | "error";
   error?: unknown;
 }): string {
-  if (failure.reason === "timeout") return "The request timed out.";
-  if (failure.reason === "aborted") return "The request was cancelled.";
+  if (failure.reason === "timeout") return m.api_request_timed_out();
+  if (failure.reason === "aborted") return m.api_request_cancelled();
   return errorText(failure.error);
 }
 

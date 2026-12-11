@@ -1,3 +1,5 @@
+import { m } from "#lib/paraglide/messages.js";
+
 export interface ConfirmOptions {
   title?: string;
   confirmLabel?: string;
@@ -15,9 +17,9 @@ let settle: ((value: boolean) => void) | null = null;
 export const confirmState = $state<ConfirmState>({
   open: false,
   message: "",
-  title: "Please confirm",
-  confirmLabel: "Confirm",
-  cancelLabel: "Cancel",
+  title: m.confirm_default_title(),
+  confirmLabel: m.confirm_default_label(),
+  cancelLabel: m.confirm_default_cancel(),
   danger: false,
 });
 
@@ -28,9 +30,9 @@ export const confirmState = $state<ConfirmState>({
 export function askConfirm(message: string, options: ConfirmOptions = {}): Promise<boolean> {
   settle?.(false);
   confirmState.message = message;
-  confirmState.title = options.title ?? "Please confirm";
-  confirmState.confirmLabel = options.confirmLabel ?? "Confirm";
-  confirmState.cancelLabel = options.cancelLabel ?? "Cancel";
+  confirmState.title = options.title ?? m.confirm_default_title();
+  confirmState.confirmLabel = options.confirmLabel ?? m.confirm_default_label();
+  confirmState.cancelLabel = options.cancelLabel ?? m.confirm_default_cancel();
   confirmState.danger = options.danger ?? false;
   confirmState.open = true;
   return new Promise((resolve) => {

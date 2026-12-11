@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import { Button, ThemeToggle, Toast } from "mem2-ui";
+  import { Button, LanguageToggle, ThemeToggle, Toast } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons, type UiIcon } from "./icons";
@@ -8,6 +8,7 @@
   import BackupPanel from "./options/BackupPanel.svelte";
   import CapturePanel from "./options/CapturePanel.svelte";
   import ConnectionPanel from "./options/ConnectionPanel.svelte";
+  import { m } from "./paraglide/messages.js";
   import {
     canonicalPipeline,
     flowFromPipeline,
@@ -43,19 +44,23 @@
   // still land on the graph.
   const TAB_ALIASES: Record<string, TabId> = { pipeline: "capture" };
 
-  const TABS: { id: TabId; label: string; icon: UiIcon }[] = [
-    { id: "connection", label: "Connection", icon: icons.connection },
-    { id: "capture", label: "Capture", icon: icons.capture },
-    { id: "backup", label: "Backup", icon: icons.backup },
-    { id: "about", label: "About", icon: icons.about },
-  ];
+  // Labels are computed inside the component, not at module level: module code
+  // runs before the locale is installed, so m.*() there would freeze the
+  // language the bundle was imported with.
+  const TAB_IDS: TabId[] = ["connection", "capture", "backup", "about"];
+  const tabs = $derived<{ id: TabId; label: string; icon: UiIcon }[]>([
+    { id: "connection", label: m.connection_title(), icon: icons.connection },
+    { id: "capture", label: m.options_tab_capture(), icon: icons.capture },
+    { id: "backup", label: m.backup_title(), icon: icons.backup },
+    { id: "about", label: m.options_tab_about(), icon: icons.about },
+  ]);
 
   const ExternalIcon = icons.external;
 
   function tabFromHash(): TabId {
     const hash = typeof location === "undefined" ? "" : location.hash.replace(/^#/, "");
     const id = TAB_ALIASES[hash] ?? (hash as TabId);
-    return TABS.some((entry) => entry.id === id) ? id : "connection";
+    return TAB_IDS.includes(id) ? id : "connection";
   }
 
   let tab = $state<TabId>(tabFromHash());
@@ -79,7 +84,7 @@
     if (url.protocol !== "http:") return "";
     const host = url.hostname.replace(/^\[|\]$/g, "");
     if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "";
-    return "This is a plain http:// URL for a remote host: the API key and captured pages would travel unencrypted. Use https://.";
+    return m.options_insecure_hint();
   });
   // The graph is the source of truth while it is being edited: SvelteFlow
   // updates the bound arrays in place, so the pipeline is a plain derivation.
@@ -119,9 +124,15 @@
         captureSnapshot(
           pipeline,
           auto,
-          numberField("Wait before reading", delaySeconds, 0, 15, DEFAULT_SETTINGS.delaySeconds),
           numberField(
-            "New encounter after",
+            m.captureopts_wait_before_reading(),
+            delaySeconds,
+            0,
+            15,
+            DEFAULT_SETTINGS.delaySeconds,
+          ),
+          numberField(
+            m.captureopts_new_encounter_after(),
             recaptureMinutes,
             0,
             10_080,
@@ -180,7 +191,7 @@
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     event.preventDefault();
     const direction = event.key === "ArrowRight" ? 1 : -1;
-    const next = TABS[(index + direction + TABS.length) % TABS.length];
+    const next = tabs[(index + direction + tabs.length) % tabs.length];
     selectTab(next.id);
     document.getElementById(`tab-${next.id}`)?.focus();
   }
@@ -201,21 +212,21 @@
   /// a path prefix is rejected rather than silently producing /base/capture.
   function parseServer(): string {
     const raw = server.trim().replace(/\/+$/, "");
-    if (!raw) throw new Error("Enter the mem2 server URL.");
+    if (!raw) throw new Error(m.options_enter_server_url());
     let url: URL;
     try {
       url = new URL(raw);
     } catch (error) {
-      throw new Error("That is not a valid URL.", { cause: error });
+      throw new Error(m.options_invalid_url(), { cause: error });
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new Error("The server URL must start with http:// or https://.");
+      throw new Error(m.options_server_url_scheme());
     }
     if (url.username || url.password || url.search || url.hash) {
-      throw new Error("Use the base URL only; no credentials, query or fragment.");
+      throw new Error(m.options_server_url_base_only());
     }
     if (url.pathname !== "/" && url.pathname !== "") {
-      throw new Error("Use the origin only: mem2 serves its API at the root.");
+      throw new Error(m.options_server_url_origin_only());
     }
     return url.origin;
   }
@@ -231,7 +242,7 @@
     if (!raw) return fallback;
     const number = Number(raw);
     if (!Number.isFinite(number)) {
-      throw new Error(`${label} must be a number.`);
+      throw new Error(m.options_number_must_be_number({ label }));
     }
     return Math.min(max, Math.max(min, Math.round(number)));
   }
@@ -240,21 +251,21 @@
     const graph = pipeline;
     const errors = validatePipeline(graph);
     if (errors.length) {
-      throw new Error(`The pipeline is not valid: ${errors[0]}`);
+      throw new Error(m.options_pipeline_invalid({ error: errors[0] }));
     }
     return {
       serverUrl: parseServer(),
       apiKey: apiKey.trim(),
       autoCapture: auto,
       delaySeconds: numberField(
-        "Wait before reading",
+        m.captureopts_wait_before_reading(),
         delaySeconds,
         0,
         15,
         DEFAULT_SETTINGS.delaySeconds,
       ),
       recaptureMinutes: numberField(
-        "New encounter after",
+        m.captureopts_new_encounter_after(),
         recaptureMinutes,
         0,
         10_080,
@@ -303,13 +314,13 @@
     const data = await pullSettingsBackupIfPresent();
     if (data === null) {
       await pushSettingsBackup();
-      return "Uploaded settings to the server.";
+      return m.options_uploaded_settings();
     }
     const backup = settingsBackupFrom(data);
     if (!last || backup.exportedAt > last) {
       await applyBackup(data);
       await markSynced(backup.exportedAt);
-      return "Synced settings from the server. Your API key was kept.";
+      return m.options_synced_from_server();
     }
     return "";
   }
@@ -322,11 +333,11 @@
       settings.autoSync = value;
       await saveSettings(settings);
       if (!value) {
-        setStatus("Automatic sync is off.", "ok");
+        setStatus(m.options_automatic_sync_off(), "ok");
         return;
       }
       if (!settings.apiKey) {
-        setStatus("Automatic sync needs an API key.", "err");
+        setStatus(m.options_automatic_sync_needs_api_key(), "err");
         return;
       }
       const note = await syncSettings();
@@ -335,7 +346,7 @@
       } else {
         // The server copy is not newer, so this profile wins.
         await pushSettingsBackup();
-        setStatus("Uploaded settings to the server.", "ok");
+        setStatus(m.options_uploaded_settings(), "ok");
       }
     } catch (error) {
       autoSync = previous;
@@ -370,20 +381,25 @@
       try {
         await autoPushSettings();
       } catch (error) {
-        syncError = `Settings sync failed: ${(error as Error).message || error}`;
+        syncError = m.options_settings_sync_failed({
+          error: String((error as Error).message || error),
+        });
       }
     }
 
     const notes: string[] = [];
     if (!settings.apiKey) {
-      notes.push("Automatic capture stays idle until an API key is set.");
+      notes.push(m.options_automatic_capture_idle_no_key());
     }
     if (!(await hostAccess())) {
-      notes.push("Host access was not granted; enable site access for the extension.");
+      notes.push(m.options_host_access_not_granted());
     }
     if (syncError) notes.push(syncError);
 
-    setStatus(notes.length ? `Saved. ${notes.join(" ")}` : "Saved.", notes.length ? "err" : "ok");
+    setStatus(
+      notes.length ? m.options_saved_with_notes({ notes: notes.join(" ") }) : m.options_saved(),
+      notes.length ? "err" : "ok",
+    );
   }
 
   async function test(): Promise<void> {
@@ -399,49 +415,59 @@
     const key = apiKey.trim();
     testing = true;
     testResult = null;
-    setStatus("Checking the connection…");
+    setStatus(m.options_checking_connection());
     try {
       const response = await fetch(`${serverUrl}/health`);
       if (!response.ok) {
-        throw new Error(`the server answered HTTP ${response.status}`);
+        throw new Error(m.options_server_answered_http({ status: response.status }));
       }
       const health: any = await response.json();
       const documents =
         health.counts && typeof health.counts.documents === "number" ? health.counts.documents : 0;
 
-      let credential = "no API key set";
+      let credential = m.options_no_api_key_set();
       if (key) {
         const meResponse = await fetch(`${serverUrl}/api/me`, {
           headers: { authorization: `Bearer ${key}` },
         });
         if (meResponse.status === 401 || meResponse.status === 403) {
-          throw new Error("the API key was rejected — create a new one in mem2 → Settings");
+          throw new Error(m.options_api_key_rejected());
         }
         if (!meResponse.ok) {
-          throw new Error(`the key check answered HTTP ${meResponse.status}`);
+          throw new Error(m.options_key_check_http({ status: meResponse.status }));
         }
         const me: any = await meResponse.json();
         const user = (me && me.user) || {};
-        credential = `key for ${user.display_name || user.subject || "this user"}`;
+        credential = m.options_key_for_user({
+          user: user.display_name || user.subject || m.options_this_user(),
+        });
       }
 
       testResult = {
         ok: true,
-        title: "Connected",
-        detail: `Schema v${health.schema_version} · ${documents} document${
-          documents === 1 ? "" : "s"
-        } · ${health.embedding_model} (${health.embedding_dim} dims) · ${
-          health.auth_mode || "auth"
-        } · ${credential}`,
+        title: m.options_connected(),
+        detail: m.options_connection_ok_detail({
+          schema: health.schema_version,
+          documents,
+          model: health.embedding_model,
+          dim: health.embedding_dim,
+          auth: health.auth_mode || m.options_auth_fallback(),
+          credential,
+        }),
       };
-      setStatus("Connection OK.", "ok");
+      setStatus(m.options_connection_ok(), "ok");
     } catch (error) {
       testResult = {
         ok: false,
-        title: "Connection failed",
+        title: m.options_connection_failed(),
         detail: String((error as Error).message || error),
       };
-      setStatus(`Connection check failed: ${(error as Error).message || error}`, "err");
+      setStatus(
+        m.options_connection_check_failed({
+          error: String((error as Error).message || error),
+        }),
+        "err",
+      );
     } finally {
       testing = false;
     }
@@ -454,7 +480,7 @@
     edges = flow.edges;
     delaySeconds = String(DEFAULT_SETTINGS.delaySeconds);
     recaptureMinutes = String(DEFAULT_SETTINGS.recaptureMinutes);
-    setStatus("Default pipeline restored; press Save to apply it.");
+    setStatus(m.options_default_pipeline_restored());
   }
 
   async function renderRegistries(): Promise<void> {
@@ -466,18 +492,18 @@
     await saveRegistries(next);
     await renderRegistries();
     await autoPushSettings();
-    setStatus("Site list removed.", "ok");
+    setStatus(m.options_site_list_removed(), "ok");
   }
 
   async function uploadRegistry(file: File): Promise<void> {
     if (file.size > MAX_REGISTRY_BYTES) {
-      throw new Error(`That file is larger than ${Math.round(MAX_REGISTRY_BYTES / 1024)} KiB.`);
+      throw new Error(m.options_file_too_large({ size: Math.round(MAX_REGISTRY_BYTES / 1024) }));
     }
     let data: unknown;
     try {
       data = JSON.parse(await file.text());
     } catch (error) {
-      throw new Error("That file is not valid JSON.", { cause: error });
+      throw new Error(m.options_file_not_valid_json(), { cause: error });
     }
     const registry = registryFromFile(data, file.name);
     const existing = await readRegistries();
@@ -495,9 +521,9 @@
     await renderRegistries();
     await autoPushSettings();
     setStatus(
-      `${replaced ? "Replaced" : "Added"} “${registry.name}” · ${registry.patterns.length} pattern${
-        registry.patterns.length === 1 ? "" : "s"
-      }.`,
+      replaced
+        ? m.options_site_list_replaced({ name: registry.name, count: registry.patterns.length })
+        : m.options_site_list_added({ name: registry.name, count: registry.patterns.length }),
       "ok",
     );
   }
@@ -521,7 +547,7 @@
     link.download = `mem2-capture-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    setStatus("Exported settings without the API key.", "ok");
+    setStatus(m.options_exported_without_api_key(), "ok");
   }
 
   /// Validate a backup and merge it over the current settings. The API key is
@@ -534,9 +560,14 @@
     try {
       pipeline = normalisePipeline(parsePipeline(backup.settings.pipeline));
     } catch (error) {
-      throw new Error(`The backup pipeline is not valid: ${(error as Error).message || error}`, {
-        cause: error,
-      });
+      throw new Error(
+        m.options_backup_pipeline_invalid({
+          error: String((error as Error).message || error),
+        }),
+        {
+          cause: error,
+        },
+      );
     }
     const importedRegistries = backup.registries ? registriesFromBackup(backup.registries) : null;
 
@@ -565,13 +596,13 @@
     try {
       data = JSON.parse(await file.text());
     } catch (error) {
-      throw new Error("That file is not valid JSON.", { cause: error });
+      throw new Error(m.options_file_not_valid_json(), { cause: error });
     }
     const count = await applyBackup(data);
     setStatus(
       count === null
-        ? "Imported settings. Your API key was kept."
-        : `Imported settings and ${count} site list${count === 1 ? "" : "s"}. Your API key was kept.`,
+        ? m.options_imported_kept_key()
+        : m.options_imported_with_site_lists({ count }),
       "ok",
     );
     await autoPushSettings();
@@ -582,7 +613,7 @@
     syncing = true;
     try {
       await pushSettingsBackup();
-      setStatus("Backed up settings to the server without the API key.", "ok");
+      setStatus(m.options_backed_up_without_api_key(), "ok");
     } finally {
       syncing = false;
     }
@@ -598,10 +629,8 @@
       await markSynced(backup.exportedAt);
       setStatus(
         count === null
-          ? "Restored settings from the server. Your API key was kept."
-          : `Restored settings and ${count} site list${
-              count === 1 ? "" : "s"
-            } from the server. Your API key was kept.`,
+          ? m.options_restored_from_server_kept_key()
+          : m.options_restored_with_site_lists({ count }),
         "ok",
       );
     } finally {
@@ -658,21 +687,23 @@
       <img class="brand-mark" src="icons/base-128.png" alt="" width="36" height="36" />
       <div class="brand-copy">
         <strong>mem2 Capture</strong>
-        <span class="meta">Settings · v{version}</span>
+        <span class="meta">{m.options_settings_version({ version })}</span>
       </div>
     </div>
     <div class="header-actions">
       <ThemeToggle />
+      <LanguageToggle />
       <Button variant="secondary" size="lg" onclick={openServer}>
-        <ExternalIcon class="icon-sm" aria-hidden="true" /> Open mem2
+        <ExternalIcon class="icon-sm" aria-hidden="true" />
+        {m.options_open_mem2()}
       </Button>
     </div>
   </div>
 </header>
 
 <div class="options-shell">
-  <div class="tabs" role="tablist" aria-label="Settings sections">
-    {#each TABS as entry, index (entry.id)}
+  <div class="tabs" role="tablist" aria-label={m.options_settings_sections_aria()}>
+    {#each tabs as entry, index (entry.id)}
       {const TabIcon = $derived(entry.icon)}
       <button
         id={`tab-${entry.id}`}

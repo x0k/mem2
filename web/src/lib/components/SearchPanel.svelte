@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { Field, IconButton, Panel, PanelHead } from "mem2-ui";
-  import { onMount } from "svelte";
+  import { Field, IconButton, Panel, PanelHead, SegmentedControl } from "mem2-ui";
   import Blend from "~icons/lucide/blend";
   import Columns2 from "~icons/lucide/columns-2";
   import Power from "~icons/lucide/power";
@@ -8,6 +7,8 @@
   import Sparkles from "~icons/lucide/sparkles";
   import Type from "~icons/lucide/type";
   import X from "~icons/lucide/x";
+
+  import { m } from "#lib/paraglide/messages.js";
 
   import { api, jsonInit } from "../api";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
@@ -23,23 +24,24 @@
   import DiscoverPanel from "./DiscoverPanel.svelte";
   import PagedList from "./PagedList.svelte";
   let q = $state("");
-  let mode = $state("hybrid");
   /// Icon toggle for the search mode: blend (text + semantic), type (exact
   /// words), sparkles (meaning — the model glyph established in
   /// `policy-icons.ts`). Labels live in `title`/`aria-label` only.
   const SEARCH_MODES = [
-    { value: "hybrid", label: "Hybrid search", icon: Blend },
-    { value: "text", label: "Text search", icon: Type },
-    { value: "semantic", label: "Semantic search", icon: Sparkles },
+    { value: "hybrid", label: m.search_mode_hybrid(), icon: Blend },
+    { value: "text", label: m.search_mode_text(), icon: Type },
+    { value: "semantic", label: m.search_mode_semantic(), icon: Sparkles },
   ] as const;
+  type SearchMode = (typeof SEARCH_MODES)[number]["value"];
+  let mode = $state<SearchMode>("hybrid");
   /// Discover is one three-state icon toggle — off, below the memory cards,
   /// or beside them — persisted as a single localStorage value. A first visit
   /// starts off; storage failures (private mode, quotas) only mean the choice
   /// is forgotten on the next visit, never an error worth showing.
   const DISCOVER_MODES = [
-    { value: "off", label: "No web results", icon: Power },
-    { value: "below", label: "Show web results below", icon: Rows2 },
-    { value: "columns", label: "Show web results in two columns", icon: Columns2 },
+    { value: "off", label: m.search_discover_off(), icon: Power },
+    { value: "below", label: m.search_discover_below(), icon: Rows2 },
+    { value: "columns", label: m.search_discover_columns(), icon: Columns2 },
   ] as const;
   type DiscoverMode = (typeof DISCOVER_MODES)[number]["value"];
   const DISCOVER_KEY = "mem2.discover.mode";
@@ -119,20 +121,18 @@
     }
     return entries;
   }
-  /// Used labels only (count >= 1), fetched once; `deps` omitted, so `run` is manual.
+  /// Used labels only (count >= 1), fetched once.
   const categoriesQuery = createQuery({
     execute: (signal: AbortSignal) =>
       api<{ categories: CategoryCount[] }>("/categories", { signal }),
     initialValue: { categories: [] },
-  });
-  onMount(() => {
-    categoriesQuery.run();
+    deps: (): [] => [],
   });
   let usedCategories = $derived(categoriesQuery.current.categories);
   function countFor(kind: CategoryKind, label: string): number {
     return usedCategories.find((entry) => entry.kind === kind && entry.label === label)?.count ?? 0;
   }
-  let listTitle = $derived(searching ? "Results" : "Latest");
+  let listTitle = $derived(searching ? m.search_list_results() : m.search_list_latest());
   interface SearchBody {
     q: string;
     mode: string;
@@ -211,7 +211,12 @@
       offset > 0
         ? await api<SearchResponse>("/search", { ...jsonInit("POST", body), signal })
         : await fetchFirstSearchPage(signal, body);
-    const matches = out.total === 1 ? "hit" : "hits";
+    const kindLabel = (kind: "both" | "text" | "semantic"): string =>
+      kind === "both"
+        ? m.search_kind_both()
+        : kind === "text"
+          ? m.search_kind_text()
+          : m.search_kind_semantic();
     // Per-kind split over the whole answer set, but only when more than one
     // kind is present — in text/semantic mode it would just repeat the total.
     const kinds = (
@@ -222,12 +227,25 @@
       ] as const
     ).filter(([, count]) => count > 0);
     const breakdown =
-      kinds.length > 1 ? ` (${kinds.map(([kind, count]) => `${count} ${kind}`).join(" · ")})` : "";
+      kinds.length > 1
+        ? m.search_summary_breakdown({
+            entries: kinds
+              .map(([kind, count]) =>
+                m.search_summary_breakdown_entry({ count, kind: kindLabel(kind) }),
+              )
+              .join(" · "),
+          })
+        : "";
     return {
       cards: out.results.map(hitCard),
       count: out.results.length,
       hasMore: out.offset + out.results.length < out.total,
-      summary: `${out.total} ${matches}${breakdown} · ${out.took_ms} ms${out.degraded ? " · degraded" : ""}`,
+      summary: m.search_summary({
+        count: out.total,
+        breakdown,
+        tookMs: out.took_ms,
+        degraded: out.degraded ? m.search_summary_degraded() : "",
+      }),
       notes: out.notes,
     };
   }
@@ -242,12 +260,12 @@
     <!-- Search field: caption on top; the help text lives in the input's
          placeholder. -->
     <div class="flex flex-col gap-1.5">
-      <span class="text-muted text-[13px]">Search</span>
+      <span class="text-muted text-[13px]">{m.nav_search()}</span>
       <input
         type="search"
         class="field"
-        placeholder="Find a memory by exact words, meaning, or both. Optionally also search the web for the same words."
-        aria-label="Search memories"
+        placeholder={m.search_placeholder()}
+        aria-label={m.search_input_aria_label()}
         bind:value={q}
       />
     </div>
@@ -260,74 +278,58 @@
          20px line/icon). -->
       <div class="flex flex-wrap items-start gap-2">
         <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">Search mode</span>
-          <div class="flex" role="group" aria-label="Search mode">
-            {#each SEARCH_MODES as entry (entry.value)}
-              {const ModeIcon = $derived(entry.icon)}
-              <button
-                type="button"
-                title={entry.label}
-                aria-label={entry.label}
-                aria-pressed={mode === entry.value}
-                onclick={() => (mode = entry.value)}
-                class={`grid w-10 cursor-pointer place-items-center border-y border-r py-2 text-sm transition-colors first:rounded-l-md first:border-l last:rounded-r-md ${
-                  mode === entry.value
-                    ? "border-line bg-panel-2 text-ink font-semibold"
-                    : "border-line bg-canvas text-muted hover:text-ink"
-                }`}
-              >
-                <ModeIcon class="size-5" stroke-width="2.5" aria-hidden="true" />
-              </button>
-            {/each}
-          </div>
+          <span class="text-muted text-[13px]">{m.search_mode_label()}</span>
+          <SegmentedControl
+            variant="joined"
+            ariaLabel={m.search_mode_label()}
+            bind:value={mode}
+            options={SEARCH_MODES.map((entry) => ({
+              value: entry.value,
+              label: entry.label,
+              icon: entry.icon,
+              iconOnly: true,
+            }))}
+          />
         </div>
         <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">Web results</span>
-          <div class="flex" role="group" aria-label="Web results">
-            {#each DISCOVER_MODES as entry (entry.value)}
-              {const ModeIcon = $derived(entry.icon)}
-              <button
-                type="button"
-                title={entry.label}
-                aria-label={entry.label}
-                aria-pressed={discoverMode === entry.value}
-                onclick={() => setDiscoverMode(entry.value)}
-                class={`grid w-10 cursor-pointer place-items-center border-y border-r py-2 text-sm transition-colors first:rounded-l-md first:border-l last:rounded-r-md ${
-                  discoverMode === entry.value
-                    ? "border-line bg-panel-2 text-ink font-semibold"
-                    : "border-line bg-canvas text-muted hover:text-ink"
-                }`}
-              >
-                <ModeIcon class="size-5" aria-hidden="true" />
-              </button>
-            {/each}
-          </div>
+          <span class="text-muted text-[13px]">{m.search_web_results_label()}</span>
+          <SegmentedControl
+            variant="joined"
+            ariaLabel={m.search_web_results_label()}
+            bind:value={() => discoverMode, setDiscoverMode}
+            options={DISCOVER_MODES.map((entry) => ({
+              value: entry.value,
+              label: entry.label,
+              icon: entry.icon,
+              iconOnly: true,
+            }))}
+          />
         </div>
         <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Source">
+          <Field label={m.search_source_label()}>
             <select bind:value={sourceType}>
-              <option value="">any</option>
+              <option value="">{m.search_source_any()}</option>
               {#each SOURCE_TYPES as source (source)}
                 <option value={source}>{source}</option>
               {/each}
             </select>
           </Field>
-          <Field label="Domain">
+          <Field label={m.search_domain_label()}>
             <input placeholder="example.org" bind:value={domain} />
           </Field>
-          <Field label="Since">
+          <Field label={m.search_since_label()}>
             <input type="date" bind:value={since} />
           </Field>
-          <Field label="Until">
+          <Field label={m.search_until_label()}>
             <input type="date" bind:value={until} />
           </Field>
         </div>
         <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">Clear</span>
+          <span class="text-muted text-[13px]">{m.search_clear_label()}</span>
           <IconButton
             size="md"
-            title="Clear all filters"
-            aria-label="Clear all filters"
+            title={m.search_clear_all_filters()}
+            aria-label={m.search_clear_all_filters()}
             disabled={!filtering}
             onclick={clearFilters}
           >
@@ -387,10 +389,10 @@
       {loadPage}
       highlightQuery={searching ? q.trim() : ""}
       emptyText={searching
-        ? "No memories matched."
+        ? m.search_empty_no_matches()
         : filtering
-          ? "No memories match these filters."
-          : "No memories yet. Capture a page and it will appear here."}
+          ? m.search_empty_no_filter_matches()
+          : m.search_empty_no_memories()}
       onCategoryClick={(category) => {
         toggleCategory(category.kind, category.label);
         window.scrollTo({ top: 0, behavior: "smooth" });

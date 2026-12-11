@@ -7,6 +7,9 @@
   import InfoIcon from "~icons/lucide/info";
   import CloseIcon from "~icons/lucide/x";
 
+  import { uiString } from "./locale.js";
+  import { localeManager } from "./locale.svelte.js";
+
   let {
     text,
     kind,
@@ -50,7 +53,7 @@
   <button
     type="button"
     class="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent text-muted transition-colors hover:bg-err/15 hover:text-err"
-    aria-label="Dismiss"
+    aria-label={uiString(localeManager.locale, "dismiss")}
     onclick={ondismiss}
   >
     <CloseIcon class="size-4" aria-hidden="true" />

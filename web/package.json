@@ -10,12 +10,14 @@
     "dev": "pnpm --filter mem2-ui run package && vite dev",
     "build": "pnpm --filter mem2-ui run package && vite build",
     "preview": "vite preview",
-    "check": "pnpm --filter mem2-ui run package && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "compile:i18n": "paraglide-js compile --project ./project.inlang",
+    "check": "pnpm --filter mem2-ui run package && pnpm run compile:i18n && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint . --max-warnings=0",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "test": "pnpm --filter mem2-ui run package && vitest run",
-    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run test && pnpm run build"
+    "test": "pnpm --filter mem2-ui run package && pnpm run compile:i18n && vitest run",
+    "check:i18n": "inlang check --project ./project.inlang",
+    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run test && pnpm run check:i18n && pnpm run build"
   },
   "dependencies": {
     "mem2-ui": "workspace:*"
@@ -23,6 +25,8 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@iconify-json/lucide": "^1.2.164",
+    "@inlang/cli": "^3.8.0",
+    "@inlang/paraglide-js": "^3.5.1",
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

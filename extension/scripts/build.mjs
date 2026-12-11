@@ -16,6 +16,7 @@ import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
@@ -76,6 +77,10 @@ for (const entry of entries) {
     plugins: [
       ...(svelteEntries.has(entry)
         ? [
+            // Paraglide compiles messages/*.json to src/paraglide for the
+            // page bundles only; the worker never imports locale text.
+            // Options live in project.inlang/paraglide.config.mjs.
+            paraglideVitePlugin({ project: "./project.inlang" }),
             svelte({ configFile: resolve(root, "svelte.config.js") }),
             // Icons are compiled on demand from the installed iconify JSON set,
             // so the page bundles stay self-contained (no runtime icon font).

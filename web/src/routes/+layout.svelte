@@ -1,9 +1,11 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { ThemeToggle, themeManager } from "mem2-ui";
+  import { LanguageToggle, ThemeToggle, localeManager, themeManager } from "mem2-ui";
 
   import ConfirmDialog from "#lib/ConfirmDialog.svelte";
+  import { localeAdapter } from "#lib/locale.ts";
+  import { m } from "#lib/paraglide/messages.js";
   import { themeAdapter } from "#lib/theme.ts";
 
   import "../app.css";
@@ -11,6 +13,7 @@
   // The inline script in app.html already stamped data-theme, so this only
   // syncs the manager's state and starts persistence.
   void themeManager.init(themeAdapter);
+  void localeManager.init(localeAdapter);
 
   let { children } = $props();
   let current = $derived(page.url.pathname);
@@ -32,14 +35,14 @@
   const title = instanceTitle();
 
   $effect(() => {
-    document.title = `${title} — a private, searchable second memory`;
+    document.title = m.layout_title({ title });
   });
 
   const links = [
-    { href: "/", label: "Search" },
-    { href: "/capture", label: "Capture" },
-    { href: "/retention", label: "Retention" },
-    { href: "/account", label: "Settings" },
+    { href: "/", label: m.nav_search() },
+    { href: "/capture", label: m.nav_capture() },
+    { href: "/retention", label: m.nav_retention() },
+    { href: "/account", label: m.nav_settings() },
   ] as const;
 
   function isActive(href: string): boolean {
@@ -52,7 +55,7 @@
   href="#main"
   class="focus:bg-panel sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 focus:rounded-md focus:px-3 focus:py-2"
 >
-  Skip to content
+  {m.layout_skip_to_content()}
 </a>
 
 <div class="shell mx-auto min-h-screen px-4 pt-6 pb-20 sm:px-6">
@@ -67,7 +70,7 @@
       <span class="text-xl font-semibold tracking-tight">{title}</span>
     </a>
     <div class="flex flex-wrap items-center gap-2">
-      <nav aria-label="Main" class="flex flex-wrap gap-1">
+      <nav aria-label={m.nav_main_label()} class="flex flex-wrap gap-1">
         {#each links as link (link.href)}
           <a
             href={resolve(link.href)}
@@ -83,6 +86,7 @@
           </a>
         {/each}
       </nav>
+      <LanguageToggle />
       <ThemeToggle />
     </div>
   </header>

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { Button } from "mem2-ui";
   import type { HTMLButtonAttributes } from "svelte/elements";
+
+  import { m } from "#lib/paraglide/messages.js";
   interface Props extends HTMLButtonAttributes {
-    /** Visible text. The default reads "Remove". */
+    /** Visible text. Defaults to the localized remove label. */
     label?: string;
     /**
      * `field` matches the height of a `.field` input, for buttons that sit in a
@@ -10,7 +12,12 @@
      */
     align?: "field" | "compact";
   }
-  let { label = "Remove", align = "compact", class: extra = "", ...rest }: Props = $props();
+  let {
+    label = m.document_remove(),
+    align = "compact",
+    class: extra = "",
+    ...rest
+  }: Props = $props();
 </script>
 
 <Button

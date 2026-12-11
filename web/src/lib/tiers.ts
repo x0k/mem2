@@ -1,3 +1,5 @@
+import { m } from "#lib/paraglide/messages.js";
+
 import type { StorageTier } from "./types";
 
 export interface TierInfo {
@@ -8,26 +10,34 @@ export interface TierInfo {
   badge: string;
 }
 
+function tierEntry(
+  tier: StorageTier,
+  badge: string,
+  label: () => string,
+  description: () => string,
+): TierInfo {
+  return {
+    tier,
+    badge,
+    get label() {
+      return label();
+    },
+    get description() {
+      return description();
+    },
+  };
+}
+
 export const TIERS: readonly TierInfo[] = [
-  {
-    tier: "full",
-    label: "Full",
-    description: "Original text, word index and vectors. Search finds it both ways.",
-    badge: "border-line text-muted",
-  },
-  {
-    tier: "semantic",
-    label: "Semantic only",
-    description: "Text is gone; vectors still answer meaning-based searches. Irreversible.",
-    badge: "border-line text-muted",
-  },
-  {
-    tier: "stub",
-    label: "Stub",
-    description: "Only the row and hashes remain. Nothing about the content is searchable.",
-    badge: "border-line text-muted",
-  },
-] as const;
+  tierEntry("full", "border-line text-muted", m.tier_full_label, m.tier_full_description),
+  tierEntry(
+    "semantic",
+    "border-line text-muted",
+    m.tier_semantic_label,
+    m.tier_semantic_description,
+  ),
+  tierEntry("stub", "border-line text-muted", m.tier_stub_label, m.tier_stub_description),
+];
 
 const BY_TIER = new Map<StorageTier, TierInfo>(TIERS.map((info) => [info.tier, info]));
 
