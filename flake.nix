@@ -17,8 +17,33 @@
     }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
+      # `android_sdk.accept_license` gates the Android SDK components used
+      # by the `android/` client in the dev shell below; those components
+      # are the only unfree packages used, hence `allowUnfree`.
+      pkgs = import nixpkgs {
+        inherit system;
+        config = {
+          android_sdk.accept_license = true;
+          allowUnfree = true;
+        };
+      };
       lib = pkgs.lib;
+
+      # Android SDK for the `android/` client: the compile/target SDK
+      # (API 36), its build-tools, and platform-tools (adb) — no emulator,
+      # system images, NDK, or CMake, since the app ships no native code.
+      # Bump these versions in step with `android/app/build.gradle.kts`.
+      androidComposition = pkgs.androidenv.composeAndroidPackages {
+        platformVersions = [ "36" ];
+        buildToolsVersions = [ "36.0.0" ];
+        includeSystemImages = false;
+        includeEmulator = false;
+        includeNDK = false;
+        includeCmake = false;
+        useGoogleAPIs = false;
+        toolsVersion = null; # legacy `tools/` package; AGP uses cmdline-tools
+      };
+      androidSdk = androidComposition.androidsdk;
 
       # The SPA is a pnpm workspace package. Build it in the sandbox, then copy
       # the result into the workspace root where `server/build.rs` embeds it.
@@ -164,12 +189,22 @@
           pkgs.curl # the capture/search smoke test
           pkgs.jq
           pkgs.git
+          pkgs.jdk21 # the `android/` client's Kotlin/Android toolchain
+          pkgs.gradle # pinned Gradle for `android/` — `mk ab`/`mk ad` use it, so no wrapper distribution is downloaded
+          androidSdk
+          androidComposition.platform-tools
           pkgs.openssl # `openssl genrsa` for the extension's CRX signing key
           pkgs.nodejs_26 # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
           pkgs.knope # `knope check`, `knope prepare`, `knope tag`
           mk.packages.${system}.default
         ];
+
+        # Android client (`android/`): AGP finds the SDK via ANDROID_HOME,
+        # so no `local.properties` is needed in the dev shell.
+        JAVA_HOME = pkgs.jdk21.home;
+        ANDROID_HOME = "${androidSdk}/libexec/android-sdk";
+        ANDROID_SDK_ROOT = "${androidSdk}/libexec/android-sdk";
 
         # `mk <task>` reads `mkfile`; completion is a nice extra that costs one
         # process substitution. Guarded because a non-bash shell has no `source <()`.

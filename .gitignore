@@ -29,7 +29,9 @@ extension/project.inlang/.lix/
 extension/project.inlang/.meta.json
 
 # mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
-data/
+# Anchored to the repo root so it cannot swallow e.g. the Android
+# client's `data/` package directory.
+/data/
 docker/release/
 docker/release-collect/
 *.db
