@@ -95,7 +95,7 @@
     updateNumber(value, (maxLinkDensity) => ({ maxLinkDensity }));
   }
   function toggleSource(type: string): void {
-    if (!selectedNode) return;
+    if (!selectedNode || selectedNode.kind !== "source") return;
     const current = selectedNode.sourceTypes ?? [];
     updateNode({
       sourceTypes: current.includes(type)
@@ -104,7 +104,7 @@
     });
   }
   function toggleCategoryLabel(label: string): void {
-    if (!selectedNode) return;
+    if (!selectedNode || selectedNode.kind !== "category") return;
     const current = selectedNode.categoryLabels ?? [];
     updateNode({
       categoryLabels: current.includes(label)

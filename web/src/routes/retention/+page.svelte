@@ -4,7 +4,8 @@
   import { Alert, Button, Panel } from "mem2-ui";
   import { onMount } from "svelte";
 
-  import { api, failureText, jsonInit } from "#lib/api.ts";
+  import { getConsolidation, putConsolidation, resetConsolidation } from "#lib/api-client.ts";
+  import { failureText } from "#lib/api.ts";
   import ConsolidationEditor from "#lib/components/ConsolidationEditor.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import {
@@ -23,9 +24,6 @@
   } from "#lib/consolidation.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { policyIcons } from "#lib/policy-icons.ts";
-  interface PolicyResponse {
-    pipeline: Policy;
-  }
   const initial = flowFromPolicy(defaultPolicy());
   // SvelteFlow updates the bound arrays in place, so the policy is a plain
   // derivation and only loading or resetting replaces them from outside.
@@ -111,7 +109,7 @@
   });
   onMount(async () => {
     try {
-      const body = await api<PolicyResponse>("/consolidation");
+      const body = await getConsolidation();
       apply(body.pipeline);
     } catch (problem) {
       loadError = failureText({ reason: "error", error: problem });
@@ -129,10 +127,7 @@
     actionError = "";
     status = "";
     try {
-      const body = await api<PolicyResponse>(
-        "/consolidation",
-        jsonInit("PUT", { pipeline: fresh }),
-      );
+      const body = await putConsolidation(fresh);
       apply(body.pipeline);
       status = m.retention_saved();
     } catch (problem) {
@@ -151,7 +146,7 @@
     actionError = "";
     status = "";
     try {
-      const body = await api<PolicyResponse>("/consolidation", { method: "DELETE" });
+      const body = await resetConsolidation();
       apply(body.pipeline);
       // Remount so SvelteFlow re-runs fitView for the replaced graph.
       editorKey += 1;

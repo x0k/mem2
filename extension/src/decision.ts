@@ -15,6 +15,7 @@
 // Site-specific adapters are trusted: they already know the page is a video or a
 // document, so they skip this stage entirely.
 
+import { mem2Decide } from "./mem2-client";
 import { qualitySummary } from "./quality";
 import type { CaptureDecision, Decision, PageDocument, Settings } from "./types";
 
@@ -128,27 +129,23 @@ export async function decideCapture(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const response = await fetch(`${settings.serverUrl}/decide`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
-      },
-      body: JSON.stringify({
+    const { data, error } = await mem2Decide(
+      settings,
+      {
         url,
         title: String(page.title || "").slice(0, 300),
         source_type: page.sourceType || "web",
         trusted: Boolean(page.trusted),
         quality: qualitySummary(page, text),
-        ...(extra ? { prompt: extra } : {}),
-      }),
-      signal: controller.signal,
-    });
+        prompt: extra || undefined,
+      },
+      controller.signal,
+    );
 
-    if (!response.ok) {
+    if (error) {
       return { decision: "unsure", degraded: true };
     }
-    const result = resultOf(await response.json());
+    const result = resultOf(data);
     await remember(key, result);
     return result;
   } catch (_) {

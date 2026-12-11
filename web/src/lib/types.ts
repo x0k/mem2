@@ -1,93 +1,70 @@
-export interface Health {
-  ok: boolean;
-  version: string;
-  schema_version: number;
-  db_backend: string;
-  embedding_model: string;
-  embedding_dim: number;
-  auth_mode: "static" | "oidc" | "forward-auth" | string;
-  token_required: boolean;
-  oidc_issuer: string | null;
-  oidc_client_id: string | null;
-  counts: {
-    documents: number;
-    chunks: number;
-    pending: number;
-    running: number;
-    embedded: number;
-    failed: number;
-    dead: number;
-  } | null;
-}
+import type {
+  ApiKey as ApiKeySchema,
+  CaptureInput as CaptureInputSchema,
+  Category as CategorySchema,
+  CategoryCount as CategoryCountSchema,
+  DiscoverResponse as DiscoverResponseSchema,
+  DiscoverResult as DiscoverResultSchema,
+  Doc as DocSchema,
+  DocBody as DocBodySchema,
+  HealthResponse,
+  Hit as HitSchema,
+  ListDocumentsResponse as ListDocumentsResponseSchema,
+  CategoriesResponse,
+  DeletedResponse,
+  MeResponse,
+  NewApiKey as NewApiKeySchema,
+  RelatedResponse as RelatedResponseSchema,
+  ResetReviewsResponse,
+  SearchResponse as SearchResponseSchema,
+  StorageTier as StorageTierSchema,
+} from "./api-client/types.gen";
 
-/** The fixed categorization kinds the server writes (`server/src/categorize.rs`). */
+/**
+ * The wire types, generated from `server/openapi.json` by Hey API
+ * (regenerate with `pnpm --filter mem2-web run generate:api` after the
+ * server spec changes). These aliases keep the names the UI already imports;
+ * the shapes themselves are the server's, so a renamed or retyped field
+ * fails compilation here instead of drifting silently.
+ */
+export type Health = HealthResponse;
+
+/** The fixed categorization kinds the server writes (`server/src/categorize.rs`).
+ * The schema carries `kind` as a plain string, so the closed set is named here. */
 export type CategoryKind = "topic" | "durability" | "language";
 
 /**
  * One label from the categorization job: a fixed question (`topic`,
  * `durability`, `language`) and the choice made for it. At most one per kind.
  */
-export interface Category {
-  kind: CategoryKind;
-  label: string;
-}
+export type Category = Omit<CategorySchema, "kind"> & { kind: CategoryKind };
 
 /** One used label and how many of the owner's documents carry it (`GET /categories`). */
-export interface CategoryCount {
-  kind: CategoryKind;
-  label: string;
-  count: number;
-}
+export type CategoryCount = CategoryCountSchema;
 
-export interface Hit {
-  document_id: string;
-  seq: number;
-  title: string | null;
-  url: string | null;
-  domain: string | null;
-  source_type: string;
-  captured_at: string;
-  score: number;
-  matched: "text" | "semantic" | "both";
-  snippet: string;
-  summary: string | null;
-  categories: Category[];
-  distance: number | null;
-  chunk_ordinal: number | null;
-}
+// The server serialises every field of these response DTOs (an `Option` is
+// present as `null`, never omitted), but the schema marks `Option` fields
+// omittable. `Required<>` restores the always-present reading the UI relies
+// on, and `categories` is narrowed to the closed `CategoryKind` set above.
+export type Hit = Omit<Required<HitSchema>, "categories"> & { categories: Category[] };
 
-export interface SearchResponse {
-  query: string;
-  mode: string;
-  limit: number;
-  offset: number;
-  took_ms: number;
-  degraded: boolean;
-  total: number;
-  /// `total` split by match kind over the full answer set, before paging.
-  /// Optional so an older backend still renders (summary just omits the split).
-  counts?: { text: number; semantic: number; both: number };
-  results: Hit[];
-  notes: string[];
-}
+export type SearchResponse = Omit<SearchResponseSchema, "results"> & { results: Hit[] };
 
 /** Documents closest to one memory by embedding similarity (`GET /documents/{id}/related`). */
-export interface RelatedResponse {
-  document_id: string;
-  related: Hit[];
-  limit: number;
-}
+export type RelatedResponse = Omit<RelatedResponseSchema, "related"> & { related: Hit[] };
 
 /**
  * How much of a memory is still stored. The ladder only moves forward:
  * `full -> semantic -> stub`.
  */
-export type StorageTier = "full" | "semantic" | "stub";
+export type StorageTier = StorageTierSchema;
 
 /** Source types a document may have; the order the UI lists them in. */
 export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
 
-/** The filter vocabulary shared by `/search` and `/documents`. */
+/** The filter vocabulary shared by `/search` and `/documents`. Not a wire
+ * schema of its own: it is flattened into the query string and the
+ * `POST /search` body, so it stays hand-written. */
 export interface DocumentFilters {
   domain?: string;
   source_type?: string;
@@ -99,80 +76,31 @@ export interface DocumentFilters {
   category?: string[];
 }
 
-export interface DocumentBody {
-  id: string;
-  seq: number;
-  body: string | null;
-  storage_tier: StorageTier;
-  summary: string | null;
+export type DocumentBody = Omit<Required<DocBodySchema>, "categories"> & {
   categories: Category[];
-  title: string | null;
-  url: string | null;
-  external_id: string | null;
-  domain: string | null;
-  source_type: string;
-  captured_at: string;
-  updated_at: string;
-  word_count: number;
-  chunk_count: number;
-  embedded_count: number;
-  embedded: boolean;
-}
+};
 
-export interface DocumentSummary {
-  id: string;
-  seq: number;
-  title: string | null;
-  url: string | null;
-  external_id: string | null;
-  domain: string | null;
-  source_type: string;
-  captured_at: string;
-  updated_at: string;
-  word_count: number;
-  chunk_count: number;
-  embedded_count: number;
-  embedded: boolean;
-  storage_tier: StorageTier;
-  summary: string | null;
+export type DocumentSummary = Omit<Required<DocSchema>, "categories"> & {
   categories: Category[];
-}
+};
 
-export interface ApiKey {
-  id: string;
-  user_id: number;
-  name: string;
-  prefix: string;
-  created_at: string;
-  last_used_at: string | null;
-  revoked_at: string | null;
-}
+export type ListDocumentsResponse = Omit<ListDocumentsResponseSchema, "documents"> & {
+  documents: DocumentSummary[];
+};
 
-export interface NewApiKey {
-  secret: string;
-  key: ApiKey;
-}
+export type { CategoriesResponse, DeletedResponse, ResetReviewsResponse };
 
-export interface Me {
-  user: {
-    id: number;
-    subject: string;
-    issuer: string;
-    display_name: string;
-  };
-  auth_mode: string;
-  auth: "bearer" | "session" | "forward-auth" | string;
-}
+/** The `POST /documents` body, as generated. */
+export type CaptureInput = CaptureInputSchema;
 
-export interface DiscoverResult {
-  title: string | null;
-  url: string;
-  content: string;
-  score: number | null;
-}
+export type ApiKey = Required<ApiKeySchema>;
 
-export interface DiscoverResponse {
-  query: string;
+export type NewApiKey = NewApiKeySchema;
+
+export type Me = MeResponse;
+
+export type DiscoverResult = Required<DiscoverResultSchema>;
+
+export type DiscoverResponse = Omit<DiscoverResponseSchema, "results"> & {
   results: DiscoverResult[];
-  took_ms: number;
-}
+};

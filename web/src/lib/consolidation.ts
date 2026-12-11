@@ -37,44 +37,107 @@ export interface PolicyPosition {
   y: number;
 }
 
-export interface PolicyNode {
+/** The fields every node carries, whatever its kind. Mirrors `NodeBase` in
+ * `server/src/policy.rs`; each variant below carries only its own fields,
+ * matching the server's tagged-union serialisation. */
+export interface PolicyNodeBase {
   id: string;
-  kind: PolicyNodeKind;
   position: PolicyPosition;
   label?: string;
-  /** `domain` nodes: hostnames, matched on the domain and its subdomains. */
-  domains?: string[];
-  /** `url` nodes: substrings matched against the URL past the host. */
-  paths?: string[];
-  /** `readability` nodes: minimum reported characters for the match branch. */
-  minChars?: number;
-  /** `readability` nodes: minimum reported paragraphs for the match branch. */
-  minParagraphs?: number;
-  /** `readability` nodes: maximum link density (percent) for the match branch. */
-  maxLinkDensity?: number;
-  /** `source` nodes: capture source types. */
-  sourceTypes?: string[];
-  /** `category` nodes: which fixed question to branch on. */
-  categoryKind?: string;
-  /** `category` nodes: labels of that kind that take the match branch. */
-  categoryLabels?: string[];
-  /** `visits` nodes: minimum encounter count for the matching branch. */
-  visits?: number;
-  /** `age` nodes: minimum whole days since the chosen capture. */
-  ageDays?: number;
-  /** `age` nodes: measure from the first or the last capture. */
-  ageSince?: AgeBasis;
-  /** `model` nodes: how much of the document the question carries. */
-  input?: ModelInput;
-  /** `model` nodes: extra guidance appended to the fixed instructions. */
-  prompt?: string;
-  /** `model` nodes: optional model id passed to the proxy. */
-  model?: string;
-  /** `defer` nodes: days to keep the text before the graph runs again. */
-  deferDays?: number;
-  /** `settle` nodes: which tier to settle at. Defaults to `semantic`. */
-  settleTo?: SettleTo;
 }
+
+export interface EntryPolicyNode extends PolicyNodeBase {
+  kind: "entry";
+}
+
+/** `domain` nodes: hostnames, matched on the domain and its subdomains. */
+export interface DomainPolicyNode extends PolicyNodeBase {
+  kind: "domain";
+  domains: string[];
+}
+
+/** `url` nodes: substrings matched against the URL past the host. */
+export interface UrlPolicyNode extends PolicyNodeBase {
+  kind: "url";
+  paths: string[];
+}
+
+/** `readability` nodes: minimum reported characters for the match branch. */
+export interface ReadabilityPolicyNode extends PolicyNodeBase {
+  kind: "readability";
+  minChars: number;
+  /** Minimum reported paragraphs for the match branch. */
+  minParagraphs: number;
+  /** Maximum link density (percent) for the match branch. */
+  maxLinkDensity: number;
+}
+
+/** `source` nodes: capture source types. */
+export interface SourcePolicyNode extends PolicyNodeBase {
+  kind: "source";
+  sourceTypes: string[];
+}
+
+/** `category` nodes: which fixed question to branch on, and the labels of
+ * that kind that take the match branch. */
+export interface CategoryPolicyNode extends PolicyNodeBase {
+  kind: "category";
+  categoryKind: string;
+  categoryLabels: string[];
+}
+
+/** `visits` nodes: minimum encounter count for the matching branch. */
+export interface VisitsPolicyNode extends PolicyNodeBase {
+  kind: "visits";
+  visits: number;
+}
+
+/** `age` nodes: minimum whole days since the chosen capture, and which
+ * capture it counts from. */
+export interface AgePolicyNode extends PolicyNodeBase {
+  kind: "age";
+  ageDays: number;
+  ageSince: AgeBasis;
+}
+
+/** `model` nodes: how much of the document the question carries, plus
+ * optional extra guidance and model id. */
+export interface ModelPolicyNode extends PolicyNodeBase {
+  kind: "model";
+  input: ModelInput;
+  prompt?: string;
+  model?: string;
+}
+
+/** `settle` nodes: which tier to settle at. */
+export interface SettlePolicyNode extends PolicyNodeBase {
+  kind: "settle";
+  settleTo: SettleTo;
+}
+
+export interface RemovePolicyNode extends PolicyNodeBase {
+  kind: "remove";
+}
+
+/** `defer` nodes: days to keep the text before the graph runs again. */
+export interface DeferPolicyNode extends PolicyNodeBase {
+  kind: "defer";
+  deferDays: number;
+}
+
+export type PolicyNode =
+  | EntryPolicyNode
+  | DomainPolicyNode
+  | UrlPolicyNode
+  | ReadabilityPolicyNode
+  | SourcePolicyNode
+  | CategoryPolicyNode
+  | VisitsPolicyNode
+  | AgePolicyNode
+  | ModelPolicyNode
+  | SettlePolicyNode
+  | RemovePolicyNode
+  | DeferPolicyNode;
 
 export interface PolicyEdge {
   id: string;
@@ -392,98 +455,149 @@ export function defaultPolicy(): Policy {
   };
 }
 
-export function newNode(kind: PolicyNodeKind, position: PolicyPosition): PolicyNode {
-  const base = { id: `${kind}-${randomId()}`, kind, position };
-  switch (kind) {
-    case "domain":
-      return { ...base, domains: [] };
-    case "url":
-      return { ...base, paths: [] };
-    case "readability":
-      return { ...base, minChars: 0, minParagraphs: 2, maxLinkDensity: 55 };
-    case "source":
-      return { ...base, sourceTypes: [] };
-    case "category":
-      return { ...base, categoryKind: "durability", categoryLabels: [] };
-    case "visits":
-      return { ...base, visits: 2 };
-    case "age":
-      return { ...base, ageDays: 7, ageSince: "last_capture" };
-    case "model":
-      return { ...base, input: "gist" };
-    case "defer":
-      return { ...base, deferDays: 7 };
-    case "settle":
-      return { ...base, settleTo: "semantic" };
-    case "remove":
-      return base;
-    default:
-      return base;
+// One factory per kind, keyed by the same discriminant the server tags on.
+// The mapped type keeps each factory honest about its variant's fields, and
+// the indexed call in `newNode` needs no cast at all.
+const NODE_FACTORIES: {
+  [K in PolicyNodeKind]: (id: string, position: PolicyPosition) => Extract<PolicyNode, { kind: K }>;
+} = {
+  entry: (id, position) => ({ id, kind: "entry", position }),
+  domain: (id, position) => ({ id, kind: "domain", position, domains: [] }),
+  url: (id, position) => ({ id, kind: "url", position, paths: [] }),
+  readability: (id, position) => ({
+    id,
+    kind: "readability",
+    position,
+    minChars: 0,
+    minParagraphs: 2,
+    maxLinkDensity: 55,
+  }),
+  source: (id, position) => ({ id, kind: "source", position, sourceTypes: [] }),
+  category: (id, position) => ({
+    id,
+    kind: "category",
+    position,
+    categoryKind: "durability",
+    categoryLabels: [],
+  }),
+  visits: (id, position) => ({ id, kind: "visits", position, visits: 2 }),
+  age: (id, position) => ({
+    id,
+    kind: "age",
+    position,
+    ageDays: 7,
+    ageSince: "last_capture",
+  }),
+  model: (id, position) => ({ id, kind: "model", position, input: "gist" }),
+  settle: (id, position) => ({ id, kind: "settle", position, settleTo: "semantic" }),
+  remove: (id, position) => ({ id, kind: "remove", position }),
+  defer: (id, position) => ({ id, kind: "defer", position, deferDays: 7 }),
+};
+
+export function newNode<K extends PolicyNodeKind>(
+  kind: K,
+  position: PolicyPosition,
+): Extract<PolicyNode, { kind: K }> {
+  return NODE_FACTORIES[kind](`${kind}-${randomId()}`, position);
+}
+
+/** Per-kind normalisation, keyed by the same discriminant the factories
+ * use. Each entry rebuilds its node with only that kind's fields parsed,
+ * mirroring the server's `normalise` on the tagged union. */
+const NODE_NORMALISERS: {
+  [K in PolicyNodeKind]: (
+    node: Extract<PolicyNode, { kind: K }>,
+    common: PolicyNodeBase,
+  ) => PolicyNode;
+} = {
+  entry: (_node, common) => ({ ...common, kind: "entry" }),
+  domain: (node, common) => ({
+    ...common,
+    kind: "domain",
+    domains: distinct(
+      (node.domains ?? []).map((domain) =>
+        domain.trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase(),
+      ),
+    ),
+  }),
+  url: (node, common) => ({
+    ...common,
+    kind: "url",
+    paths: distinct((node.paths ?? []).map((path) => path.trim())),
+  }),
+  readability: (node, common) => ({
+    ...common,
+    kind: "readability",
+    minChars: Math.trunc(Number(node.minChars ?? 0)) || 0,
+    minParagraphs: Math.trunc(Number(node.minParagraphs ?? 2)) || 0,
+    maxLinkDensity: Math.trunc(Number(node.maxLinkDensity ?? 55)) || 0,
+  }),
+  source: (node, common) => ({
+    ...common,
+    kind: "source",
+    sourceTypes: distinct((node.sourceTypes ?? []).map((type) => type.trim().toLowerCase())),
+  }),
+  category: (node, common) => ({
+    ...common,
+    kind: "category",
+    categoryKind: (node.categoryKind ?? "durability").trim().toLowerCase(),
+    categoryLabels: distinct(
+      (node.categoryLabels ?? []).map((label) => label.trim().toLowerCase()),
+    ),
+  }),
+  visits: (node, common) => ({
+    ...common,
+    kind: "visits",
+    visits: Math.trunc(Number(node.visits ?? 0)) || 0,
+  }),
+  age: (node, common) => ({
+    ...common,
+    kind: "age",
+    ageDays: Math.trunc(Number(node.ageDays ?? 0)) || 0,
+    ageSince: node.ageSince === "first_capture" ? "first_capture" : "last_capture",
+  }),
+  defer: (node, common) => ({
+    ...common,
+    kind: "defer",
+    deferDays: Math.trunc(Number(node.deferDays ?? 0)) || 0,
+  }),
+  settle: (node, common) => ({
+    ...common,
+    kind: "settle",
+    settleTo: node.settleTo === "stub" ? "stub" : "semantic",
+  }),
+  model: (node, common) => {
+    const out: ModelPolicyNode = { ...common, kind: "model", input: node.input ?? "gist" };
+    const prompt = cleanOptional(node.prompt);
+    if (prompt) out.prompt = prompt;
+    const model = cleanOptional(node.model);
+    if (model) out.model = model;
+    return out;
+  },
+  remove: (_node, common) => ({ ...common, kind: "remove" }),
+};
+
+function normaliseNode(node: PolicyNode): PolicyNode {
+  const common: PolicyNodeBase = {
+    id: node.id,
+    position: { x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0 },
+  };
+  const label = cleanOptional(node.label);
+  if (label) common.label = label;
+  const normalise = NODE_NORMALISERS[node.kind];
+  if (!normalise) {
+    // A kind this build does not know (a newer server) has no normaliser;
+    // pass it through untouched so validation can report it as unknown.
+    return node;
   }
+  return normalise(node as never, common);
 }
 
 /** Trimmed, de-duplicated form of the edited graph, ready to send. */
 export function normalisePolicy(policy: Policy): Policy {
   return {
     version: POLICY_VERSION,
-    nodes: policy.nodes.map((node) => {
-      const out: PolicyNode = {
-        ...node,
-        position: { x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0 },
-      };
-      const label = cleanOptional(out.label);
-      if (label) out.label = label;
-      else delete out.label;
-      if (out.kind === "domain") {
-        out.domains = distinct(
-          (out.domains ?? []).map((domain) =>
-            domain.trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase(),
-          ),
-        );
-      }
-      if (out.kind === "url") {
-        out.paths = distinct((out.paths ?? []).map((path) => path.trim()));
-      }
-      if (out.kind === "readability") {
-        out.minChars = Math.trunc(Number(out.minChars ?? 0)) || 0;
-        out.minParagraphs = Math.trunc(Number(out.minParagraphs ?? 2)) || 0;
-        out.maxLinkDensity = Math.trunc(Number(out.maxLinkDensity ?? 55)) || 0;
-      }
-      if (out.kind === "source") {
-        out.sourceTypes = distinct(
-          (out.sourceTypes ?? []).map((type) => type.trim().toLowerCase()),
-        );
-      }
-      if (out.kind === "category") {
-        out.categoryKind = (out.categoryKind ?? "durability").trim().toLowerCase();
-        out.categoryLabels = distinct(
-          (out.categoryLabels ?? []).map((label) => label.trim().toLowerCase()),
-        );
-      }
-      if (out.kind === "visits") {
-        out.visits = Math.trunc(Number(out.visits ?? 0)) || 0;
-      }
-      if (out.kind === "age") {
-        out.ageDays = Math.trunc(Number(out.ageDays ?? 0)) || 0;
-        out.ageSince = out.ageSince === "first_capture" ? "first_capture" : "last_capture";
-      }
-      if (out.kind === "defer") {
-        out.deferDays = Math.trunc(Number(out.deferDays ?? 0)) || 0;
-      }
-      if (out.kind === "settle") {
-        out.settleTo = out.settleTo === "stub" ? "stub" : "semantic";
-      }
-      if (out.kind === "model") {
-        const prompt = cleanOptional(out.prompt);
-        if (prompt) out.prompt = prompt;
-        else delete out.prompt;
-        const model = cleanOptional(out.model);
-        if (model) out.model = model;
-        else delete out.model;
-        out.input ??= "gist";
-      }
-      return out;
-    }),
+    nodes: policy.nodes.map(normaliseNode),
     edges: policy.edges.map((edge) => ({
       id: edge.id,
       source: edge.source,
@@ -495,13 +609,14 @@ export function normalisePolicy(policy: Policy): Policy {
 
 /**
  * A comparison form of a policy, insensitive to how completely each side
- * spells out default field values. The server serialises every `Node` field
- * (zeros, empty lists, nulls); the editor's graphs carry only what was set.
- * Both project to the same sparse shape here — list and optional fields only
- * when present, kind-specific scalars only when non-zero, `ageSince`/`input`
- * only on the kinds they belong to — with nodes and edges sorted by id.
- * Used to tell "the saved graph is the automatic default" from "the user
- * saved their own rules" without an API flag for it.
+ * spells out default field values. A graph in the former flat format (every
+ * field present on every node, zeros and nulls included) and the current
+ * tagged-union form must call the same graph the same: both project to the
+ * same sparse shape here — list and optional fields only when present,
+ * kind-specific scalars only when non-zero, `ageSince`/`input` only on the
+ * kinds they belong to — with nodes and edges sorted by id. Used to tell
+ * "the saved graph is the automatic default" from "the user saved their own
+ * rules" without an API flag for it.
  */
 export function canonicalPolicy(policy: Policy): string {
   const normalized = normalisePolicy(policy);
@@ -514,32 +629,45 @@ export function canonicalPolicy(policy: Policy): string {
         y: node.position.y,
       };
       if (node.label) out.label = node.label;
-      if (node.domains?.length) out.domains = node.domains;
-      if (node.paths?.length) out.paths = node.paths;
-      if (node.sourceTypes?.length) out.sourceTypes = node.sourceTypes;
-      // The server serialises categoryKind ("durability") on every node, so
-      // it only counts on category nodes, like the readability scalars.
-      if (node.kind === "category") {
-        out.categoryKind = (node.categoryKind ?? "durability").trim().toLowerCase();
-        if (node.categoryLabels?.length) out.categoryLabels = node.categoryLabels;
-      }
-      if (node.visits) out.visits = node.visits;
-      if (node.ageDays) out.ageDays = node.ageDays;
-      if (node.kind === "age") out.ageSince = node.ageSince ?? "last_capture";
-      if (node.deferDays) out.deferDays = node.deferDays;
-      if (node.kind === "settle" && node.settleTo === "stub") out.settleTo = "stub";
-      // The server serialises readability scalars (2/55) on every node, so they
-      // only count on readability nodes; elsewhere they would make even the
-      // untouched default look custom.
-      if (node.kind === "readability") {
-        if (node.minChars) out.minChars = node.minChars;
-        if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
-        if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
-      }
-      if (node.kind === "model") {
-        out.input = node.input ?? "gist";
-        if (node.prompt) out.prompt = node.prompt;
-        if (node.model) out.model = node.model;
+      switch (node.kind) {
+        case "domain":
+          if (node.domains.length) out.domains = node.domains;
+          break;
+        case "url":
+          if (node.paths.length) out.paths = node.paths;
+          break;
+        case "source":
+          if (node.sourceTypes.length) out.sourceTypes = node.sourceTypes;
+          break;
+        case "category":
+          out.categoryKind = (node.categoryKind ?? "durability").trim().toLowerCase();
+          if (node.categoryLabels.length) out.categoryLabels = node.categoryLabels;
+          break;
+        case "visits":
+          if (node.visits) out.visits = node.visits;
+          break;
+        case "age":
+          if (node.ageDays) out.ageDays = node.ageDays;
+          out.ageSince = node.ageSince ?? "last_capture";
+          break;
+        case "defer":
+          if (node.deferDays) out.deferDays = node.deferDays;
+          break;
+        case "settle":
+          if (node.settleTo === "stub") out.settleTo = "stub";
+          break;
+        case "readability":
+          if (node.minChars) out.minChars = node.minChars;
+          if (node.minParagraphs) out.minParagraphs = node.minParagraphs;
+          if (node.maxLinkDensity) out.maxLinkDensity = node.maxLinkDensity;
+          break;
+        case "model":
+          out.input = node.input ?? "gist";
+          if (node.prompt) out.prompt = node.prompt;
+          if (node.model) out.model = node.model;
+          break;
+        default:
+          break;
       }
       return out;
     })

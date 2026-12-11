@@ -98,12 +98,18 @@ describe("settingsBackup", () => {
   });
 });
 
+/** The generated client calls `fetch` with a single `Request` argument. */
+function asRequest(input: RequestInfo | URL, init?: RequestInit): Request {
+  return input instanceof Request ? input : new Request(input, init);
+}
+
 describe("server sync", () => {
   it("stores settings as one verbatim document under a stable key", async () => {
     store["mem2.settings"] = settings();
-    const calls: { url: string; init: RequestInit }[] = [];
-    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-      calls.push({ url, init });
+    const calls: { url: string; bodyText: string }[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = asRequest(input, init);
+      calls.push({ url: request.url, bodyText: await request.text() });
       return new Response(JSON.stringify({ status: "created" }), { status: 201 });
     });
 
@@ -111,7 +117,7 @@ describe("server sync", () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("https://mem2.test/documents");
-    const body = JSON.parse(String(calls[0].init.body));
+    const body = JSON.parse(calls[0].bodyText);
     expect(body.external_id).toBe(SETTINGS_EXTERNAL_ID);
     expect(body.processing).toBe("verbatim");
     expect(body.source_type).toBe("other");
@@ -125,7 +131,8 @@ describe("server sync", () => {
     store["mem2.settings"] = settings();
     const backup = settingsBackup(settings(), []);
     const calls: string[] = [];
-    vi.stubGlobal("fetch", async (url: string) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = asRequest(input, init).url;
       calls.push(url);
       if (url.includes("/documents?")) {
         return new Response(JSON.stringify({ documents: [{ id: "doc-1" }] }), { status: 200 });
@@ -152,8 +159,8 @@ describe("server sync", () => {
   it("records the revision written to the server", async () => {
     store["mem2.settings"] = settings();
     let body: any;
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      body = JSON.parse(String(init.body));
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      body = JSON.parse(await asRequest(input, init).text());
       return new Response(JSON.stringify({ status: "created" }), { status: 201 });
     });
 

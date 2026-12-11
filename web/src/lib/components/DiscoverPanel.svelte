@@ -3,11 +3,12 @@
 
   import { m } from "#lib/paraglide/messages.js";
 
-  import { api, errorText, failureText, jsonInit } from "../api";
+  import { errorText, failureText } from "../api";
+  import { createDocument, discover as discoverWeb } from "../api-client";
   import { ExternalLink } from "../icons";
   import { sourceIcon } from "../source-icons";
   import { createQuery, debounce } from "../task.svelte";
-  import type { DiscoverResponse, DiscoverResult } from "../types";
+  import type { CaptureInput, DiscoverResponse, DiscoverResult } from "../types";
   import Highlight from "./Highlight.svelte";
 
   interface Props {
@@ -30,11 +31,7 @@
   // web-search call, so every pause in typing should not fire one. Aborting the
   // previous run cancels the pending call (see `debounce` in task.svelte.ts).
   const fetchDiscover = debounce(
-    (signal: AbortSignal, q: string) =>
-      api<DiscoverResponse>("/discover", {
-        ...jsonInit("POST", { query: q, max_results: 5 }),
-        signal,
-      }),
+    (signal: AbortSignal, q: string) => discoverWeb({ query: q, max_results: 5 }, signal),
     () => 600,
   );
   const discoverQuery = createQuery({
@@ -82,14 +79,14 @@
       [result.url]: { text: m.capture_capturing(), error: false },
     };
     capturing = { ...capturing, [result.url]: true };
-    const payload: Record<string, string> = { body: text, source_type: "web" };
-    if (result.title) payload.title = result.title;
-    if (result.url) payload.url = result.url;
+    const payload: CaptureInput = {
+      body: text,
+      source_type: "web",
+      title: result.title,
+      url: result.url,
+    };
     try {
-      const out = await api<{ status: string; id: string }>(
-        "/documents",
-        jsonInit("POST", payload),
-      );
+      const out = await createDocument(payload);
       captureStates = {
         ...captureStates,
         [result.url]: { text: `${out.status}: ${out.id}`, error: false },

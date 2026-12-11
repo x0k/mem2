@@ -41,7 +41,7 @@ use tokio::sync::watch;
 
 use crate::decide::DecisionSource;
 use crate::persistence::Store;
-use crate::policy::{self, Kind, Outcome, Pipeline};
+use crate::policy::{self, Outcome, Pipeline};
 use crate::store::Staged;
 use crate::tier::StorageTier;
 use crate::time;
@@ -220,7 +220,7 @@ impl Worker {
                 && pipeline
                     .nodes
                     .iter()
-                    .any(|node| node.kind == Kind::Category)
+                    .any(|node| matches!(node, policy::Node::Category(_)))
             {
                 self.defer_soon(&doc).await?;
                 continue;
@@ -372,7 +372,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{Kind, MODEL_DEMOTE, MODEL_KEEP, MODEL_UNSURE, ModelInput, Node};
+    use crate::policy::{MODEL_DEMOTE, MODEL_KEEP, MODEL_UNSURE, Node};
     use crate::store::CONSOLIDATION_EXCERPT_CHARS;
     use std::collections::HashMap as Map;
     use std::future::Future;
@@ -492,16 +492,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_domain_rule_can_hold_a_source_at_full_text() {
-        let mut site = Node::new("site", Kind::Domain, 1.0, 0.0);
-        site.domains = vec!["example.org".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = policy::MAX_DEFER_DAYS;
+        let site = Node::domain("site", 1.0, 0.0, vec!["example.org".into()]);
+        let hold = Node::defer("hold", 2.0, 0.0, policy::MAX_DEFER_DAYS);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 site,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, policy::SettleTo::Semantic),
             ],
             vec![
                 edge("entry", policy::ENTRY_OUT, "site"),
@@ -539,16 +537,14 @@ mod tests {
     }
 
     fn model_graph() -> Pipeline {
-        let mut review = Node::new("review", Kind::Model, 1.0, 0.0);
-        review.input = ModelInput::Gist;
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = policy::MAX_DEFER_DAYS;
+        let review = Node::model("review", 1.0, 0.0);
+        let hold = Node::defer("hold", 2.0, 0.0, policy::MAX_DEFER_DAYS);
         graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 review,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, policy::SettleTo::Semantic),
             ],
             vec![
                 edge("entry", policy::ENTRY_OUT, "review"),
@@ -630,8 +626,8 @@ mod tests {
         // A settle-immediately graph for this user.
         let settle_now = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, policy::SettleTo::Semantic),
             ],
             vec![edge("entry", policy::ENTRY_OUT, "settle")],
         );
@@ -764,8 +760,8 @@ mod tests {
         // are prepared below, proving remove is not gated on either.
         let remove_now = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("remove", Kind::Remove, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::remove("remove", 1.0, 0.0),
             ],
             vec![edge("entry", policy::ENTRY_OUT, "remove")],
         );
@@ -863,17 +859,14 @@ mod tests {
             .unwrap();
 
         // durability=ephemeral settles immediately; anything else defers.
-        let mut check = Node::new("check", Kind::Category, 1.0, 0.0);
-        check.category_kind = "durability".into();
-        check.category_labels = vec!["ephemeral".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
-        hold.defer_days = 7;
+        let check = Node::category("check", 1.0, 0.0, "durability", vec!["ephemeral".into()]);
+        let hold = Node::defer("hold", 2.0, 1.0, 7);
         let graph = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 check,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 0.0),
+                Node::settle("settle", 2.0, 0.0, policy::SettleTo::Semantic),
             ],
             vec![
                 edge("entry", policy::ENTRY_OUT, "check"),

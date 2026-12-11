@@ -31,6 +31,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::decide::DecisionSource;
 use crate::store::Staged;
@@ -71,7 +72,7 @@ pub const MODEL_UNSURE: &str = "unsure";
 /// The answer labels accepted from the retention model.
 pub const LABELS: [&str; 3] = [MODEL_KEEP, MODEL_DEMOTE, MODEL_UNSURE];
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default, ToSchema)]
 pub struct Position {
     #[serde(default)]
     pub x: f64,
@@ -106,7 +107,7 @@ pub enum Kind {
 
 /// Where a `settle` terminal puts the document. `Semantic` keeps the pointer
 /// (URL, title, gist, vectors); `Stub` discards chunks and vectors too.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SettleTo {
     #[default]
@@ -115,7 +116,7 @@ pub enum SettleTo {
 }
 
 /// Which timestamp an `age` node measures from.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgeBasis {
     /// Days since the first capture.
@@ -126,7 +127,7 @@ pub enum AgeBasis {
     LastCapture,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelInput {
     /// URL, title, domain, source type, age and counts.
@@ -138,69 +139,210 @@ pub enum ModelInput {
     Excerpt,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Node {
+/// The fields every node carries, whatever its kind.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default, ToSchema)]
+pub struct NodeBase {
     pub id: String,
-    pub kind: Kind,
     #[serde(default)]
     pub position: Position,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// `domain` nodes: hostnames, matched on the domain or its subdomains.
+}
+
+impl NodeBase {
+    pub fn new(id: &str, x: f64, y: f64) -> Self {
+        Self {
+            id: id.to_string(),
+            position: Position { x, y },
+            label: None,
+        }
+    }
+}
+
+fn default_min_paragraphs() -> i64 {
+    2
+}
+
+fn default_max_link_density() -> i64 {
+    55
+}
+
+fn default_category_kind() -> String {
+    // `durability` is the kind a retention rule most often branches on, so a
+    // fresh node starts there; the editor offers all three.
+    "durability".to_string()
+}
+
+/// The start of a review. No condition, no outputs beyond `out`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+}
+
+/// Hostnames, matched on the domain or its subdomains.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
     #[serde(default)]
     pub domains: Vec<String>,
-    /// `url` nodes: substrings matched against the part of the URL past the
-    /// host (path and query), case-sensitively.
+}
+
+/// Substrings matched against the part of the URL past the host (path and
+/// query), case-sensitively.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UrlNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
     #[serde(default)]
     pub paths: Vec<String>,
-    /// `readability` nodes: minimum reported characters for the match branch.
-    /// 0 disables the check, as in the extension's capture gate.
-    #[serde(default)]
-    pub min_chars: i64,
-    /// `readability` nodes: minimum reported paragraphs for the match branch.
-    #[serde(default)]
-    pub min_paragraphs: i64,
-    /// `readability` nodes: maximum link density (percent) for the match branch.
-    #[serde(default)]
-    pub max_link_density: i64,
-    /// `source` nodes: source types from [`crate::capture::SOURCE_TYPES`].
+}
+
+/// Source types from [`crate::capture::SOURCE_TYPES`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
     #[serde(default)]
     pub source_types: Vec<String>,
-    /// `category` nodes: which fixed question to branch on (`topic`,
-    /// `durability` or `language`, see [`crate::categorize::KINDS`]).
+}
+
+/// The readability numbers reported at capture: whether the text reads like
+/// an article rather than a feed or an app shell.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadabilityNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+    /// Minimum reported characters for the match branch. 0 disables the
+    /// check, as in the extension's capture gate.
     #[serde(default)]
+    #[schema(minimum = 0, maximum = 10_000_000)]
+    pub min_chars: i64,
+    /// Minimum reported paragraphs for the match branch.
+    #[serde(default = "default_min_paragraphs")]
+    #[schema(minimum = 0, maximum = 100_000)]
+    pub min_paragraphs: i64,
+    /// Maximum link density (percent) for the match branch.
+    #[serde(default = "default_max_link_density")]
+    #[schema(minimum = 0, maximum = 100)]
+    pub max_link_density: i64,
+}
+
+/// A label the categorization job assigned (`topic`, `durability` or
+/// `language`, see [`crate::categorize::KINDS`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+    /// Which fixed question to branch on.
+    #[serde(default = "default_category_kind")]
     pub category_kind: String,
-    /// `category` nodes: labels of that kind that take the `match` edge.
+    /// Labels of that kind that take the `match` edge.
     #[serde(default)]
     pub category_labels: Vec<String>,
-    /// `visits` nodes: minimum encounter count for the `match` branch.
+}
+
+/// Minimum encounter count for the `match` branch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VisitsNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 1_000_000)]
     pub visits: i64,
-    /// `age` nodes: minimum whole days since the chosen capture for `match`.
+}
+
+/// Minimum whole days since the chosen capture for `match`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgeNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 36_500)]
     pub age_days: i64,
-    /// `age` nodes: whether `age_days` counts from the first or last capture.
+    /// Whether `age_days` counts from the first or last capture.
     #[serde(default)]
     pub age_since: AgeBasis,
-    /// `defer` nodes: days to keep the text before the graph runs again.
-    #[serde(default)]
-    pub defer_days: i64,
-    /// `settle` nodes: which tier to settle at. Defaults to `semantic`.
-    #[serde(default)]
-    pub settle_to: SettleTo,
-    /// `model` nodes: how much of the document the question carries.
+}
+
+/// Asks the model one closed retention question.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+    /// How much of the document the question carries.
     #[serde(default)]
     pub input: ModelInput,
-    /// `model` nodes: extra guidance appended to the fixed instructions.
-    #[serde(default)]
+    /// Extra guidance appended to the fixed instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// `model` nodes: optional model id passed to the proxy.
-    #[serde(default)]
+    /// Optional model id passed to the proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Terminal: settle the document at the tier `settle_to` names.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SettleNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+    #[serde(default)]
+    pub settle_to: SettleTo,
+}
+
+/// Terminal: delete the document entirely (row, chunks, vectors, gist).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+}
+
+/// Terminal: keep the text and run the graph again after `defer_days`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferNode {
+    #[serde(flatten)]
+    pub base: NodeBase,
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 36_500)]
+    pub defer_days: i64,
+}
+
+/// One graph node, tagged on `kind` so each variant carries only the fields
+/// its condition reads. Deserialisation stays backwards compatible with
+/// graphs stored by the former flat `Node` struct: fields a variant does
+/// not declare (the old format serialised every field on every node) are
+/// ignored, and fields a variant declares take their stored values.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Node {
+    Entry(EntryNode),
+    Domain(DomainNode),
+    Url(UrlNode),
+    Source(SourceNode),
+    Readability(ReadabilityNode),
+    Category(CategoryNode),
+    Visits(VisitsNode),
+    Age(AgeNode),
+    Model(ModelNode),
+    Settle(SettleNode),
+    Remove(RemoveNode),
+    Defer(DeferNode),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Edge {
     pub id: String,
@@ -210,7 +352,7 @@ pub struct Edge {
     pub source_handle: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct Pipeline {
     pub version: u32,
     pub nodes: Vec<Node>,
@@ -235,32 +377,197 @@ pub enum Outcome {
 }
 
 impl Node {
+    /// A node of the given kind with that kind's editor defaults. The
+    /// kind-specific constructors below are preferred when the condition's
+    /// own fields are already known.
     pub fn new(id: &str, kind: Kind, x: f64, y: f64) -> Self {
-        Self {
-            id: id.to_string(),
-            kind,
-            position: Position { x, y },
-            label: None,
-            domains: Vec::new(),
-            paths: Vec::new(),
-            min_chars: 0,
-            min_paragraphs: 2,
-            max_link_density: 55,
-            source_types: Vec::new(),
-            // `durability` is the kind a retention rule most often branches
-            // on, so a fresh node starts there; the editor offers all three.
-            category_kind: "durability".to_string(),
-            category_labels: Vec::new(),
-            visits: 0,
-            age_days: 0,
-            age_since: AgeBasis::LastCapture,
-            defer_days: 0,
-            settle_to: SettleTo::Semantic,
-            // Matches the editor's new-node default, so a graph authored
-            // through either surface reads the same when `input` is omitted.
+        match kind {
+            Kind::Entry => Self::entry(id, x, y),
+            Kind::Domain => Self::domain(id, x, y, Vec::new()),
+            Kind::Url => Self::url(id, x, y, Vec::new()),
+            Kind::Source => Self::source(id, x, y, Vec::new()),
+            Kind::Readability => Self::readability(
+                id,
+                x,
+                y,
+                0,
+                default_min_paragraphs(),
+                default_max_link_density(),
+            ),
+            Kind::Category => Self::category(id, x, y, default_category_kind(), Vec::new()),
+            Kind::Visits => Self::visits(id, x, y, 0),
+            Kind::Age => Self::age(id, x, y, 0, AgeBasis::LastCapture),
+            // Matches the editor's new-node default (`gist`), so a graph
+            // authored through either surface reads the same.
+            Kind::Model => Self::model(id, x, y),
+            Kind::Settle => Self::settle(id, x, y, SettleTo::Semantic),
+            Kind::Remove => Self::remove(id, x, y),
+            Kind::Defer => Self::defer(id, x, y, 0),
+        }
+    }
+
+    pub fn entry(id: &str, x: f64, y: f64) -> Self {
+        Node::Entry(EntryNode {
+            base: NodeBase::new(id, x, y),
+        })
+    }
+
+    pub fn domain(id: &str, x: f64, y: f64, domains: Vec<String>) -> Self {
+        Node::Domain(DomainNode {
+            base: NodeBase::new(id, x, y),
+            domains,
+        })
+    }
+
+    pub fn url(id: &str, x: f64, y: f64, paths: Vec<String>) -> Self {
+        Node::Url(UrlNode {
+            base: NodeBase::new(id, x, y),
+            paths,
+        })
+    }
+
+    pub fn source(id: &str, x: f64, y: f64, source_types: Vec<String>) -> Self {
+        Node::Source(SourceNode {
+            base: NodeBase::new(id, x, y),
+            source_types,
+        })
+    }
+
+    pub fn readability(
+        id: &str,
+        x: f64,
+        y: f64,
+        min_chars: i64,
+        min_paragraphs: i64,
+        max_link_density: i64,
+    ) -> Self {
+        Node::Readability(ReadabilityNode {
+            base: NodeBase::new(id, x, y),
+            min_chars,
+            min_paragraphs,
+            max_link_density,
+        })
+    }
+
+    pub fn category(
+        id: &str,
+        x: f64,
+        y: f64,
+        category_kind: impl Into<String>,
+        category_labels: Vec<String>,
+    ) -> Self {
+        Node::Category(CategoryNode {
+            base: NodeBase::new(id, x, y),
+            category_kind: category_kind.into(),
+            category_labels,
+        })
+    }
+
+    pub fn visits(id: &str, x: f64, y: f64, visits: i64) -> Self {
+        Node::Visits(VisitsNode {
+            base: NodeBase::new(id, x, y),
+            visits,
+        })
+    }
+
+    pub fn age(id: &str, x: f64, y: f64, age_days: i64, age_since: AgeBasis) -> Self {
+        Node::Age(AgeNode {
+            base: NodeBase::new(id, x, y),
+            age_days,
+            age_since,
+        })
+    }
+
+    pub fn model(id: &str, x: f64, y: f64) -> Self {
+        Node::Model(ModelNode {
+            base: NodeBase::new(id, x, y),
             input: ModelInput::Gist,
             prompt: None,
             model: None,
+        })
+    }
+
+    pub fn settle(id: &str, x: f64, y: f64, settle_to: SettleTo) -> Self {
+        Node::Settle(SettleNode {
+            base: NodeBase::new(id, x, y),
+            settle_to,
+        })
+    }
+
+    pub fn remove(id: &str, x: f64, y: f64) -> Self {
+        Node::Remove(RemoveNode {
+            base: NodeBase::new(id, x, y),
+        })
+    }
+
+    pub fn defer(id: &str, x: f64, y: f64, defer_days: i64) -> Self {
+        Node::Defer(DeferNode {
+            base: NodeBase::new(id, x, y),
+            defer_days,
+        })
+    }
+
+    /// The fields shared by every kind.
+    pub fn base(&self) -> &NodeBase {
+        match self {
+            Node::Entry(node) => &node.base,
+            Node::Domain(node) => &node.base,
+            Node::Url(node) => &node.base,
+            Node::Source(node) => &node.base,
+            Node::Readability(node) => &node.base,
+            Node::Category(node) => &node.base,
+            Node::Visits(node) => &node.base,
+            Node::Age(node) => &node.base,
+            Node::Model(node) => &node.base,
+            Node::Settle(node) => &node.base,
+            Node::Remove(node) => &node.base,
+            Node::Defer(node) => &node.base,
+        }
+    }
+
+    pub fn base_mut(&mut self) -> &mut NodeBase {
+        match self {
+            Node::Entry(node) => &mut node.base,
+            Node::Domain(node) => &mut node.base,
+            Node::Url(node) => &mut node.base,
+            Node::Source(node) => &mut node.base,
+            Node::Readability(node) => &mut node.base,
+            Node::Category(node) => &mut node.base,
+            Node::Visits(node) => &mut node.base,
+            Node::Age(node) => &mut node.base,
+            Node::Model(node) => &mut node.base,
+            Node::Settle(node) => &mut node.base,
+            Node::Remove(node) => &mut node.base,
+            Node::Defer(node) => &mut node.base,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.base().id
+    }
+
+    pub fn position(&self) -> &Position {
+        &self.base().position
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.base().label.as_deref()
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Node::Entry(_) => Kind::Entry,
+            Node::Domain(_) => Kind::Domain,
+            Node::Url(_) => Kind::Url,
+            Node::Source(_) => Kind::Source,
+            Node::Readability(_) => Kind::Readability,
+            Node::Category(_) => Kind::Category,
+            Node::Visits(_) => Kind::Visits,
+            Node::Age(_) => Kind::Age,
+            Node::Model(_) => Kind::Model,
+            Node::Settle(_) => Kind::Settle,
+            Node::Remove(_) => Kind::Remove,
+            Node::Defer(_) => Kind::Defer,
         }
     }
 }
@@ -272,18 +579,13 @@ impl Node {
 /// No model calls. Verbatim captures never reach the graph: they are chunkless
 /// and the worker closes their review without evaluating it.
 pub fn default_pipeline() -> Pipeline {
-    let mut age = Node::new("age", Kind::Age, 340.0, 240.0);
-    age.age_days = 7;
-    age.age_since = AgeBasis::LastCapture;
-    let mut defer = Node::new("defer", Kind::Defer, 680.0, 480.0);
-    defer.defer_days = 7;
     Pipeline {
         version: POLICY_VERSION,
         nodes: vec![
-            Node::new("entry", Kind::Entry, 0.0, 240.0),
-            age,
-            Node::new("settle", Kind::Settle, 680.0, 240.0),
-            defer,
+            Node::entry("entry", 0.0, 240.0),
+            Node::age("age", 340.0, 240.0, 7, AgeBasis::LastCapture),
+            Node::settle("settle", 680.0, 240.0, SettleTo::Semantic),
+            Node::defer("defer", 680.0, 480.0, 7),
         ],
         edges: vec![
             Edge {
@@ -321,42 +623,65 @@ pub fn parse(raw: &str) -> Result<Pipeline> {
 pub fn normalise(pipeline: &Pipeline) -> Pipeline {
     let mut out = pipeline.clone();
     for node in &mut out.nodes {
-        node.id = node.id.trim().to_string();
-        node.label = clean_optional(node.label.as_deref());
-        node.prompt = clean_optional(node.prompt.as_deref());
-        node.model = clean_optional(node.model.as_deref());
-        node.domains = dedupe(
-            node.domains
-                .iter()
-                .map(|domain| {
+        let base = node.base_mut();
+        base.id = base.id.trim().to_string();
+        base.label = clean_optional(base.label.as_deref());
+        match node {
+            Node::Domain(domain) => {
+                domain.domains = dedupe(
                     domain
-                        .trim()
-                        .trim_start_matches('.')
-                        .trim_end_matches('.')
-                        .to_lowercase()
-                })
-                .collect(),
-        );
-        node.source_types = dedupe(
-            node.source_types
-                .iter()
-                .map(|source| source.trim().to_lowercase())
-                .collect(),
-        );
-        node.category_kind = node.category_kind.trim().to_lowercase();
-        node.category_labels = dedupe(
-            node.category_labels
-                .iter()
-                .map(|label| label.trim().to_lowercase())
-                .collect(),
-        );
-        // URL paths are case-sensitive, unlike domains: trim and dedupe only.
-        node.paths = dedupe(
-            node.paths
-                .iter()
-                .map(|path| path.trim().to_string())
-                .collect(),
-        );
+                        .domains
+                        .iter()
+                        .map(|domain| {
+                            domain
+                                .trim()
+                                .trim_start_matches('.')
+                                .trim_end_matches('.')
+                                .to_lowercase()
+                        })
+                        .collect(),
+                );
+            }
+            Node::Source(source) => {
+                source.source_types = dedupe(
+                    source
+                        .source_types
+                        .iter()
+                        .map(|source| source.trim().to_lowercase())
+                        .collect(),
+                );
+            }
+            Node::Category(category) => {
+                category.category_kind = category.category_kind.trim().to_lowercase();
+                category.category_labels = dedupe(
+                    category
+                        .category_labels
+                        .iter()
+                        .map(|label| label.trim().to_lowercase())
+                        .collect(),
+                );
+            }
+            // URL paths are case-sensitive, unlike domains: trim and dedupe only.
+            Node::Url(url) => {
+                url.paths = dedupe(
+                    url.paths
+                        .iter()
+                        .map(|path| path.trim().to_string())
+                        .collect(),
+                );
+            }
+            Node::Model(model) => {
+                model.prompt = clean_optional(model.prompt.as_deref());
+                model.model = clean_optional(model.model.as_deref());
+            }
+            Node::Entry(_)
+            | Node::Readability(_)
+            | Node::Visits(_)
+            | Node::Age(_)
+            | Node::Settle(_)
+            | Node::Remove(_)
+            | Node::Defer(_) => {}
+        }
     }
     out
 }
@@ -414,148 +739,137 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut entries = 0;
     for node in &pipeline.nodes {
-        if node.id.trim().is_empty() {
+        let id = node.id();
+        if id.trim().is_empty() {
             return Err("every node needs an id".into());
         }
-        if node.id != node.id.trim() {
-            return Err(format!(
-                "node id {:?} has leading or trailing whitespace",
-                node.id
-            ));
+        if id != id.trim() {
+            return Err(format!("node id {id:?} has leading or trailing whitespace"));
         }
-        if node.id.chars().count() > 64 {
-            return Err(format!("node id {:?} is too long", node.id));
+        if id.chars().count() > 64 {
+            return Err(format!("node id {id:?} is too long"));
         }
-        if !ids.insert(node.id.as_str()) {
-            return Err(format!("duplicate node id {:?}", node.id));
+        if !ids.insert(id) {
+            return Err(format!("duplicate node id {id:?}"));
         }
-        if node.kind == Kind::Entry {
-            entries += 1;
-        }
-        if node.kind == Kind::Domain {
-            if node.domains.len() > MAX_DOMAINS {
-                return Err(format!(
-                    "node {:?} may match at most {MAX_DOMAINS} domains",
-                    node.id
-                ));
+        match node {
+            Node::Entry(_) => entries += 1,
+            Node::Domain(domain) => {
+                if domain.domains.len() > MAX_DOMAINS {
+                    return Err(format!(
+                        "node {id:?} may match at most {MAX_DOMAINS} domains"
+                    ));
+                }
+                if domain.domains.is_empty()
+                    || domain.domains.iter().any(|domain| domain.trim().is_empty())
+                {
+                    return Err(format!("node {id:?} needs at least one domain"));
+                }
             }
-            if node.domains.is_empty() || node.domains.iter().any(|domain| domain.trim().is_empty())
+            Node::Url(url) => {
+                if url.paths.len() > MAX_URL_PATHS {
+                    return Err(format!(
+                        "node {id:?} may match at most {MAX_URL_PATHS} URL paths"
+                    ));
+                }
+                if url.paths.is_empty() || url.paths.iter().any(|path| path.trim().is_empty()) {
+                    return Err(format!("node {id:?} needs at least one non-empty URL path"));
+                }
+            }
+            Node::Readability(readability) => {
+                if !(0..=MAX_READABILITY_CHARS).contains(&readability.min_chars) {
+                    return Err(format!(
+                        "node {id:?} needs a minimum character count between 0 and {MAX_READABILITY_CHARS}"
+                    ));
+                }
+                if !(0..=MAX_READABILITY_PARAGRAPHS).contains(&readability.min_paragraphs) {
+                    return Err(format!(
+                        "node {id:?} needs a minimum paragraph count between 0 and {MAX_READABILITY_PARAGRAPHS}"
+                    ));
+                }
+                if !(0..=100).contains(&readability.max_link_density) {
+                    return Err(format!(
+                        "node {id:?} needs a maximum link density between 0 and 100 percent"
+                    ));
+                }
+            }
+            Node::Source(source)
+                if source.source_types.is_empty()
+                    || source
+                        .source_types
+                        .iter()
+                        .any(|source| source.trim().is_empty()) =>
             {
-                return Err(format!("node {:?} needs at least one domain", node.id));
+                return Err(format!("node {id:?} needs at least one source type"));
             }
-        }
-        if node.kind == Kind::Url {
-            if node.paths.len() > MAX_URL_PATHS {
+            Node::Category(category) => {
+                let kind = category.category_kind.trim().to_ascii_lowercase();
+                if crate::categorize::kind_def(&kind).is_none() {
+                    return Err(format!(
+                        "node {id:?} needs a category kind of topic, durability or language"
+                    ));
+                }
+                if category.category_labels.len() > MAX_CATEGORY_LABELS {
+                    return Err(format!(
+                        "node {id:?} may match at most {MAX_CATEGORY_LABELS} category labels"
+                    ));
+                }
+                if category.category_labels.is_empty()
+                    || category.category_labels.iter().any(|label| {
+                        let label = label.trim();
+                        label.is_empty()
+                            || label.chars().count() > MAX_CATEGORY_LABEL_CHARS
+                            || !label
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    })
+                {
+                    return Err(format!(
+                        "node {id:?} needs at least one category label (lowercase letters, digits, '-' and '_')"
+                    ));
+                }
+            }
+            Node::Visits(visits) if !(1..=MAX_VISITS).contains(&visits.visits) => {
                 return Err(format!(
-                    "node {:?} may match at most {MAX_URL_PATHS} URL paths",
-                    node.id
+                    "node {id:?} needs a visit count between 1 and {MAX_VISITS}"
                 ));
             }
-            if node.paths.is_empty() || node.paths.iter().any(|path| path.trim().is_empty()) {
+            Node::Age(age) if !(1..=MAX_AGE_DAYS).contains(&age.age_days) => {
                 return Err(format!(
-                    "node {:?} needs at least one non-empty URL path",
-                    node.id
+                    "node {id:?} needs an age between 1 and {MAX_AGE_DAYS} days"
                 ));
             }
-        }
-        if node.kind == Kind::Readability {
-            if !(0..=MAX_READABILITY_CHARS).contains(&node.min_chars) {
+            Node::Defer(defer) if !(1..=MAX_DEFER_DAYS).contains(&defer.defer_days) => {
                 return Err(format!(
-                    "node {:?} needs a minimum character count between 0 and {MAX_READABILITY_CHARS}",
-                    node.id
+                    "node {id:?} needs a defer delay between 1 and {MAX_DEFER_DAYS} days"
                 ));
             }
-            if !(0..=MAX_READABILITY_PARAGRAPHS).contains(&node.min_paragraphs) {
-                return Err(format!(
-                    "node {:?} needs a minimum paragraph count between 0 and {MAX_READABILITY_PARAGRAPHS}",
-                    node.id
-                ));
+            Node::Model(model) => {
+                if model
+                    .prompt
+                    .as_deref()
+                    .is_some_and(|prompt| prompt.chars().count() > MAX_PROMPT_CHARS)
+                {
+                    return Err(format!(
+                        "node {id:?} prompt is longer than {MAX_PROMPT_CHARS} characters"
+                    ));
+                }
+                if model
+                    .model
+                    .as_deref()
+                    .is_some_and(|model| model.chars().count() > MAX_MODEL_CHARS)
+                {
+                    return Err(format!(
+                        "node {id:?} model id is longer than {MAX_MODEL_CHARS} characters"
+                    ));
+                }
             }
-            if !(0..=100).contains(&node.max_link_density) {
-                return Err(format!(
-                    "node {:?} needs a maximum link density between 0 and 100 percent",
-                    node.id
-                ));
-            }
-        }
-        if node.kind == Kind::Source
-            && (node.source_types.is_empty()
-                || node
-                    .source_types
-                    .iter()
-                    .any(|source| source.trim().is_empty()))
-        {
-            return Err(format!("node {:?} needs at least one source type", node.id));
-        }
-        if node.kind == Kind::Category {
-            let kind = node.category_kind.trim().to_ascii_lowercase();
-            if crate::categorize::kind_def(&kind).is_none() {
-                return Err(format!(
-                    "node {:?} needs a category kind of topic, durability or language",
-                    node.id
-                ));
-            }
-            if node.category_labels.len() > MAX_CATEGORY_LABELS {
-                return Err(format!(
-                    "node {:?} may match at most {MAX_CATEGORY_LABELS} category labels",
-                    node.id
-                ));
-            }
-            if node.category_labels.is_empty()
-                || node.category_labels.iter().any(|label| {
-                    let label = label.trim();
-                    label.is_empty()
-                        || label.chars().count() > MAX_CATEGORY_LABEL_CHARS
-                        || !label
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                })
-            {
-                return Err(format!(
-                    "node {:?} needs at least one category label (lowercase letters, digits, '-' and '_')",
-                    node.id
-                ));
-            }
-        }
-        if node.kind == Kind::Visits && !(1..=MAX_VISITS).contains(&node.visits) {
-            return Err(format!(
-                "node {:?} needs a visit count between 1 and {MAX_VISITS}",
-                node.id
-            ));
-        }
-        if node.kind == Kind::Age && !(1..=MAX_AGE_DAYS).contains(&node.age_days) {
-            return Err(format!(
-                "node {:?} needs an age between 1 and {MAX_AGE_DAYS} days",
-                node.id
-            ));
-        }
-        if node.kind == Kind::Defer && !(1..=MAX_DEFER_DAYS).contains(&node.defer_days) {
-            return Err(format!(
-                "node {:?} needs a defer delay between 1 and {MAX_DEFER_DAYS} days",
-                node.id
-            ));
-        }
-        if node.kind == Kind::Model {
-            if node
-                .prompt
-                .as_deref()
-                .is_some_and(|prompt| prompt.chars().count() > MAX_PROMPT_CHARS)
-            {
-                return Err(format!(
-                    "node {:?} prompt is longer than {MAX_PROMPT_CHARS} characters",
-                    node.id
-                ));
-            }
-            if node
-                .model
-                .as_deref()
-                .is_some_and(|model| model.chars().count() > MAX_MODEL_CHARS)
-            {
-                return Err(format!(
-                    "node {:?} model id is longer than {MAX_MODEL_CHARS} characters",
-                    node.id
-                ));
-            }
+            Node::Source(_)
+            | Node::Visits(_)
+            | Node::Age(_)
+            | Node::Defer(_)
+            | Node::Settle(_)
+            | Node::Remove(_) => {}
         }
     }
     if entries != 1 {
@@ -567,7 +881,7 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
     let by_id: std::collections::HashMap<&str, &Node> = pipeline
         .nodes
         .iter()
-        .map(|node| (node.id.as_str(), node))
+        .map(|node| (node.id(), node))
         .collect();
     let mut wired: HashSet<(&str, &str)> = HashSet::new();
     for edge in &pipeline.edges {
@@ -581,7 +895,7 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
             return Err(format!("edge {:?} loops onto its own node", edge.id));
         }
         let handle = edge.source_handle.as_deref().unwrap_or("");
-        if !handles(source.kind).contains(&handle) {
+        if !handles(source.kind()).contains(&handle) {
             return Err(format!(
                 "node {:?} has no output named {handle:?}",
                 edge.source
@@ -600,7 +914,7 @@ pub fn validate(pipeline: &Pipeline) -> Result<(), String> {
     let entry = pipeline
         .nodes
         .iter()
-        .find(|node| node.kind == Kind::Entry)
+        .find(|node| matches!(node, Node::Entry(_)))
         .expect("checked exactly one entry");
     let mut path = HashSet::new();
     let mut done = HashSet::new();
@@ -616,25 +930,25 @@ fn walk<'a>(
     path: &mut HashSet<&'a str>,
     done: &mut HashSet<&'a str>,
 ) -> Result<(), String> {
-    if done.contains(node.id.as_str()) {
+    if done.contains(node.id()) {
         return Ok(());
     }
-    if !path.insert(node.id.as_str()) {
-        return Err(format!("the policy loops through node {:?}", node.id));
+    if !path.insert(node.id()) {
+        return Err(format!("the policy loops through node {:?}", node.id()));
     }
-    for handle in handles(node.kind) {
+    for handle in handles(node.kind()) {
         let next = pipeline
             .edges
             .iter()
             .find(|edge| {
-                edge.source == node.id && edge.source_handle.as_deref().unwrap_or("") == *handle
+                edge.source == node.id() && edge.source_handle.as_deref().unwrap_or("") == *handle
             })
             .and_then(|edge| by_id.get(edge.target.as_str()))
-            .ok_or_else(|| format!("node {:?} output {handle:?} is not connected", node.id))?;
+            .ok_or_else(|| format!("node {:?} output {handle:?} is not connected", node.id()))?;
         walk(pipeline, next, by_id, path, done)?;
     }
-    path.remove(node.id.as_str());
-    done.insert(node.id.as_str());
+    path.remove(node.id());
+    done.insert(node.id());
     Ok(())
 }
 
@@ -642,12 +956,12 @@ fn walk<'a>(
 /// caller keeps the text rather than guessing a demotion.
 fn next<'a>(pipeline: &'a Pipeline, node: &Node, handle: &str) -> Option<&'a Node> {
     let edge = pipeline.edges.iter().find(|edge| {
-        edge.source == node.id && edge.source_handle.as_deref().unwrap_or("") == handle
+        edge.source == node.id() && edge.source_handle.as_deref().unwrap_or("") == handle
     })?;
-    pipeline.nodes.iter().find(|node| node.id == edge.target)
+    pipeline.nodes.iter().find(|node| node.id() == edge.target)
 }
 
-fn domain_matches(node: &Node, domain: Option<&str>) -> bool {
+fn domain_matches(node: &DomainNode, domain: Option<&str>) -> bool {
     let Some(domain) = domain.map(str::trim).filter(|value| !value.is_empty()) else {
         return false;
     };
@@ -677,7 +991,7 @@ fn url_tail(url: &str) -> &str {
     }
 }
 
-fn url_path_matches(node: &Node, url: Option<&str>) -> bool {
+fn url_path_matches(node: &UrlNode, url: Option<&str>) -> bool {
     let Some(url) = url.map(str::trim).filter(|value| !value.is_empty()) else {
         return false;
     };
@@ -694,7 +1008,7 @@ fn url_path_matches(node: &Node, url: Option<&str>) -> bool {
 /// ceiling and, when short, have enough paragraphs. A capture that reported
 /// no quality numbers has no main/article root and no paragraphs, so it lands
 /// on the else branch.
-fn readable(node: &Node, doc: &Staged) -> bool {
+fn readable(node: &ReadabilityNode, doc: &Staged) -> bool {
     // No reported numbers at all is not evidence of readability, even when
     // this node's thresholds would otherwise be vacuous (0/0).
     if doc.quality_root.is_none()
@@ -729,7 +1043,7 @@ fn readable(node: &Node, doc: &Staged) -> bool {
 /// node's labels for its kind. Both sides compare case-insensitively even
 /// though stored labels are lowercase slugs: a hand-edited stored graph
 /// should branch the way its author meant, not silently miss.
-fn category_matches(node: &Node, doc: &Staged) -> bool {
+fn category_matches(node: &CategoryNode, doc: &Staged) -> bool {
     let kind = node.category_kind.trim();
     doc.categories.iter().any(|category| {
         category.kind.eq_ignore_ascii_case(kind)
@@ -740,7 +1054,7 @@ fn category_matches(node: &Node, doc: &Staged) -> bool {
     })
 }
 
-fn source_matches(node: &Node, source_type: &str) -> bool {
+fn source_matches(node: &SourceNode, source_type: &str) -> bool {
     node.source_types
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(source_type))
@@ -756,20 +1070,24 @@ pub async fn evaluate(
     doc: &Staged,
     model: Option<&dyn DecisionSource>,
 ) -> Outcome {
-    let Some(mut node) = pipeline.nodes.iter().find(|node| node.kind == Kind::Entry) else {
+    let Some(mut node) = pipeline
+        .nodes
+        .iter()
+        .find(|node| matches!(node, Node::Entry(_)))
+    else {
         return Outcome::Keep;
     };
     let mut seen = HashSet::new();
-    while seen.insert(node.id.as_str()) {
-        match node.kind {
-            Kind::Entry => {
+    while seen.insert(node.id()) {
+        match node {
+            Node::Entry(_) => {
                 node = match next(pipeline, node, ENTRY_OUT) {
                     Some(next) => next,
                     None => return Outcome::Keep,
                 }
             }
-            Kind::Domain => {
-                let handle = if domain_matches(node, doc.domain.as_deref()) {
+            Node::Domain(domain) => {
+                let handle = if domain_matches(domain, doc.domain.as_deref()) {
                     MATCH
                 } else {
                     ELSE
@@ -779,8 +1097,8 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Url => {
-                let handle = if url_path_matches(node, doc.url.as_deref()) {
+            Node::Url(url) => {
+                let handle = if url_path_matches(url, doc.url.as_deref()) {
                     MATCH
                 } else {
                     ELSE
@@ -790,15 +1108,8 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Readability => {
-                let handle = if readable(node, doc) { MATCH } else { ELSE };
-                node = match next(pipeline, node, handle) {
-                    Some(next) => next,
-                    None => return Outcome::Keep,
-                };
-            }
-            Kind::Category => {
-                let handle = if category_matches(node, doc) {
+            Node::Readability(readability) => {
+                let handle = if readable(readability, doc) {
                     MATCH
                 } else {
                     ELSE
@@ -808,8 +1119,8 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Source => {
-                let handle = if source_matches(node, &doc.source_type) {
+            Node::Category(category) => {
+                let handle = if category_matches(category, doc) {
                     MATCH
                 } else {
                     ELSE
@@ -819,8 +1130,8 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Visits => {
-                let handle = if doc.seen_count >= node.visits {
+            Node::Source(source) => {
+                let handle = if source_matches(source, &doc.source_type) {
                     MATCH
                 } else {
                     ELSE
@@ -830,15 +1141,26 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Age => {
-                let stamp = match node.age_since {
+            Node::Visits(visits) => {
+                let handle = if doc.seen_count >= visits.visits {
+                    MATCH
+                } else {
+                    ELSE
+                };
+                node = match next(pipeline, node, handle) {
+                    Some(next) => next,
+                    None => return Outcome::Keep,
+                };
+            }
+            Node::Age(age) => {
+                let stamp = match age.age_since {
                     AgeBasis::FirstCapture => doc.captured_at.as_str(),
                     AgeBasis::LastCapture => doc
                         .last_seen_at
                         .as_deref()
                         .unwrap_or(doc.captured_at.as_str()),
                 };
-                let handle = if crate::time::age_days(stamp) >= node.age_days {
+                let handle = if crate::time::age_days(stamp) >= age.age_days {
                     MATCH
                 } else {
                     ELSE
@@ -848,13 +1170,13 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Model => {
+            Node::Model(model_node) => {
                 // `None` means the model was unavailable, errored, or gave
                 // no usable label — not that it answered `unsure`. Keep the
                 // text rather than following any edge on a failed call: an
                 // outage must not mass-demote. Only a genuine `unsure`
                 // answer follows the unsure edge.
-                let Some(answer) = review(model, node, doc).await else {
+                let Some(answer) = review(model, model_node, doc).await else {
                     return Outcome::Keep;
                 };
                 node = match next(pipeline, node, &answer) {
@@ -864,7 +1186,7 @@ pub async fn evaluate(
                     None => return Outcome::Keep,
                 };
             }
-            Kind::Settle => {
+            Node::Settle(settle) => {
                 // A chunkless (verbatim) document has no FTS row and no
                 // vectors, so settling it would leave nothing searchable.
                 // Whatever the graph says, keep the bytes rather than losing
@@ -872,13 +1194,13 @@ pub async fn evaluate(
                 return if doc.chunks == 0 {
                     Outcome::Keep
                 } else {
-                    match node.settle_to {
+                    match settle.settle_to {
                         SettleTo::Semantic => Outcome::Demote,
                         SettleTo::Stub => Outcome::Stub,
                     }
                 };
             }
-            Kind::Remove => {
+            Node::Remove(_) => {
                 // Same chunkless guard as settle: a verbatim capture has no
                 // index to downscale and never reaches the graph in the
                 // worker. If evaluated directly, keep its bytes rather than
@@ -890,9 +1212,9 @@ pub async fn evaluate(
                     Outcome::Remove
                 };
             }
-            Kind::Defer => {
+            Node::Defer(defer) => {
                 return Outcome::Defer {
-                    days: node.defer_days,
+                    days: defer.defer_days,
                 };
             }
         }
@@ -908,7 +1230,7 @@ pub async fn evaluate(
 /// `None`, so a failure can never follow an edge wired to settle.
 pub async fn review(
     model: Option<&dyn DecisionSource>,
-    node: &Node,
+    node: &ModelNode,
     doc: &Staged,
 ) -> Option<String> {
     let model = model?;
@@ -932,7 +1254,7 @@ pub async fn review(
 }
 
 /// Metadata the model may see. The body is present only for an `excerpt` node.
-pub fn state(node: &Node, doc: &Staged) -> Value {
+pub fn state(node: &ModelNode, doc: &Staged) -> Value {
     let mut state = json!({
         "url": doc.url.as_deref().unwrap_or(""),
         "title": doc.title.as_deref().unwrap_or(""),
@@ -1062,12 +1384,19 @@ mod tests {
         let age = policy
             .nodes
             .iter()
-            .find(|node| node.kind == Kind::Age)
+            .find_map(|node| match node {
+                Node::Age(age) => Some(age),
+                _ => None,
+            })
             .unwrap();
         assert_eq!(age.age_since, AgeBasis::LastCapture);
         assert_eq!(age.age_days, 7);
-        let defer = policy.nodes.iter().find(|node| node.id == "defer").unwrap();
-        assert_eq!(defer.defer_days, 7);
+        let defer = policy
+            .nodes
+            .iter()
+            .find(|node| node.id() == "defer")
+            .unwrap();
+        assert!(matches!(defer, Node::Defer(defer) if defer.defer_days == 7));
 
         // A prose capture reaches the pointer only after the age gate. The
         // fixture is older than seven days, so the gate matches.
@@ -1086,30 +1415,9 @@ mod tests {
     fn an_unconnected_condition_is_rejected() {
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
-                Node {
-                    id: "site".into(),
-                    kind: Kind::Domain,
-                    position: Position::default(),
-                    label: None,
-                    domains: vec!["example.org".into()],
-                    paths: Vec::new(),
-                    min_chars: 0,
-                    min_paragraphs: 2,
-                    max_link_density: 55,
-                    source_types: Vec::new(),
-                    category_kind: "durability".into(),
-                    category_labels: Vec::new(),
-                    visits: 0,
-                    age_days: 0,
-                    age_since: AgeBasis::LastCapture,
-                    defer_days: 0,
-                    settle_to: SettleTo::Semantic,
-                    input: ModelInput::Metadata,
-                    prompt: None,
-                    model: None,
-                },
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
+                Node::domain("site", 0.0, 0.0, vec!["example.org".into()]),
             ],
             vec![edge("entry", ENTRY_OUT, "site")],
         );
@@ -1119,16 +1427,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_connected_graph_is_valid_and_its_domain_branch_wins() {
-        let mut site = Node::new("site", Kind::Domain, 1.0, 0.0);
-        site.domains = vec!["example.org".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
+        let site = Node::domain("site", 1.0, 0.0, vec!["example.org".into()]);
+        let hold = Node::defer("hold", 2.0, 0.0, MAX_DEFER_DAYS);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 site,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "site"),
@@ -1148,10 +1454,9 @@ mod tests {
     #[tokio::test]
     async fn a_graph_may_have_no_settle_or_several() {
         // No settle at all: the only branch defers, so nothing ever settles.
-        let mut hold = Node::new("hold", Kind::Defer, 1.0, 0.0);
-        hold.defer_days = 7;
+        let hold = Node::defer("hold", 1.0, 0.0, 7);
         let policy = graph(
-            vec![Node::new("entry", Kind::Entry, 0.0, 0.0), hold],
+            vec![Node::entry("entry", 0.0, 0.0), hold],
             vec![edge("entry", ENTRY_OUT, "hold")],
         );
         assert!(validate(&policy).is_ok());
@@ -1163,9 +1468,9 @@ mod tests {
         // Several settles: the reachable one settles, the unused one is inert.
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
-                Node::new("settle-2", Kind::Settle, 1.0, 1.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
+                Node::settle("settle-2", 1.0, 1.0, SettleTo::Semantic),
             ],
             vec![edge("entry", ENTRY_OUT, "settle")],
         );
@@ -1175,13 +1480,12 @@ mod tests {
 
     #[tokio::test]
     async fn readability_branches_on_the_reported_quality_numbers() {
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
-        hold.defer_days = 7;
+        let hold = Node::defer("hold", 2.0, 1.0, 7);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("reads", Kind::Readability, 1.0, 0.0),
-                Node::new("settle", Kind::Settle, 2.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::readability("reads", 1.0, 0.0, 0, 2, 55),
+                Node::settle("settle", 2.0, 0.0, SettleTo::Semantic),
                 hold,
             ],
             vec![
@@ -1233,15 +1537,13 @@ mod tests {
 
     #[tokio::test]
     async fn url_paths_match_past_the_host() {
-        let mut guide = Node::new("guide", Kind::Url, 1.0, 0.0);
-        guide.paths = vec!["/guide".into(), "changelog".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 1.0);
-        hold.defer_days = 7;
+        let guide = Node::url("guide", 1.0, 0.0, vec!["/guide".into(), "changelog".into()]);
+        let hold = Node::defer("hold", 2.0, 1.0, 7);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 guide,
-                Node::new("settle", Kind::Settle, 2.0, 0.0),
+                Node::settle("settle", 2.0, 0.0, SettleTo::Semantic),
                 hold,
             ],
             vec![
@@ -1280,10 +1582,9 @@ mod tests {
 
     #[tokio::test]
     async fn settle_to_stub_drops_prose_but_refuses_chunkless_documents() {
-        let mut stub = Node::new("settle", Kind::Settle, 1.0, 0.0);
-        stub.settle_to = SettleTo::Stub;
+        let stub = Node::settle("settle", 1.0, 0.0, SettleTo::Stub);
         let policy = graph(
-            vec![Node::new("entry", Kind::Entry, 0.0, 0.0), stub],
+            vec![Node::entry("entry", 0.0, 0.0), stub],
             vec![edge("entry", ENTRY_OUT, "settle")],
         );
         assert!(validate(&policy).is_ok());
@@ -1299,8 +1600,8 @@ mod tests {
     async fn a_remove_node_deletes_prose_but_refuses_chunkless_documents() {
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("remove", Kind::Remove, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::remove("remove", 1.0, 0.0),
             ],
             vec![edge("entry", ENTRY_OUT, "remove")],
         );
@@ -1327,9 +1628,9 @@ mod tests {
 
     #[test]
     fn a_subdomain_matches_its_parent_domain() {
-        let node = Node {
+        let node = DomainNode {
+            base: NodeBase::new("site", 0.0, 0.0),
             domains: vec!["example.org".into()],
-            ..Node::new("site", Kind::Domain, 0.0, 0.0)
         };
         assert!(domain_matches(&node, Some("docs.example.org")));
         assert!(domain_matches(&node, Some("example.org")));
@@ -1340,16 +1641,10 @@ mod tests {
     fn a_cycle_is_rejected() {
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node {
-                    domains: vec!["example.org".into()],
-                    ..Node::new("a", Kind::Domain, 1.0, 0.0)
-                },
-                Node {
-                    domains: vec!["example.org".into()],
-                    ..Node::new("b", Kind::Domain, 2.0, 0.0)
-                },
-                Node::new("settle", Kind::Settle, 3.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::domain("a", 1.0, 0.0, vec!["example.org".into()]),
+                Node::domain("b", 2.0, 0.0, vec!["example.org".into()]),
+                Node::settle("settle", 3.0, 0.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "a"),
@@ -1365,17 +1660,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_category_node_splits_on_the_assigned_label() {
-        let mut check = Node::new("check", Kind::Category, 1.0, 0.0);
-        check.category_kind = "durability".into();
-        check.category_labels = vec!["ephemeral".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = 7;
+        let check = Node::category(
+            "check",
+            1.0,
+            0.0,
+            "durability".to_string(),
+            vec!["ephemeral".into()],
+        );
+        let hold = Node::defer("hold", 2.0, 0.0, 7);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 check,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
@@ -1407,16 +1705,21 @@ mod tests {
 
         // An unknown kind or an empty label list is a validation error.
         let mut bad = policy.clone();
-        bad.nodes[1].category_kind = "mood".into();
+        bad.nodes[1] = Node::category("check", 1.0, 0.0, "mood", vec!["ephemeral".into()]);
         assert!(validate(&bad).is_err());
         let mut bad = policy.clone();
-        bad.nodes[1].category_labels = Vec::new();
+        bad.nodes[1] = Node::category("check", 1.0, 0.0, "durability", Vec::new());
         assert!(validate(&bad).is_err());
     }
 
     #[test]
     fn model_state_carries_the_assigned_categories() {
-        let node = Node::new("review", Kind::Model, 0.0, 0.0);
+        let node = ModelNode {
+            base: NodeBase::new("review", 0.0, 0.0),
+            input: ModelInput::Gist,
+            prompt: None,
+            model: None,
+        };
         let value = state(&node, &staged());
         assert_eq!(value["categories"]["durability"], "ephemeral");
         let mut bare = staged();
@@ -1426,14 +1729,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_visits_node_splits_on_the_encounter_count() {
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
-        let mut policy = graph(
+        let hold = Node::defer("hold", 2.0, 0.0, MAX_DEFER_DAYS);
+        let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("check", Kind::Visits, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::visits("check", 1.0, 0.0, 2),
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
@@ -1441,7 +1743,6 @@ mod tests {
                 edge("check", ELSE, "settle"),
             ],
         );
-        policy.nodes[1].visits = 2;
         assert_eq!(
             evaluate(&policy, &staged(), None).await,
             Outcome::Demote,
@@ -1460,14 +1761,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_age_node_splits_on_the_chosen_capture() {
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
+        let hold = Node::defer("hold", 2.0, 0.0, MAX_DEFER_DAYS);
         let mut policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("check", Kind::Age, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::age("check", 1.0, 0.0, 10, AgeBasis::FirstCapture),
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
@@ -1475,8 +1775,6 @@ mod tests {
                 edge("check", ELSE, "settle"),
             ],
         );
-        policy.nodes[1].age_days = 10;
-        policy.nodes[1].age_since = AgeBasis::FirstCapture;
         let mut old = staged();
         old.captured_at = crate::time::in_secs(-(10 * 86_400 + 60));
         assert_eq!(
@@ -1492,7 +1790,7 @@ mod tests {
 
         // The same node can measure from the last capture instead; a recent
         // re-encounter then keeps the text even when the first capture is old.
-        policy.nodes[1].age_since = AgeBasis::LastCapture;
+        policy.nodes[1] = Node::age("check", 1.0, 0.0, 10, AgeBasis::LastCapture);
         let mut recaptured = staged();
         recaptured.captured_at = crate::time::in_secs(-(30 * 86_400));
         recaptured.last_seen_at = Some(crate::time::in_secs(-(2 * 86_400)));
@@ -1505,8 +1803,8 @@ mod tests {
         // cannot drop it to a pointer: there would be no surface to find.
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
             ],
             vec![edge("entry", ENTRY_OUT, "settle")],
         );
@@ -1519,12 +1817,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_defer_node_reports_its_delay() {
-        let mut defer = Node::new("later", Kind::Defer, 2.0, 0.0);
-        defer.defer_days = 3;
+        let defer = Node::defer("later", 2.0, 0.0, 3);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
                 defer,
             ],
             vec![edge("entry", ENTRY_OUT, "later")],
@@ -1538,14 +1835,11 @@ mod tests {
 
     #[test]
     fn visits_age_and_defer_need_a_positive_threshold() {
-        let mut visits = Node::new("check", Kind::Visits, 0.0, 0.0);
-        let mut age = Node::new("check", Kind::Age, 0.0, 0.0);
-        let mut defer = Node::new("check", Kind::Defer, 0.0, 0.0);
         let mut policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                visits.clone(),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::visits("check", 0.0, 0.0, 0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
@@ -1554,30 +1848,26 @@ mod tests {
             ],
         );
         assert!(validate(&policy).is_err());
-        visits.visits = 2;
-        policy.nodes[1] = visits;
+        policy.nodes[1] = Node::visits("check", 0.0, 0.0, 2);
         assert!(validate(&policy).is_ok());
-        age.age_days = 0;
-        policy.nodes[1] = age;
+        policy.nodes[1] = Node::age("check", 0.0, 0.0, 0, AgeBasis::LastCapture);
         assert!(validate(&policy).is_err());
 
         // A defer node has no outputs, so it needs its own entry edge.
-        defer.defer_days = 1;
         let defer_policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                defer.clone(),
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::defer("check", 0.0, 0.0, 1),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
             ],
             vec![edge("entry", ENTRY_OUT, "check")],
         );
         assert!(validate(&defer_policy).is_ok());
-        defer.defer_days = 0;
         let invalid = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                defer,
-                Node::new("settle", Kind::Settle, 1.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::defer("check", 0.0, 0.0, 0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Semantic),
             ],
             vec![edge("entry", ENTRY_OUT, "check")],
         );
@@ -1607,16 +1897,14 @@ mod tests {
     }
 
     fn model_graph() -> Pipeline {
-        let mut model = Node::new("review", Kind::Model, 1.0, 0.0);
-        model.input = ModelInput::Gist;
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
+        let model = Node::model("review", 1.0, 0.0);
+        let hold = Node::defer("hold", 2.0, 0.0, MAX_DEFER_DAYS);
         graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 model,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "review"),
@@ -1657,7 +1945,12 @@ mod tests {
     #[tokio::test]
     async fn an_excerpt_node_sends_text_but_a_gist_node_does_not() {
         let mut policy = model_graph();
-        policy.nodes[1].input = ModelInput::Excerpt;
+        policy.nodes[1] = Node::Model(ModelNode {
+            base: NodeBase::new("review", 1.0, 0.0),
+            input: ModelInput::Excerpt,
+            prompt: None,
+            model: None,
+        });
         let fake = Fake {
             answer: MODEL_KEEP,
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -1718,7 +2011,12 @@ mod tests {
     #[tokio::test]
     async fn a_metadata_model_node_sends_no_summary_or_excerpt() {
         let mut policy = model_graph();
-        policy.nodes[1].input = ModelInput::Metadata;
+        policy.nodes[1] = Node::Model(ModelNode {
+            base: NodeBase::new("review", 1.0, 0.0),
+            input: ModelInput::Metadata,
+            prompt: None,
+            model: None,
+        });
         let fake = Fake {
             answer: MODEL_KEEP,
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -1731,16 +2029,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_source_node_splits_case_insensitively_on_source_type() {
-        let mut check = Node::new("check", Kind::Source, 1.0, 0.0);
-        check.source_types = vec!["WEB".into()];
-        let mut hold = Node::new("hold", Kind::Defer, 2.0, 0.0);
-        hold.defer_days = MAX_DEFER_DAYS;
+        let check = Node::source("check", 1.0, 0.0, vec!["WEB".into()]);
+        let hold = Node::defer("hold", 2.0, 0.0, MAX_DEFER_DAYS);
         let policy = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 check,
                 hold,
-                Node::new("settle", Kind::Settle, 2.0, 1.0),
+                Node::settle("settle", 2.0, 1.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "check"),
@@ -1765,9 +2061,9 @@ mod tests {
     fn a_query_only_url_still_has_a_tail() {
         assert_eq!(url_tail("https://example.org?q=/guide"), "?q=/guide");
         assert_eq!(url_tail("https://example.org#frag"), "#frag");
-        let node = Node {
+        let node = UrlNode {
+            base: NodeBase::new("u", 0.0, 0.0),
             paths: vec!["/guide".into()],
-            ..Node::new("u", Kind::Url, 0.0, 0.0)
         };
         assert!(url_path_matches(
             &node,
@@ -1777,11 +2073,11 @@ mod tests {
 
     #[test]
     fn missing_quality_numbers_never_read_as_readable() {
-        let node = Node {
+        let node = ReadabilityNode {
+            base: NodeBase::new("r", 0.0, 0.0),
             min_chars: 0,
             min_paragraphs: 0,
             max_link_density: 100,
-            ..Node::new("r", Kind::Readability, 0.0, 0.0)
         };
         // The fixture carries no quality numbers at all.
         assert!(!readable(&node, &staged()));
@@ -1794,9 +2090,9 @@ mod tests {
     fn domain_and_source_nodes_need_a_real_candidate() {
         let empty_domain = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
                 Node::new("site", Kind::Domain, 1.0, 0.0),
-                Node::new("settle", Kind::Settle, 2.0, 0.0),
+                Node::settle("settle", 2.0, 0.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "site"),
@@ -1809,12 +2105,9 @@ mod tests {
 
         let blank_source = graph(
             vec![
-                Node::new("entry", Kind::Entry, 0.0, 0.0),
-                Node {
-                    source_types: vec![" ".into()],
-                    ..Node::new("src", Kind::Source, 1.0, 0.0)
-                },
-                Node::new("settle", Kind::Settle, 2.0, 0.0),
+                Node::entry("entry", 0.0, 0.0),
+                Node::source("src", 1.0, 0.0, vec![" ".into()]),
+                Node::settle("settle", 2.0, 0.0, SettleTo::Semantic),
             ],
             vec![
                 edge("entry", ENTRY_OUT, "src"),
@@ -1824,6 +2117,32 @@ mod tests {
         );
         let error = validate(&blank_source).unwrap_err();
         assert!(error.contains("at least one source type"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_graph_stored_by_the_flat_format_still_parses() {
+        // The former flat `Node` serialised every field on every node,
+        // zeros and empties included. Stored rows in that shape must keep
+        // parsing: fields a variant does not declare are ignored.
+        const OLD: &str = r#"{"version":1,"nodes":[
+            {"id":"entry","kind":"entry","position":{"x":0,"y":240},"label":null,"domains":[],"paths":[],"minChars":0,"minParagraphs":2,"maxLinkDensity":55,"sourceTypes":[],"categoryKind":"durability","categoryLabels":[],"visits":0,"ageDays":0,"ageSince":"last_capture","deferDays":0,"settleTo":"semantic","input":"gist","prompt":null,"model":null},
+            {"id":"age","kind":"age","position":{"x":340,"y":240},"label":null,"domains":[],"paths":[],"minChars":0,"minParagraphs":2,"maxLinkDensity":55,"sourceTypes":[],"categoryKind":"durability","categoryLabels":[],"visits":0,"ageDays":7,"ageSince":"last_capture","deferDays":0,"settleTo":"semantic","input":"gist","prompt":null,"model":null},
+            {"id":"settle","kind":"settle","position":{"x":680,"y":240},"label":null,"domains":[],"paths":[],"minChars":0,"minParagraphs":2,"maxLinkDensity":55,"sourceTypes":[],"categoryKind":"durability","categoryLabels":[],"visits":0,"ageDays":0,"ageSince":"last_capture","deferDays":0,"settleTo":"semantic","input":"gist","prompt":null,"model":null},
+            {"id":"defer","kind":"defer","position":{"x":680,"y":480},"label":null,"domains":[],"paths":[],"minChars":0,"minParagraphs":2,"maxLinkDensity":55,"sourceTypes":[],"categoryKind":"durability","categoryLabels":[],"visits":0,"ageDays":0,"ageSince":"last_capture","deferDays":7,"settleTo":"semantic","input":"gist","prompt":null,"model":null}
+        ],"edges":[
+            {"id":"entry-out-age","source":"entry","target":"age","sourceHandle":"out"},
+            {"id":"age-match-settle","source":"age","target":"settle","sourceHandle":"match"},
+            {"id":"age-else-defer","source":"age","target":"defer","sourceHandle":"else"}
+        ]}"#;
+        let pipeline = parse(OLD).unwrap();
+        assert_eq!(evaluate(&pipeline, &staged(), None).await, Outcome::Demote);
+        // The new serialisation carries only each kind's own fields.
+        let stored = serde_json::to_string(&pipeline).unwrap();
+        assert!(stored.contains(r#""kind":"age""#), "{stored}");
+        assert!(stored.contains(r#""ageDays":7"#), "{stored}");
+        assert!(!stored.contains("minChars"), "{stored}");
+        assert!(!stored.contains("categoryKind"), "{stored}");
+        assert!(!stored.contains("domains"), "{stored}");
     }
 
     #[tokio::test]

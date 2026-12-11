@@ -19,10 +19,11 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::Read;
+use utoipa::ToSchema;
 
 /// How much of one document is stored. The declaration order is the ladder
 /// order, so `tier < target` means "moving forward".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageTier {
     /// Everything: body, FTS row, chunk text and vectors.

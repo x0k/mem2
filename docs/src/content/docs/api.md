@@ -3,8 +3,8 @@ title: API
 description: "HTTP routes, authentication, request fields and response shapes."
 ---
 
-Every route except `/health`, the SPA shell and its bundled assets requires
-authentication. In the default `static` mode that is
+Every route except `/health`, `/openapi.json`, the SPA shell and its bundled
+assets requires authentication. In the default `static` mode that is
 `Authorization: Bearer <MEM2_TOKEN>`. Within any mode, an API key minted at
 `/api/keys` also works as a bearer token for clients, scripts and the browser
 extension. `oidc` takes a JWT and `forward-auth` takes Authelia's `Remote-User`
@@ -59,6 +59,24 @@ reload works.
 | `DELETE /api/keys/{id}` | Revoke a key; the next request using it is rejected; session-only. |
 | `GET /api/me` | The identity behind the current credentials and the auth mode. |
 | `POST /admin/requeue` | Requeue chunks that are not pending. |
+| `GET /openapi.json` | The OpenAPI 3 document for this API, unauthenticated like `/health`. |
+
+## OpenAPI schema
+
+`GET /openapi.json` serves the machine-readable contract for every route
+above, generated at compile time from the router and its DTOs — the SPA shell
+and its assets are not API operations and do not appear. The same document is
+committed at `server/openapi.json` in the repository (regenerate with
+`cargo run -q -p mem2 --bin openapi > server/openapi.json` after changing a
+route or DTO; a test fails when the two drift). The bundled web UI's and the
+browser extension's clients and types are generated from it with Hey API
+(`web/src/lib/api-client/`, `extension/src/api-client/`; regenerate with
+`pnpm --filter mem2-web run generate:api` and
+`pnpm --filter mem2-extension run generate:api`). Security schemes spell out the
+three auth modes and the session CSRF header exactly as the auth notes above
+describe them; per-route validation that depends on server configuration
+(for example `MEM2_MAX_QUERY_CHARS`) is described in words rather than
+encoded as a schema limit.
 
 ## Store a document
 
@@ -188,7 +206,13 @@ The default makes the age gate explicit and defers a row that is reviewed early.
 | `remove` | terminal: delete the document entirely (row, body, chunks, vectors and gist); the explicit forget, with no gist/vector guard — chunkless `verbatim` captures never reach the graph, so they cannot be removed this way |
 | `defer` | keep the text and run the graph again after `deferDays` |
 
-Nodes are `{"id", "kind", "position", …}` and edges are
+Nodes are a tagged union on `kind`: every node carries `{"id", "kind",
+"position", …}` plus only the fields its kind reads (a `domain` node carries
+`domains`, an `age` node `ageDays`/`ageSince`, and so on — the OpenAPI schema
+has one object shape per kind). Graphs stored by older versions, which
+serialised every field on every node, still parse: fields a kind does not
+declare are ignored, and the graph is rewritten in the tagged form on the
+next save. Edges are
 `{"id", "source", "target", "sourceHandle"}`. A conditional node must connect
 every output it exposes (the branching kinds — `domain`, `url`, `source`,
 `category`, `readability`, `visits` and `age` — use `match` and `else`; a

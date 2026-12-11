@@ -57,7 +57,7 @@ describe("consolidation policy", () => {
           [
             { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
             model,
-            { id: "settle", kind: "settle", position: { x: 300, y: 100 } },
+            { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 300, y: 100 } },
           ],
           [
             edge("entry", ENTRY_OUT, model.id),
@@ -81,7 +81,7 @@ describe("consolidation policy", () => {
           { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
           a,
           b,
-          { id: "settle", kind: "settle", position: { x: 200, y: 0 } },
+          { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 200, y: 0 } },
         ],
         [
           edge("entry", ENTRY_OUT, a.id),
@@ -102,9 +102,9 @@ describe("consolidation policy", () => {
     model.prompt = "  keep reference pages  ";
     model.model = "  ";
     const policy = normalisePolicy(graph([domain, model], []));
-    expect(policy.nodes[0].domains).toEqual(["example.org", "docs.example.org"]);
-    expect(policy.nodes[1].prompt).toBe("keep reference pages");
-    expect(policy.nodes[1].model).toBeUndefined();
+    expect(policy.nodes[0]).toMatchObject({ domains: ["example.org", "docs.example.org"] });
+    expect(policy.nodes[1]).toMatchObject({ prompt: "keep reference pages" });
+    expect(policy.nodes[1]).not.toHaveProperty("model");
   });
 
   it("round-trips through the flow representation", () => {
@@ -117,9 +117,8 @@ describe("consolidation policy", () => {
     const policy = defaultPolicy();
     const age = policy.nodes.find((node) => node.kind === "age");
     const defer = policy.nodes.find((node) => node.id === "defer");
-    expect(age?.ageDays).toBe(7);
-    expect(age?.ageSince).toBe("last_capture");
-    expect(defer?.deferDays).toBe(7);
+    expect(age).toMatchObject({ ageDays: 7, ageSince: "last_capture" });
+    expect(defer).toMatchObject({ deferDays: 7 });
     expect(policy.edges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ source: "entry", target: "age", sourceHandle: ENTRY_OUT }),
@@ -137,7 +136,7 @@ describe("consolidation policy", () => {
         { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
         visits,
         age,
-        { id: "settle", kind: "settle", position: { x: 300, y: 0 } },
+        { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 300, y: 0 } },
       ],
       [
         edge("entry", ENTRY_OUT, visits.id),
@@ -160,7 +159,7 @@ describe("consolidation policy", () => {
       [
         { id: "entry", kind: "entry", position: { x: 0, y: 0 } },
         defer,
-        { id: "settle", kind: "settle", position: { x: 300, y: 0 } },
+        { id: "settle", kind: "settle", settleTo: "semantic", position: { x: 300, y: 0 } },
       ],
       [edge("entry", ENTRY_OUT, defer.id)],
     );
@@ -290,14 +289,19 @@ describe("consolidation policy", () => {
     // Normalisation lowercases like the server.
     check.categoryLabels = [" EPHEMERAL "];
     const normalised = normalisePolicy(policy);
-    expect(normalised.nodes.find((node) => node.id === check.id)?.categoryLabels).toEqual([
-      "ephemeral",
-    ]);
+    expect(normalised.nodes.find((node) => node.id === check.id)).toMatchObject({
+      categoryLabels: ["ephemeral"],
+    });
   });
 
   it("rejects unknown kinds and invalid model/age enum values", () => {
     const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
-    const settle = { id: "settle", kind: "settle", position: { x: 300, y: 0 } } as const;
+    const settle = {
+      id: "settle",
+      kind: "settle",
+      settleTo: "semantic",
+      position: { x: 300, y: 0 },
+    } as const;
     const edges = [edge("entry", ENTRY_OUT, "settle")];
 
     const model = newNode("model", { x: 100, y: 0 });
@@ -341,13 +345,13 @@ describe("consolidation policy", () => {
     // NaN scalars normalise to 0 instead of serialising as null.
     const visits = newNode("visits", { x: 0, y: 0 });
     visits.visits = Number.NaN;
-    expect(normalisePolicy(graph([visits], [])).nodes[0].visits).toBe(0);
+    expect(normalisePolicy(graph([visits], [])).nodes[0]).toMatchObject({ visits: 0 });
   });
 
-  it("canonicalises the server-shaped default to the editor default", () => {
-    // The server serialises every Node field (zeros, empty lists, nulls),
-    // while the editor's default graph only carries what it sets. The
-    // canonical form must call them the same graph.
+  it("canonicalises a flat-format default to the editor default", () => {
+    // The former flat Node serialised every field on every node (zeros,
+    // empty lists, nulls), while the editor's default graph only carries
+    // what it sets. The canonical form must call them the same graph.
     const serverShaped = JSON.parse(JSON.stringify(defaultPolicy()));
     for (const node of serverShaped.nodes) {
       Object.assign(node, {
@@ -373,7 +377,7 @@ describe("consolidation policy", () => {
 
     const changed = defaultPolicy();
     const age = changed.nodes.find((node) => node.kind === "age");
-    if (age) age.ageDays = 8;
+    if (age?.kind === "age") age.ageDays = 8;
     expect(canonicalPolicy(changed)).not.toBe(canonicalPolicy(defaultPolicy()));
   });
 

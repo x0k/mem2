@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use utoipa::ToSchema;
 
 /// Provider answers after parsing: question name → chosen label.
 pub type Answers = HashMap<String, String>;
@@ -151,8 +152,8 @@ const INSTRUCTIONS: &str = "Should this page be saved to a personal memory archi
 
 /// What the extension sends. `url` is required because it is the decision input;
 /// the rest is context that may be missing on a poorly marked-up page.
-#[derive(Debug, Deserialize)]
-pub struct Request {
+#[derive(ToSchema, Debug, Deserialize)]
+pub struct DecideRequest {
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
@@ -163,7 +164,7 @@ pub struct Request {
     #[serde(default)]
     pub trusted: bool,
     #[serde(default)]
-    pub quality: Option<Quality>,
+    pub quality: Option<DecideQuality>,
     /// Extra guidance from the pipeline's Decision model node.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -171,8 +172,8 @@ pub struct Request {
 
 /// The readability numbers computed in the page. They are context for the model,
 /// not a second decision: the extension has already used them as a gate.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct Quality {
+#[derive(ToSchema, Debug, Clone, Deserialize, Serialize)]
+pub struct DecideQuality {
     #[serde(default)]
     pub root: Option<String>,
     #[serde(default)]
@@ -183,15 +184,34 @@ pub struct Quality {
     pub paragraphs: Option<u64>,
 }
 
+/// One closed capture label.
+#[derive(ToSchema, Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Keep,
+    Skip,
+    Unsure,
+}
+
+impl Decision {
+    fn parse(label: &str) -> Self {
+        match label {
+            "keep" => Decision::Keep,
+            "skip" => Decision::Skip,
+            _ => Decision::Unsure,
+        }
+    }
+}
+
 /// The answer returned to the extension. The model answers one closed question;
 /// `degraded` means no usable answer was available and the local policy wins.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct Response {
-    pub decision: &'static str,
+#[derive(ToSchema, Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DecideResponse {
+    pub decision: Decision,
     pub degraded: bool,
 }
 
-impl Request {
+impl DecideRequest {
     /// Cheap validation before any model call. The body limit already bounds the
     /// request, so this only rejects a request that cannot be classified at all.
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -231,10 +251,10 @@ impl Request {
     }
 }
 
-impl Response {
+impl DecideResponse {
     fn degraded() -> Self {
         Self {
-            decision: "unsure",
+            decision: Decision::Unsure,
             degraded: true,
         }
     }
@@ -279,7 +299,7 @@ fn decision_url(raw: &str) -> String {
 
 /// The state sent with the question. It contains metadata only: no page text, no
 /// query string, no credentials.
-pub fn state(req: &Request) -> Value {
+pub fn state(req: &DecideRequest) -> Value {
     let mut state = json!({
         "url": decision_url(req.url.as_deref().unwrap_or("")),
         "title": req.title.as_deref().unwrap_or(""),
@@ -293,7 +313,7 @@ pub fn state(req: &Request) -> Value {
 
 /// A page the local gates already classify confidently. In `ambiguous` mode these
 /// skip the model entirely; in `all` mode even they are reviewed.
-fn is_confident(req: &Request) -> bool {
+fn is_confident(req: &DecideRequest) -> bool {
     if req.trusted {
         return true;
     }
@@ -309,7 +329,7 @@ fn is_confident(req: &Request) -> bool {
         || (chars >= 2_500 && density <= 0.20)
 }
 
-fn normalized_source_type(req: &Request) -> &str {
+fn normalized_source_type(req: &DecideRequest) -> &str {
     req.source_type
         .as_deref()
         .map(str::trim)
@@ -339,9 +359,9 @@ fn pick(
         .unwrap_or(fallback)
 }
 
-fn from_answers(answers: &Answers) -> Response {
-    Response {
-        decision: pick(answers, "capture", &DECISIONS, "unsure"),
+fn from_answers(answers: &Answers) -> DecideResponse {
+    DecideResponse {
+        decision: Decision::parse(pick(answers, "capture", &DECISIONS, "unsure")),
         degraded: false,
     }
 }
@@ -351,22 +371,22 @@ fn from_answers(answers: &Answers) -> Response {
 pub async fn evaluate(
     source: Option<&dyn DecisionSource>,
     cfg: &Config,
-    req: &Request,
-) -> Response {
+    req: &DecideRequest,
+) -> DecideResponse {
     if cfg.capture_decisions == CaptureDecisions::Off {
-        return Response::degraded();
+        return DecideResponse::degraded();
     }
     if !cfg.embeddings_available() {
-        return Response::degraded();
+        return DecideResponse::degraded();
     }
     if cfg.capture_decisions == CaptureDecisions::Ambiguous && is_confident(req) {
-        return Response {
-            decision: "keep",
+        return DecideResponse {
+            decision: Decision::Keep,
             degraded: false,
         };
     }
     let Some(source) = source else {
-        return Response::degraded();
+        return DecideResponse::degraded();
     };
     match source
         .decide(None, state(req), questions(req.prompt.as_deref()))
@@ -377,7 +397,7 @@ pub async fn evaluate(
             // The upstream error can contain the request URL, but never page text
             // or the API key. Keep it in the log and out of the response.
             tracing::warn!(error = %error, "capture decision failed");
-            Response::degraded()
+            DecideResponse::degraded()
         }
     }
 }
@@ -406,13 +426,13 @@ mod tests {
         .unwrap()
     }
 
-    fn request() -> Request {
-        Request {
+    fn request() -> DecideRequest {
+        DecideRequest {
             url: Some("https://example.org/post".into()),
             title: Some("A post".into()),
             source_type: Some("web".into()),
             trusted: false,
-            quality: Some(Quality {
+            quality: Some(DecideQuality {
                 root: Some("body".into()),
                 chars: Some(900),
                 link_density: Some(0.6),
@@ -464,7 +484,7 @@ mod tests {
         let fake = Fake::new(vec![]);
         let off = cfg(&[("MEM2_CAPTURE_DECISIONS", "off")]);
         let out = evaluate(Some(&fake), &off, &request()).await;
-        assert_eq!(out.decision, "unsure");
+        assert_eq!(out.decision, Decision::Unsure);
         assert!(out.degraded);
 
         let no_key = Config::from_lookup(|key| {
@@ -479,7 +499,7 @@ mod tests {
         })
         .unwrap();
         let out = evaluate(Some(&fake), &no_key, &request()).await;
-        assert_eq!(out.decision, "unsure");
+        assert_eq!(out.decision, Decision::Unsure);
         assert!(out.degraded);
     }
 
@@ -487,14 +507,14 @@ mod tests {
     async fn ambiguous_mode_keeps_confident_pages_without_a_model_call() {
         let fake = Fake::new(vec![]);
         let mut req = request();
-        req.quality = Some(Quality {
+        req.quality = Some(DecideQuality {
             root: Some("article".into()),
             chars: Some(4_000),
             link_density: Some(0.1),
             paragraphs: Some(20),
         });
         let out = evaluate(Some(&fake), &cfg(&[]), &req).await;
-        assert_eq!(out.decision, "keep");
+        assert_eq!(out.decision, Decision::Keep);
         assert!(!out.degraded);
         assert!(fake.seen.lock().unwrap().is_empty());
     }
@@ -510,7 +530,7 @@ mod tests {
             &req,
         )
         .await;
-        assert_eq!(out.decision, "skip");
+        assert_eq!(out.decision, Decision::Skip);
         assert!(!out.degraded);
         assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
@@ -519,12 +539,12 @@ mod tests {
     async fn unknown_labels_and_upstream_errors_fail_open() {
         let fake = Fake::new(vec![Ok(answers(&[("capture", "maybe")]))]);
         let out = evaluate(Some(&fake), &cfg(&[]), &request()).await;
-        assert_eq!(out.decision, "unsure");
+        assert_eq!(out.decision, Decision::Unsure);
         assert!(!out.degraded);
 
         let broken = Fake::new(vec![Err(anyhow::anyhow!("upstream is down"))]);
         let out = evaluate(Some(&broken), &cfg(&[]), &request()).await;
-        assert_eq!(out.decision, "unsure");
+        assert_eq!(out.decision, Decision::Unsure);
         assert!(out.degraded);
     }
 

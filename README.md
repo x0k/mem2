@@ -52,7 +52,9 @@ and select `extension/dist/`. Enter the server URL and an API key created under
   capture in place. Without it, an identical body is a duplicate by content hash.
 
   See [`docs/src/content/docs/api.md`](docs/src/content/docs/api.md) for the
-  routes and capture semantics.
+  routes and capture semantics. The machine-readable contract is the
+  generated OpenAPI 3 document served unauthenticated at
+  `GET /openapi.json` (committed as `server/openapi.json`).
 
 ## How it works
 

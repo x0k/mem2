@@ -9,6 +9,8 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use utoipa::ToSchema;
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -68,12 +70,20 @@ impl ApiError {
     }
 }
 
+/// The one error shape every failure answers with: a stable machine-readable
+/// `error` code clients can branch on, and a human-readable `message`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ApiErrorBody {
+    pub error: String,
+    pub message: String,
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = serde_json::json!({
-            "error": self.code,
-            "message": self.message,
-        });
+        let body = ApiErrorBody {
+            error: self.code.to_string(),
+            message: self.message,
+        };
         (self.status, axum::Json(body)).into_response()
     }
 }

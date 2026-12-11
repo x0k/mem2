@@ -1,6 +1,7 @@
 import { m } from "#lib/paraglide/messages.js";
 
-import { createSession, loadHealth } from "./api";
+import { createSession } from "./api";
+import { loadHealth } from "./api-client";
 
 const VERIFIER = "mem2.oidc.verifier";
 const STATE = "mem2.oidc.state";

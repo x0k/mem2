@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
+use utoipa::ToSchema;
 
 pub const STATUS_PENDING: &str = "pending";
 pub const STATUS_RUNNING: &str = "running";
@@ -68,7 +69,7 @@ pub fn job_policy(kind: &str) -> Result<JobPolicy> {
 /// `language`, see [`crate::categorize`]) and the label chosen for it. At most
 /// one label per kind per document — the categorization worker replaces the
 /// whole set atomically on a refresh, so a kind never carries two answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Category {
     pub kind: String,
     pub label: String,
@@ -77,7 +78,7 @@ pub struct Category {
 /// One used category label and how many of the owner's documents carry it.
 /// Only labels in actual use appear — the search filter UI renders exactly
 /// this list (with counts) and nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CategoryCount {
     pub kind: String,
     pub label: String,
@@ -163,7 +164,7 @@ pub const API_KEY_PREFIX_CHARS: usize = 12;
 
 /// A stored API key. Only the hash and the prefix exist in the database; the
 /// secret itself is returned once by [`create_api_key`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiKey {
     pub id: String,
     pub user_id: i64,
@@ -175,7 +176,7 @@ pub struct ApiKey {
 }
 
 /// A freshly minted key: the only time the secret is available.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NewApiKey {
     pub secret: String,
     pub key: ApiKey,
@@ -446,7 +447,7 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<bool> {
 /// chunks or embeddings, and the summary worker leaves it alone. It requires an
 /// `external_id`, because a verbatim body with no stable key would collide with
 /// content-addressed prose captures in the hash lookup.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Processing {
     #[default]
@@ -472,7 +473,7 @@ impl Processing {
 }
 
 /// What a capture request carries, after validation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Deserialize)]
 pub struct CaptureInput {
     /// Text the client already captured. The server never fetches anything.
     pub body: String,
@@ -480,15 +481,21 @@ pub struct CaptureInput {
     pub title: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    /// One of `note` (default), `web`, `video`, `document`, `other`.
+    /// Case-insensitive; anything else is a 400.
     #[serde(default)]
     pub source_type: Option<String>,
-    /// Stable client-owned identity. Empty/absent means content-addressed by hash.
+    /// Stable client-owned identity (at most 2048 bytes). Empty/absent means
+    /// content-addressed by hash.
     #[serde(default)]
+    #[schema(max_length = 2048)]
     pub external_id: Option<String>,
-    /// `prose` (default) or `verbatim`.
+    /// `prose` (default) or `verbatim`. Verbatim requires `external_id`.
     #[serde(default)]
-    pub processing: Option<String>,
+    pub processing: Option<Processing>,
+    /// At most 200 characters. A header of the same name takes precedence.
     #[serde(default)]
+    #[schema(max_length = 200)]
     pub idempotency_key: Option<String>,
     /// Readability numbers computed by the capturing client, when it has them
     /// (the extension's generic extractor). Absent for notes and API captures.
@@ -501,7 +508,7 @@ pub struct CaptureInput {
 /// characters it has, what fraction of it was link text, and how many
 /// paragraph-like blocks it contains. Context for the retention policy's
 /// readability node, mirroring the extension's capture gate.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Default, Deserialize)]
 pub struct CaptureQuality {
     #[serde(default)]
     pub root: Option<String>,
@@ -517,12 +524,12 @@ pub struct CaptureQuality {
 ///
 /// `Deserialize` as well as `Serialize`: the idempotency table stores this JSON and
 /// reads it back to answer a replayed POST.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CaptureResult {
     pub id: String,
     /// Stable integer join key (FTS rowid, vec0 `document_seq`).
     pub seq: i64,
-    /// `created` or `updated`.
+    /// `created`, `updated`, or `duplicate` (unchanged content already stored).
     pub status: String,
     pub chunk_count: usize,
     pub word_count: usize,
@@ -534,7 +541,7 @@ pub struct CaptureResult {
     pub embedded: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchedBy {
     IdempotencyKey,
@@ -544,7 +551,7 @@ pub enum MatchedBy {
 }
 
 /// A row of `document`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct Doc {
     pub id: String,
     pub seq: i64,
@@ -573,7 +580,7 @@ pub struct Doc {
 }
 
 /// `document` plus its body, when one is still stored.
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct DocBody {
     pub id: String,
     pub seq: i64,
@@ -1325,7 +1332,7 @@ pub fn reset_running(conn: &Connection) -> Result<usize> {
     Ok(n)
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 pub struct Counts {
     pub documents: i64,
     pub chunks: i64,
