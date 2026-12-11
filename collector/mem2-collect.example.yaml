@@ -1,0 +1,144 @@
+# yaml-language-server: $schema: ./collector.schema.json
+# mem2-collect configuration — copy to mem2-collect.yaml, edit, keep secrets
+# in the environment (never commit a filled-in copy). Regenerate the schema
+# with: mem2-collect --print-schema > collector.schema.json
+#
+# Run it:  mem2-collect --config mem2-collect.yaml --check   (validate + probe connections)
+#          mem2-collect --config mem2-collect.yaml          (daemon)
+#          mem2-collect --config mem2-collect.yaml --once   (single pass)
+#          mem2-collect --config mem2-collect.yaml --dry-run --once
+#          mem2-collect --config mem2-collect.yaml --import ~/inbox/report.pdf
+
+server:
+  url: http://127.0.0.1:8799   # your mem2 server (MEM2_URL env overrides)
+  token_env: MEM2_API_KEY      # or: token: "${MEM2_API_KEY}" — see Settings for an API key
+
+# Default poll interval for every source; a source can override it.
+interval_secs: 300
+
+# Local state file (content hashes + feed/IMAP cursors). Lost state only
+# costs a re-scan: the server dedupes by external_id.
+# state_file: ./mem2-collect.state.json
+
+# External extraction tools. Nothing is auto-detected: a capability exists
+# only when configured in the `commands` map below. Each value is a command
+# template run without a shell; {file} {dir} {stem} are substituted.
+# tools:
+#   commands:
+#     extract_pdf_text: "pdftotext -layout {file} -"
+#     ocr_image: "tesseract {file} stdout"                # scans/images fallback
+#     render_pdf_pages: "pdftoppm -png -r 250 {file} {dir}/page"
+#     ocr_pdf: "ocrmypdf --skip-text {file} {dir}/{stem}-ocr.pdf --sidecar {dir}/{stem}.txt"
+#     transcribe: "whisper {file} --model base --output_format txt --output_dir {dir}"
+#     fetch_subtitles: "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.* --sub-format vtt --output {dir}/{stem} {url}"
+#     download_audio: "yt-dlp -x --audio-format wav --audio-quality 0 -o {dir}/{stem}.%(ext)s {url}"
+#     extract_audio: "ffmpeg -y -nostats -loglevel error -i {file} -vn -ac 1 -ar 16000 {dir}/{stem}.wav"
+#     extract_subtitles: "ffmpeg -nostats -loglevel error -i {file} -map 0:s:0 -f srt -"
+#     segment_audio: "ffmpeg -y -nostats -loglevel error -i {file} -vn -ac 1 -ar 16000 -f segment -segment_time {secs} -segment_format wav {dir}/{stem}-%03d.wav"
+#     prepare_pdf: "qpdf --password={password} {file} {dir}/{stem}-prepared.pdf"
+#     pre_extract: "my-preprocess {file}"   # hook: your script edits the temp copy in place
+#     post_capture: "echo captured {external_id} >> /tmp/captured.log"
+#   ocr_mode: auto        # auto | force | skip — PDFs only; auto OCRs docs/pages with little embedded text
+#   ocr_below_chars: 300   # PDFs with less embedded text than this get OCR'd
+
+#   # STT API (explicit opt-in; tried before local Whisper, falls back to it):
+#   # stt:
+#   #   url: "https://api.openai.com/v1/audio/transcriptions"
+#   #   model: whisper-1
+#   #   api_key_env: OPENAI_API_KEY
+#   #   chunk_mb: 20     # size cap per chunk (MiB); >25 MiB files are segmented by ffmpeg and uploaded per chunk
+#   #   chunk_secs: 600  # duration cap per chunk (seconds); both caps apply, whichever hits first
+
+sources:
+  # --- Files & archives ---------------------------------------------------
+  # An Obsidian vault is a folder source whose rules define its scope:
+  # only Markdown notes match (hidden dirs like .obsidian are skipped);
+  # edits update in place. Files matching no rule are ignored.
+  - name: vault
+    type: folder
+    path: ~/Documents/MyVault
+    id_prefix: vault
+    rules:
+      - filename_glob: "*.md"
+        source_type: note
+      - filename_glob: "*.markdown"
+        source_type: note
+
+  # A general folder: PDF/EPUB/DOCX/MD/TXT/HTML, chat exports
+  # (Telegram result.json, WhatsApp _chat.txt), bookmark exports
+  # (Netscape HTML / Firefox JSON), images (OCR), audio/video (Whisper), .eml.
+  - name: inbox
+    type: folder
+    path: ~/inbox
+    # Encrypted PDFs: passwords by glob (source-relative path), tried in
+    # key order — only entries matching the file are attempted.
+    pdf_passwords:
+      "bank/*.pdf": "hunter2"
+    # Consumption rules (Paperless-style, deliberately small): all specified
+    # matchers must match; actions apply in order. `*` in globs matches any
+    # characters including `/`. Templates substitute {title} {stem}
+    # {filename} {relpath} {ext}.
+    rules:
+      # Explicit scope: everything under the path (a folder source with
+      # no rules at all is a config error and imports nothing).
+      - path_glob: "*"
+      - path_glob: "junk/**"
+        skip: true
+      - filename_glob: "*.pdf"
+        title_template: "Scan: {title}"
+        body_prefix: "Scanned document."
+      - content_regex: "invoice|Invoice"
+        body_prefix: "Invoice (matched by regex)."
+      - from_contains: "bank"
+        subject_contains: "statement"
+        title_template: "Statement: {title}"
+
+  # A maildir tree (or a folder of .eml). Document attachments are extracted.
+  - name: maildir
+    type: maildir
+    path: ~/Mail
+
+  # --- Feeds & services ---------------------------------------------------
+  # RSS/Atom/podcast feed. Items dedupe by GUID. Podcasts prefer a
+  # published transcript; with transcribe: true the audio enclosure is
+  # downloaded and transcribed locally with tools.whisper instead.
+  - name: blog
+    type: rss
+    url: https://example.org/feed.xml
+    # fetch_article: true   # fetch the full article page, not just the summary
+    interval_secs: 1800
+
+  - name: podcast
+    type: rss
+    url: https://example.org/podcast/feed.xml
+    transcribe: true
+
+  # IMAP mailbox. BODY.PEEK: imported mail stays unread. First poll imports
+  # only the newest max_per_poll messages.
+  - name: mail-imap
+    type: imap
+    host: imap.example.org
+    port: 993
+    tls: true
+    username: you@example.org
+    password_env: MEM2_IMAP_PASSWORD
+    mailbox: INBOX
+    max_per_poll: 50
+
+  # --- YouTube -------------------------------------------------------------
+  # Watch history from a Google Takeout export (the Data API has no history
+  # endpoint). Point path at the watch-history file or the folder holding it.
+  # fetch_transcripts: true also downloads each video's subtitles via yt-dlp.
+  - name: yt-history
+    type: youtube_takeout
+    path: ~/Downloads/Takeout/YouTube and YouTube Music/history
+    # fetch_transcripts: true
+    interval_secs: 86400
+
+  # A channel's new uploads via the YouTube Data API v3.
+  - name: yt-channel
+    type: youtube_api
+    channel_id: UCxxxxxxxxxxxxxxxxxxxxxx
+    api_key_env: YOUTUBE_API_KEY
+    # fetch_transcripts: true
+    interval_secs: 3600

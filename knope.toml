@@ -21,8 +21,10 @@ versioned_files = [
   { path = "server/openapi.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "server/Cargo.toml",
   "urlcanon/Cargo.toml",
+  "collector/Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },
   { path = "Cargo.lock", dependency = "urlcanon" },
+  { path = "Cargo.lock", dependency = "mem2-collect" },
   { path = "flake.nix", regex = 'version = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
 ]
 changelog = "CHANGELOG.md"

@@ -1,0 +1,1095 @@
+//! YAML configuration for mem2-collect.
+//!
+//! One file describes the mem2 server to post to and every source to watch or
+//! poll. Secrets are never required as literals: `${VAR}` in the server token
+//! and IMAP password is expanded from the environment at load time, and the
+//! `*_env` spellings read the variable directly. Both forms keep the config
+//! file committable while the secret stays in the environment (systemd
+//! `EnvironmentFile=`, a shell export, a secrets manager).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// The whole collector configuration.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Where captures go. Defaults: `http://127.0.0.1:8799`, token from
+    /// `MEM2_API_KEY`/`MEM2_TOKEN`.
+    #[serde(default)]
+    pub server: ServerConfig,
+    /// Default poll interval for every source, in seconds (default 300).
+    #[serde(default)]
+    #[schemars(example = examples::interval_secs())]
+    pub interval_secs: Option<u64>,
+    /// Local state file: per-file hashes so unchanged files (and their
+    /// OCR/Whisper runs) are skipped on later polls. Relative paths resolve
+    /// against the config file's directory. Default:
+    /// `<config-dir>/mem2-collect.state.json`.
+    #[serde(default)]
+    #[schemars(example = examples::state_file())]
+    pub state_file: Option<PathBuf>,
+    /// External text-extraction tools. Each is a command template; `{file}`,
+    /// `{dir}` and `{stem}` are substituted per run. Nothing is
+    /// auto-detected: a capability exists only when configured in the
+    /// `commands` map.
+    #[serde(default)]
+    pub tools: ToolsConfig,
+    #[serde(default)]
+    pub sources: Vec<SourceConfig>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default)]
+    #[schemars(example = examples::server_url())]
+    #[schemars(url)]
+    pub url: Option<String>,
+    /// Bearer token. `${VAR}` expands from the environment.
+    #[serde(default)]
+    #[schemars(example = examples::server_token())]
+    pub token: Option<String>,
+    /// Environment variable holding the bearer token (wins over `token`).
+    #[serde(default)]
+    #[schemars(example = examples::server_token_env())]
+    pub token_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolsConfig {
+    /// Below this many extracted characters a PDF is treated as a scan and
+    /// OCR'd when an OCR tool is available (default 300).
+    #[serde(default)]
+    #[schemars(example = examples::ocr_below_chars())]
+    pub ocr_below_chars: Option<usize>,
+
+    /// `auto` (default): OCR only pages/documents with little embedded text.
+    /// `force`: always OCR PDFs. `skip`: never OCR PDFs (images still OCR).
+    #[serde(default)]
+    #[schemars(example = examples::ocr_mode())]
+    pub ocr_mode: Option<String>,
+
+    /// Speech-to-text API (OpenAI-compatible `POST
+    /// /audio/transcriptions`, multipart upload). Explicit opt-in only —
+    /// never auto-detected from the environment. When `url` is set, tried
+    /// before the local Whisper template; failures fall back to it.
+    #[serde(default)]
+    pub stt: SttConfig,
+    /// Capability commands by task name (`extract_pdf_text`, `ocr_image`,
+    /// `ocr_pdf`, `render_pdf_pages`, `transcribe`, `fetch_subtitles`,
+    /// `download_audio`, `extract_audio`, `extract_subtitles`,
+    /// `segment_audio`, `prepare_pdf`, `pre_extract`,
+    /// `post_capture`). The value is any command performing that task;
+    /// absent capability = feature unavailable.
+    #[serde(default)]
+    #[schemars(example = examples::commands())]
+    pub commands: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SttConfig {
+    /// Endpoint URL, e.g. `https://api.openai.com/v1/audio/transcriptions`.
+    #[serde(default)]
+    #[schemars(example = examples::stt_url())]
+    #[schemars(url)]
+    pub url: Option<String>,
+    /// Model id (default `whisper-1`).
+    #[serde(default)]
+    #[schemars(example = examples::stt_model())]
+    pub model: Option<String>,
+    /// Environment variable holding the API key (default `OPENAI_API_KEY`).
+    #[serde(default)]
+    #[schemars(example = examples::stt_api_key_env())]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    #[schemars(example = examples::stt_language())]
+    pub language: Option<String>,
+    /// Chunk size cap in MiB when segmenting audio over the API upload
+    /// limit (max 25). Combined with `chunk_secs`: the effective segment
+    /// length is whichever cap hits first. With neither set, defaults
+    /// to 20 MiB.
+    #[serde(default)]
+    #[schemars(example = examples::stt_chunk_mb())]
+    #[schemars(range(min = 1, max = 25))]
+    pub chunk_mb: Option<u64>,
+    /// Chunk duration cap in seconds. Combined with `chunk_mb` by
+    /// minimum; with neither set, defaults apply via `chunk_mb`.
+    #[serde(default)]
+    #[schemars(example = examples::stt_chunk_secs())]
+    #[schemars(range(min = 1))]
+    pub chunk_secs: Option<u64>,
+}
+
+/// Capability names the collector knows how to invoke. `tools.commands`
+/// keys must be one of these — anything else is dead config and rejected.
+pub const COMMAND_CAPABILITIES: [&str; 13] = [
+    "extract_pdf_text",
+    "ocr_image",
+    "ocr_pdf",
+    "render_pdf_pages",
+    "transcribe",
+    "fetch_subtitles",
+    "download_audio",
+    "extract_audio",
+    "extract_subtitles",
+    "segment_audio",
+    "prepare_pdf",
+    "pre_extract",
+    "post_capture",
+];
+
+/// One consumption rule, modelled on Paperless-ngx consumption templates /
+/// workflow triggers but kept deliberately small: matchers are ANDed, then
+/// the actions (skip / title template / body affixes / source_type) apply.
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleConfig {
+    /// Glob against the source-relative path (`*` matches any characters,
+    /// including `/`).
+    #[serde(default)]
+    #[schemars(example = examples::path_glob())]
+    pub path_glob: Option<String>,
+    #[serde(default)]
+    #[schemars(example = examples::filename_glob())]
+    pub filename_glob: Option<String>,
+    /// File extensions (without dot, case-insensitive).
+    #[serde(default)]
+    #[schemars(example = examples::ext())]
+    pub ext: Vec<String>,
+    #[serde(default)]
+    pub from_contains: Option<String>,
+    #[serde(default)]
+    pub subject_contains: Option<String>,
+    #[serde(default)]
+    pub content_contains: Option<String>,
+    #[serde(default)]
+    #[schemars(example = examples::content_regex())]
+    pub content_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip: bool,
+    /// Title template; `{title}`, `{stem}`, `{filename}`, `{relpath}`,
+    /// `{ext}` are substituted.
+    #[serde(default)]
+    #[schemars(example = examples::title_template())]
+    pub title_template: Option<String>,
+    #[serde(default)]
+    #[schemars(example = examples::body_prefix())]
+    pub body_prefix: Option<String>,
+    #[serde(default)]
+    pub body_suffix: Option<String>,
+    /// One of `note`, `web`, `video`, `document`, `other`.
+    #[serde(default)]
+    #[schemars(example = examples::rule_source_type())]
+    pub source_type: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Any mix of PDFs, EPUBs, DOCX, Markdown, text, HTML, chat exports,
+    /// bookmark exports, images (OCR) and audio (Whisper) under `path`.
+    Folder,
+    /// A maildir tree (`<root>/{cur,new}/…` messages) or a folder of `.eml`.
+    Maildir,
+    /// An RSS/Atom/podcast feed at `url` (or a local feed file at `path`).
+    Rss,
+    /// An IMAP mailbox polled by UID.
+    Imap,
+    /// A YouTube Takeout watch-history export: a `watch-history.json`/`.html`
+    /// file, or a directory containing them (e.g. the Takeout folder).
+    YoutubeTakeout,
+    /// A YouTube channel's uploads via the Data API v3 (`channel_id`,
+    /// `api_key_env`). The Data API has no watch-history endpoint; history
+    /// comes from Takeout above.
+    YoutubeApi,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Maildir => "maildir",
+            Self::Rss => "rss",
+            Self::Imap => "imap",
+            Self::YoutubeTakeout => "youtube_takeout",
+            Self::YoutubeApi => "youtube_api",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    /// Label used in logs and as the `external_id` namespace. Defaults to
+    /// `<type>-<n>`.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: SourceKind,
+    /// Local directory (folder/maildir) or local feed file (rss).
+    #[serde(default)]
+    #[schemars(example = examples::source_path())]
+    pub path: Option<PathBuf>,
+    /// Feed URL (rss).
+    #[serde(default)]
+    #[schemars(example = examples::source_url())]
+    #[schemars(url)]
+    pub url: Option<String>,
+    /// IMAP host. `tls: false` for a plaintext 143-style server.
+    #[serde(default)]
+    #[schemars(example = examples::host())]
+    pub host: Option<String>,
+    #[serde(default)]
+    #[schemars(example = examples::port())]
+    #[schemars(range(min = 1, max = 65535))]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub tls: Option<bool>,
+    #[serde(default)]
+    #[schemars(example = examples::username())]
+    pub username: Option<String>,
+    /// `${VAR}` expands from the environment.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Environment variable holding the IMAP password (wins over `password`).
+    #[serde(default)]
+    pub password_env: Option<String>,
+    /// IMAP mailbox name, default `INBOX`.
+    #[serde(default)]
+    #[schemars(example = examples::mailbox())]
+    pub mailbox: Option<String>,
+    /// Recurse into subdirectories (default true; maildir discovery is
+    /// structural and ignores this).
+    #[serde(default)]
+    pub recursive: Option<bool>,
+    /// Per-source poll interval in seconds; overrides the global one.
+    #[serde(default)]
+    #[schemars(example = examples::source_interval_secs())]
+    pub interval_secs: Option<u64>,
+    /// IMAP: newest messages to import on the first poll and the most to
+    /// import per poll afterwards (default 50).
+    #[serde(default)]
+    #[schemars(example = examples::max_per_poll())]
+    pub max_per_poll: Option<usize>,
+    /// RSS: fetch the article page for each new item instead of keeping the
+    /// feed's own (often truncated) summary (default false).
+    #[serde(default)]
+    pub fetch_article: Option<bool>,
+    /// RSS/podcast: when an episode has no published transcript, download
+    /// its audio enclosure and transcribe it locally (default false).
+    /// Folder audio transcribes whenever a Whisper tool is configured.
+    #[serde(default)]
+    pub transcribe: Option<bool>,
+    /// YouTube (Takeout/API): also fetch each video's published subtitles
+    /// with the configured yt-dlp tool (default false; history imports as
+    /// metadata only, which is usually all a history import needs).
+    #[serde(default)]
+    pub fetch_transcripts: Option<bool>,
+    /// YouTube Data API: channel id (`UC…`) whose uploads to poll.
+    #[serde(default)]
+    #[schemars(example = examples::channel_id())]
+    pub channel_id: Option<String>,
+    /// Environment variable holding a YouTube Data API v3 key.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Resolved at load from `api_key_env` (never serialized from config).
+    #[serde(skip)]
+    pub api_key: Option<String>,
+    /// Consumption rules applied to this source's documents (see
+    /// `RuleConfig`). Rules are evaluated in order; the first matching
+    /// `skip` drops the document.
+    #[serde(default)]
+    pub rules: Vec<RuleConfig>,
+    /// Per-source pre-extract hook (temp copy), overrides `tools.commands.pre_extract`.
+    #[serde(default)]
+    pub pre_extract: Option<String>,
+    /// Per-source post-capture hook, overrides `tools.commands.post_capture`.
+    #[serde(default)]
+    pub post_capture: Option<String>,
+    /// Folder sources: `external_id` prefix namespace (default `file`).
+    /// Vaults use `vault` so renames keep note identity semantics explicit.
+    #[serde(default)]
+    #[schemars(example = examples::id_prefix())]
+    pub id_prefix: Option<String>,
+    /// PDF passwords by glob: entries whose glob matches the file's
+    /// source-relative path (folder) or attachment filename (mail) are
+    /// tried in key order when a PDF is encrypted.
+    #[serde(default)]
+    #[schemars(example = examples::source_pdf_passwords())]
+    pub pdf_passwords: BTreeMap<String, String>,
+}
+
+impl SourceConfig {
+    pub fn name(&self, index: usize) -> String {
+        match &self.name {
+            Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+            _ => format!("{}-{}", self.kind.as_str(), index + 1),
+        }
+    }
+
+    pub fn interval(&self, global: Option<u64>) -> std::time::Duration {
+        let secs = self.interval_secs.or(global).unwrap_or(300).max(5);
+        std::time::Duration::from_secs(secs)
+    }
+
+    pub fn recursive(&self) -> bool {
+        self.recursive.unwrap_or(true)
+    }
+
+    /// Passwords whose glob matches `path`, in key order.
+    pub fn pdf_passwords_for(&self, path: &str) -> Vec<String> {
+        self.pdf_passwords
+            .iter()
+            .filter(|(glob, _)| crate::text::glob_match(glob, path))
+            .map(|(_, password)| password.clone())
+            .collect()
+    }
+
+    /// Fingerprint of everything that changes what a captured document
+    /// looks like (rules, hooks, OCR mode). Mixed into state hashes so
+    /// editing the config re-extracts instead of being masked by an
+    /// unchanged-content skip. Empty when the source is plain.
+    pub fn state_fingerprint(&self, tools: &ToolsConfig) -> String {
+        use sha2::{Digest as _, Sha256};
+        if self.rules.is_empty()
+            && self.pre_extract.is_none()
+            && self.post_capture.is_none()
+            && self.pdf_passwords.is_empty()
+            && tools.ocr_mode.is_none()
+            && tools.commands.is_empty()
+        {
+            return String::new();
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(
+            serde_json::to_string(&self.rules)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        hasher.update(self.pre_extract.as_deref().unwrap_or("").as_bytes());
+        hasher.update(self.post_capture.as_deref().unwrap_or("").as_bytes());
+        hasher.update(tools.ocr_mode.as_deref().unwrap_or("").as_bytes());
+        hasher.update(
+            serde_json::to_string(&tools.commands)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        hasher.update(
+            serde_json::to_string(&self.pdf_passwords)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        hex::encode(hasher.finalize())
+    }
+}
+
+/// A validated, ready-to-run configuration.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub server_url: String,
+    pub token: String,
+    /// Directory the config file lives in; relative `path:`/`state_file:`
+    /// values resolve against it, not the process working directory, so a
+    /// systemd unit (working directory `/`) still finds its sources.
+    pub base_dir: PathBuf,
+    pub state_path: PathBuf,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Loaded> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read collector config {}", path.display()))?;
+        let mut config: Config = serde_yaml_ng::from_str(&text)
+            .with_context(|| format!("parse {} as YAML", path.display()))?;
+        let base_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let server_url = env_nonempty("MEM2_URL")
+            .or_else(|| config.server.url.clone().filter(|u| !u.trim().is_empty()))
+            .unwrap_or_else(|| "http://127.0.0.1:8799".to_string())
+            .trim_end_matches('/')
+            .to_string();
+
+        let raw_token = match &config.server.token_env {
+            Some(var) => Some(read_env_secret(var, "server.token_env")?),
+            None => config.server.token.clone(),
+        };
+        let token = match raw_token {
+            Some(t) => expand_env(&t)
+                .with_context(|| "expand server.token (${VAR} from the environment)")?,
+            None => env_nonempty("MEM2_API_KEY")
+                .or_else(|| env_nonempty("MEM2_TOKEN"))
+                .context(
+                    "no mem2 API key: set server.token / server.token_env in the config, \
+                     or MEM2_API_KEY in the environment",
+                )?,
+        };
+        if token.trim().is_empty() {
+            bail!("mem2 API key is empty (server.token / token_env resolved to nothing)");
+        }
+        config.server.token = Some(token.clone());
+
+        validate(&mut config, &base_dir)?;
+
+        let state_path = match &config.state_file {
+            Some(p) => resolve_under(&base_dir, p),
+            None => base_dir.join("mem2-collect.state.json"),
+        };
+
+        Ok(Loaded {
+            config,
+            server_url,
+            token,
+            base_dir,
+            state_path,
+        })
+    }
+}
+
+mod examples {
+    pub fn interval_secs() -> u64 {
+        300
+    }
+    pub fn state_file() -> &'static str {
+        "./mem2-collect.state.json"
+    }
+    pub fn server_url() -> &'static str {
+        "http://127.0.0.1:8799"
+    }
+    pub fn server_token() -> &'static str {
+        "${MEM2_API_KEY}"
+    }
+    pub fn server_token_env() -> &'static str {
+        "MEM2_API_KEY"
+    }
+    pub fn stt_url() -> &'static str {
+        "https://api.openai.com/v1/audio/transcriptions"
+    }
+    pub fn stt_model() -> &'static str {
+        "whisper-1"
+    }
+    pub fn stt_api_key_env() -> &'static str {
+        "OPENAI_API_KEY"
+    }
+    pub fn stt_chunk_mb() -> u64 {
+        20
+    }
+    pub fn stt_chunk_secs() -> u64 {
+        600
+    }
+    pub fn source_path() -> &'static str {
+        "~/Documents/MyVault"
+    }
+    pub fn source_url() -> &'static str {
+        "https://example.org/feed.xml"
+    }
+    pub fn host() -> &'static str {
+        "imap.example.org"
+    }
+    pub fn port() -> u16 {
+        993
+    }
+    pub fn username() -> &'static str {
+        "you@example.org"
+    }
+    pub fn mailbox() -> &'static str {
+        "INBOX"
+    }
+    pub fn source_interval_secs() -> u64 {
+        3600
+    }
+    pub fn max_per_poll() -> usize {
+        50
+    }
+    pub fn channel_id() -> &'static str {
+        "UCxxxxxxxxxxxxxxxxxxxxxx"
+    }
+    pub fn id_prefix() -> &'static str {
+        "vault"
+    }
+    pub fn path_glob() -> &'static str {
+        "junk/**"
+    }
+    pub fn filename_glob() -> &'static str {
+        "*.md"
+    }
+    pub fn ext() -> Vec<&'static str> {
+        vec!["md"]
+    }
+    pub fn title_template() -> &'static str {
+        "Doc: {title}"
+    }
+    pub fn body_prefix() -> &'static str {
+        "Scanned document."
+    }
+    pub fn content_regex() -> &'static str {
+        "invoice|receipt"
+    }
+    pub fn rule_source_type() -> &'static str {
+        "note"
+    }
+    pub fn ocr_below_chars() -> usize {
+        300
+    }
+    pub fn ocr_mode() -> &'static str {
+        "auto"
+    }
+    pub fn source_pdf_passwords() -> serde_json::Value {
+        serde_json::json!({"bank/*.pdf": "hunter2"})
+    }
+    pub fn stt_language() -> &'static str {
+        "en"
+    }
+    pub fn commands() -> serde_json::Value {
+        serde_json::json!({"transcribe": "faster-whisper {file}"})
+    }
+}
+
+/// JSON Schema for the collector config, for editor validation and
+/// completion (`mem2-collect --print-schema`). Every object schema gets
+/// `additionalProperties: false`, matching the strict deserialization.
+pub fn json_schema() -> Result<String> {
+    let schema = schemars::schema_for!(Config);
+    let mut value = serde_json::to_value(&schema).context("serialize config JSON schema")?;
+    close_objects(&mut value);
+    let mut out = serde_json::to_string_pretty(&value).context("render config JSON schema")?;
+    out.push('\n');
+    Ok(out)
+}
+
+fn close_objects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.contains_key("properties") && !map.contains_key("additionalProperties") {
+                map.insert(
+                    "additionalProperties".to_string(),
+                    serde_json::Value::Bool(false),
+                );
+            }
+            for child in map.values_mut() {
+                close_objects(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                close_objects(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
+    if let Some(mb) = config.tools.stt.chunk_mb {
+        if mb == 0 || mb > 25 {
+            bail!("tools.stt.chunk_mb must be between 1 and 25 (the STT upload limit)");
+        }
+    }
+    if config.tools.stt.chunk_secs == Some(0) {
+        bail!("tools.stt.chunk_secs must be at least 1");
+    }
+    for name in config.tools.commands.keys() {
+        if !COMMAND_CAPABILITIES.contains(&name.as_str()) {
+            bail!(
+                "tools.commands has unknown capability {name:?} (allowed: {})",
+                COMMAND_CAPABILITIES.join(", ")
+            );
+        }
+    }
+    if let Some(url) = &config.tools.stt.url {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("tools.stt.url {url:?} must be an http(s) URL");
+        }
+    }
+    if let Some(mode) = &config.tools.ocr_mode {
+        if !matches!(
+            mode.to_ascii_lowercase().as_str(),
+            "auto" | "force" | "skip"
+        ) {
+            bail!("tools.ocr_mode {mode:?} is not one of: auto, force, skip");
+        }
+    }
+    let mut names: HashSet<String> = HashSet::new();
+    for (i, src) in config.sources.iter_mut().enumerate() {
+        let name = src.name(i);
+        if !names.insert(name.clone()) {
+            bail!("duplicate source name {name:?}: source names must be unique");
+        }
+        let bad = |msg: &str| anyhow::anyhow!("source {name:?}: {msg}");
+        for rule in &src.rules {
+            if let Some(st) = &rule.source_type {
+                if !matches!(
+                    st.trim().to_ascii_lowercase().as_str(),
+                    "note" | "web" | "video" | "document" | "other"
+                ) {
+                    return Err(bad(&format!(
+                        "rule source_type {st:?} is not one of: note, web, video, document, other"
+                    )));
+                }
+            }
+            if let Some(re) = &rule.content_regex {
+                regex::Regex::new(re)
+                    .map_err(|e| bad(&format!("rule content_regex is invalid: {e}")))?;
+            }
+        }
+        for glob in src.pdf_passwords.keys() {
+            if glob.trim().is_empty() {
+                return Err(bad("pdf_passwords glob keys must not be empty"));
+            }
+        }
+        match src.kind {
+            SourceKind::Folder | SourceKind::Maildir => {
+                let path = src.path.as_ref().ok_or_else(|| bad("`path` is required"))?;
+                let resolved = resolve_under(base_dir, &expand_home(path));
+                if !resolved.is_dir() {
+                    return Err(bad(&format!(
+                        "`path` {} is not a directory",
+                        resolved.display()
+                    )));
+                }
+                src.path = Some(resolved);
+            }
+            SourceKind::Rss => {
+                if src.url.is_none() && src.path.is_none() {
+                    return Err(bad(
+                        "one of `url` or `path` (a local feed file) is required",
+                    ));
+                }
+                if let Some(p) = &src.path {
+                    let resolved = resolve_under(base_dir, &expand_home(p));
+                    if !resolved.is_file() {
+                        return Err(bad(&format!("`path` {} is not a file", resolved.display())));
+                    }
+                    src.path = Some(resolved);
+                }
+            }
+            SourceKind::YoutubeTakeout => {
+                let path = src.path.as_ref().ok_or_else(|| {
+                    bad("`path` is required (a watch-history file or its folder)")
+                })?;
+                let resolved = resolve_under(base_dir, &expand_home(path));
+                if !resolved.exists() {
+                    return Err(bad(&format!(
+                        "`path` {} does not exist",
+                        resolved.display()
+                    )));
+                }
+                src.path = Some(resolved);
+            }
+            SourceKind::YoutubeApi => {
+                if src.channel_id.is_none() {
+                    return Err(bad("`channel_id` is required"));
+                }
+                let key = match &src.api_key_env {
+                    Some(var) => read_env_secret(var, "api_key_env")
+                        .with_context(|| format!("source {name:?}"))?,
+                    None => {
+                        return Err(bad("`api_key_env` is required (a YouTube Data API v3 key)"));
+                    }
+                };
+                src.api_key = Some(key);
+            }
+            SourceKind::Imap => {
+                if src.host.is_none() || src.username.is_none() {
+                    return Err(bad("`host` and `username` are required"));
+                }
+                if src.password.is_none() && src.password_env.is_none() {
+                    return Err(bad(
+                        "`password` or `password_env` is required (prefer password_env)",
+                    ));
+                }
+                if src.port.is_none() {
+                    src.port = Some(if src.tls.unwrap_or(true) { 993 } else { 143 });
+                }
+                if let Some(pw) = &src.password {
+                    let expanded = expand_env(pw)
+                        .with_context(|| format!("source {name:?}: expand password"))?;
+                    src.password = Some(expanded);
+                }
+                if let Some(var) = &src.password_env {
+                    let pw = read_env_secret(var, "password_env")
+                        .with_context(|| format!("source {name:?}"))?;
+                    src.password = Some(pw);
+                }
+            }
+        }
+        // Folder scope comes from rules only: a folder with no rules
+        // would import nothing, which is always a mistake.
+        if src.kind == SourceKind::Folder && src.rules.is_empty() {
+            return Err(bad(
+                "no rules: define at least one rule (e.g. `filename_glob: \"*.md\"`, \
+                 or `path_glob: \"*\"` for everything under `path`) declaring which \
+                 files to import — folder sources import nothing by default",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve `p` against `base` when relative; `~/` expands against `$HOME`.
+fn resolve_under(base: &Path, p: &Path) -> PathBuf {
+    let p = expand_home(p);
+    if p.is_absolute() { p } else { base.join(p) }
+}
+
+pub fn expand_home(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    } else if s == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    }
+    p.to_path_buf()
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn read_env_secret(var: &str, field: &str) -> Result<String> {
+    let v = std::env::var(var).map_err(|_| {
+        anyhow::anyhow!("{field} names ${var}, which is not set in the environment")
+    })?;
+    if v.trim().is_empty() {
+        bail!("{field} names ${var}, which is set but empty");
+    }
+    Ok(v)
+}
+
+/// Expand `${VAR}` references. An unset variable is an error rather than an
+/// empty substitution: a silently empty token would fail later with a
+/// misleading 401.
+pub fn expand_env(s: &str) -> Result<String> {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            match s[i + 2..].find('}') {
+                Some(end) => {
+                    let var = &s[i + 2..i + 2 + end];
+                    let val = std::env::var(var)
+                        .map_err(|_| anyhow::anyhow!("${{{var}}} is not set in the environment"))?;
+                    out.push_str(&val);
+                    i += 2 + end + 1;
+                }
+                None => bail!("unterminated ${{…}} reference in {s:?}"),
+            }
+        } else {
+            let ch_len = utf8_len(bytes[i]);
+            out.push_str(&s[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+    Ok(out)
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >= 0xF0 {
+        4
+    } else if first >= 0xE0 {
+        3
+    } else {
+        2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_schema_matches_generated() {
+        let committed = include_str!("../collector.schema.json");
+        assert_eq!(committed, json_schema().unwrap());
+    }
+
+    #[test]
+    fn expands_env_references() {
+        // SAFETY: tests run in one process; no other thread reads this var.
+        unsafe { std::env::set_var("MEM2_COLLECT_TEST_KEY", "s3cret") }
+        assert_eq!(
+            expand_env("Bearer ${MEM2_COLLECT_TEST_KEY}").unwrap(),
+            "Bearer s3cret"
+        );
+        assert_eq!(expand_env("no refs $here").unwrap(), "no refs $here");
+        assert!(expand_env("${MEM2_COLLECT_UNSET_VAR_XYZ}").is_err());
+    }
+
+    fn write_config(dir: &Path, extra: &str) -> PathBuf {
+        let p = dir.join("collect.yaml");
+        std::fs::write(
+            &p,
+            format!(
+                "server:\n  url: http://127.0.0.1:8799\n  token: test-token-123456\nsources:\n{extra}"
+            ),
+        )
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn loads_a_folder_source() {
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - name: vault\n    type: folder\n    path: {}\n    id_prefix: vault\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n      - filename_glob: \"*.markdown\"\n        source_type: note\n",
+                dir.join("vault").display()
+            ),
+        );
+        let loaded = Config::load(&cfg_path).unwrap();
+        assert_eq!(loaded.config.sources.len(), 1);
+        let src = &loaded.config.sources[0];
+        assert_eq!(src.kind, SourceKind::Folder);
+        assert_eq!(src.rules.len(), 2);
+        assert_eq!(src.rules[0].filename_glob.as_deref(), Some("*.md"));
+        assert_eq!(src.rules[1].filename_glob.as_deref(), Some("*.markdown"));
+        assert_eq!(src.rules[0].source_type.as_deref(), Some("note"));
+        assert_eq!(src.id_prefix.as_deref(), Some("vault"));
+        assert_eq!(loaded.server_url, "http://127.0.0.1:8799");
+        assert_eq!(loaded.token, "test-token-123456");
+        assert_eq!(loaded.state_path, dir.join("mem2-collect.state.json"));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_missing_paths() {
+        let dir = tempfile_dir();
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    bogus: 1\n",
+                dir.display()
+            ),
+        );
+        assert!(Config::load(&cfg_path).is_err(), "typo'd key must fail");
+
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n",
+                dir.join("does-not-exist").display()
+            ),
+        );
+        let err = Config::load(&cfg_path).unwrap_err();
+        assert!(format!("{err:#}").contains("not a directory"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn duplicate_source_names_are_rejected() {
+        let dir = tempfile_dir();
+        let body = format!(
+            "  - name: same\n    type: folder\n    path: {0}\n    rules: [{{path_glob: \"*\"}}]\n  - name: same\n    type: folder\n    path: {0}\n    rules: [{{path_glob: \"*\"}}]\n",
+            dir.display()
+        );
+        let cfg_path = write_config(&dir, &body);
+        let err = Config::load(&cfg_path).unwrap_err();
+        assert!(format!("{err:#}").contains("duplicate"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn rules_are_validated() {
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("inbox")).unwrap();
+        let good = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    rules:\n      - filename_glob: \"*.pdf\"\n        title_template: \"Doc: {{title}}\"\n        content_regex: \"invoice|receipt\"\n",
+                dir.join("inbox").display()
+            ),
+        );
+        let loaded = Config::load(&good).unwrap();
+        assert_eq!(loaded.config.sources[0].rules.len(), 1);
+
+        let bad_type = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    rules:\n      - source_type: tweet\n",
+                dir.join("inbox").display()
+            ),
+        );
+        let err = Config::load(&bad_type).unwrap_err();
+        assert!(format!("{err:#}").contains("source_type"), "{err:#}");
+
+        let bad_regex = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    rules:\n      - content_regex: \"[unclosed\"\n",
+                dir.join("inbox").display()
+            ),
+        );
+        let err = Config::load(&bad_regex).unwrap_err();
+        assert!(format!("{err:#}").contains("content_regex"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn folder_without_rules_is_rejected() {
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("inbox")).unwrap();
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n",
+                dir.join("inbox").display()
+            ),
+        );
+        let err = Config::load(&cfg_path).unwrap_err();
+        assert!(format!("{err:#}").contains("no rules"), "{err:#}");
+
+        // Any rule defines scope for its matches; others are ignored.
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    rules:\n      - filename_glob: \"*.pdf\"\n        title_template: \"Doc\"\n",
+                dir.join("inbox").display()
+            ),
+        );
+        assert!(Config::load(&cfg_path).is_ok());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn unknown_extensions_field_is_rejected() {
+        let dir = tempfile_dir();
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    extensions: [md]\n",
+                dir.display()
+            ),
+        );
+        let err = Config::load(&cfg_path).unwrap_err();
+        assert!(format!("{err:#}").contains("extensions"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn pdf_passwords_match_by_glob() {
+        let src: SourceConfig = serde_yaml_ng::from_str(
+            "type: folder\npath: /tmp\npdf_passwords:\n  \"bank/*.pdf\": hunter2\n  \"**/*.pdf\": fallback\n",
+        )
+        .unwrap();
+        assert_eq!(
+            src.pdf_passwords_for("bank/statement.pdf"),
+            vec!["fallback".to_string(), "hunter2".to_string()]
+        );
+        assert_eq!(
+            src.pdf_passwords_for("other/doc.pdf"),
+            vec!["fallback".to_string()]
+        );
+        assert!(src.pdf_passwords_for("notes/a.md").is_empty());
+
+        let dir = tempfile_dir();
+        let cfg_path = write_config(
+            &dir,
+            &format!(
+                "  - type: folder\n    path: {}\n    rules: [{{path_glob: \"*\"}}]\n    pdf_passwords:\n      \"\": hunter2\n",
+                dir.display()
+            ),
+        );
+        let err = Config::load(&cfg_path).unwrap_err();
+        assert!(format!("{err:#}").contains("pdf_passwords"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn unknown_command_capabilities_are_rejected() {
+        let dir = tempfile_dir();
+        let p = dir.join("collect.yaml");
+        std::fs::write(
+            &p,
+            format!(
+                "server:\n  token: test-token-123456\ntools:\n  commands:\n    whsiper: \"whisper {{file}}\"\nsources:\n  - type: folder\n    path: {}\n    rules: [{{path_glob: \"*\"}}]\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let err = Config::load(&p).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("whsiper") && msg.contains("transcribe"),
+            "{msg}"
+        );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn stt_chunk_mb_is_validated() {
+        let dir = tempfile_dir();
+        for (mb, ok) in [(0u64, false), (20, true), (25, true), (26, false)] {
+            let p = dir.join("collect.yaml");
+            std::fs::write(
+                &p,
+                format!(
+                    "server:\n  token: test-token-123456\ntools:\n  stt:\n    url: https://example.org/v1/audio/transcriptions\n    chunk_mb: {mb}\nsources:\n  - type: folder\n    path: {}\n    rules: [{{path_glob: \"*\"}}]\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            assert_eq!(Config::load(&p).is_ok(), ok, "chunk_mb={mb}");
+        }
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn ocr_mode_is_validated() {
+        let dir = tempfile_dir();
+        let p = dir.join("collect.yaml");
+        std::fs::write(
+            &p,
+            format!(
+                "server:\n  token: test-token-123456\ntools:\n  ocr_mode: always\nsources:\n  - type: folder\n    path: {}\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let err = Config::load(&p).unwrap_err();
+        assert!(format!("{err:#}").contains("ocr_mode"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "mem2-collect-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

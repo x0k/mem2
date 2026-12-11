@@ -1,0 +1,596 @@
+{
+  "$defs": {
+    "RuleConfig": {
+      "additionalProperties": false,
+      "description": "One consumption rule, modelled on Paperless-ngx consumption templates /\nworkflow triggers but kept deliberately small: matchers are ANDed, then\nthe actions (skip / title template / body affixes / source_type) apply.",
+      "properties": {
+        "body_prefix": {
+          "default": null,
+          "examples": [
+            "Scanned document."
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body_suffix": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_contains": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_regex": {
+          "default": null,
+          "examples": [
+            "invoice|receipt"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ext": {
+          "default": [],
+          "description": "File extensions (without dot, case-insensitive).",
+          "examples": [
+            [
+              "md"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filename_glob": {
+          "default": null,
+          "examples": [
+            "*.md"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_contains": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path_glob": {
+          "default": null,
+          "description": "Glob against the source-relative path (`*` matches any characters,\nincluding `/`).",
+          "examples": [
+            "junk/**"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skip": {
+          "type": "boolean"
+        },
+        "source_type": {
+          "default": null,
+          "description": "One of `note`, `web`, `video`, `document`, `other`.",
+          "examples": [
+            "note"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject_contains": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title_template": {
+          "default": null,
+          "description": "Title template; `{title}`, `{stem}`, `{filename}`, `{relpath}`,\n`{ext}` are substituted.",
+          "examples": [
+            "Doc: {title}"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ServerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "default": null,
+          "description": "Bearer token. `${VAR}` expands from the environment.",
+          "examples": [
+            "${MEM2_API_KEY}"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_env": {
+          "default": null,
+          "description": "Environment variable holding the bearer token (wins over `token`).",
+          "examples": [
+            "MEM2_API_KEY"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "examples": [
+            "http://127.0.0.1:8799"
+          ],
+          "format": "uri",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Environment variable holding a YouTube Data API v3 key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channel_id": {
+          "default": null,
+          "description": "YouTube Data API: channel id (`UC…`) whose uploads to poll.",
+          "examples": [
+            "UCxxxxxxxxxxxxxxxxxxxxxx"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetch_article": {
+          "default": null,
+          "description": "RSS: fetch the article page for each new item instead of keeping the\nfeed's own (often truncated) summary (default false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fetch_transcripts": {
+          "default": null,
+          "description": "YouTube (Takeout/API): also fetch each video's published subtitles\nwith the configured yt-dlp tool (default false; history imports as\nmetadata only, which is usually all a history import needs).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "host": {
+          "default": null,
+          "description": "IMAP host. `tls: false` for a plaintext 143-style server.",
+          "examples": [
+            "imap.example.org"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id_prefix": {
+          "default": null,
+          "description": "Folder sources: `external_id` prefix namespace (default `file`).\nVaults use `vault` so renames keep note identity semantics explicit.",
+          "examples": [
+            "vault"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interval_secs": {
+          "default": null,
+          "description": "Per-source poll interval in seconds; overrides the global one.",
+          "examples": [
+            3600
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mailbox": {
+          "default": null,
+          "description": "IMAP mailbox name, default `INBOX`.",
+          "examples": [
+            "INBOX"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_per_poll": {
+          "default": null,
+          "description": "IMAP: newest messages to import on the first poll and the most to\nimport per poll afterwards (default 50).",
+          "examples": [
+            50
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "description": "Label used in logs and as the `external_id` namespace. Defaults to\n`<type>-<n>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "default": null,
+          "description": "`${VAR}` expands from the environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password_env": {
+          "default": null,
+          "description": "Environment variable holding the IMAP password (wins over `password`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "Local directory (folder/maildir) or local feed file (rss).",
+          "examples": [
+            "~/Documents/MyVault"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pdf_passwords": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "PDF passwords by glob: entries whose glob matches the file's\nsource-relative path (folder) or attachment filename (mail) are\ntried in key order when a PDF is encrypted.",
+          "examples": [
+            {
+              "bank/*.pdf": "hunter2"
+            }
+          ],
+          "type": "object"
+        },
+        "port": {
+          "default": null,
+          "examples": [
+            993
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "post_capture": {
+          "default": null,
+          "description": "Per-source post-capture hook, overrides `tools.commands.post_capture`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pre_extract": {
+          "default": null,
+          "description": "Per-source pre-extract hook (temp copy), overrides `tools.commands.pre_extract`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recursive": {
+          "default": null,
+          "description": "Recurse into subdirectories (default true; maildir discovery is\nstructural and ignores this).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rules": {
+          "default": [],
+          "description": "Consumption rules applied to this source's documents (see\n`RuleConfig`). Rules are evaluated in order; the first matching\n`skip` drops the document.",
+          "items": {
+            "$ref": "#/$defs/RuleConfig"
+          },
+          "type": "array"
+        },
+        "tls": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "transcribe": {
+          "default": null,
+          "description": "RSS/podcast: when an episode has no published transcript, download\nits audio enclosure and transcribe it locally (default false).\nFolder audio transcribes whenever a Whisper tool is configured.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/SourceKind"
+        },
+        "url": {
+          "default": null,
+          "description": "Feed URL (rss).",
+          "examples": [
+            "https://example.org/feed.xml"
+          ],
+          "format": "uri",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "default": null,
+          "examples": [
+            "you@example.org"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "SourceKind": {
+      "oneOf": [
+        {
+          "const": "folder",
+          "description": "Any mix of PDFs, EPUBs, DOCX, Markdown, text, HTML, chat exports,\nbookmark exports, images (OCR) and audio (Whisper) under `path`.",
+          "type": "string"
+        },
+        {
+          "const": "maildir",
+          "description": "A maildir tree (`<root>/{cur,new}/…` messages) or a folder of `.eml`.",
+          "type": "string"
+        },
+        {
+          "const": "rss",
+          "description": "An RSS/Atom/podcast feed at `url` (or a local feed file at `path`).",
+          "type": "string"
+        },
+        {
+          "const": "imap",
+          "description": "An IMAP mailbox polled by UID.",
+          "type": "string"
+        },
+        {
+          "const": "youtube_takeout",
+          "description": "A YouTube Takeout watch-history export: a `watch-history.json`/`.html`\nfile, or a directory containing them (e.g. the Takeout folder).",
+          "type": "string"
+        },
+        {
+          "const": "youtube_api",
+          "description": "A YouTube channel's uploads via the Data API v3 (`channel_id`,\n`api_key_env`). The Data API has no watch-history endpoint; history\ncomes from Takeout above.",
+          "type": "string"
+        }
+      ]
+    },
+    "SttConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Environment variable holding the API key (default `OPENAI_API_KEY`).",
+          "examples": [
+            "OPENAI_API_KEY"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chunk_mb": {
+          "default": null,
+          "description": "Chunk size cap in MiB when segmenting audio over the API upload\nlimit (max 25). Combined with `chunk_secs`: the effective segment\nlength is whichever cap hits first. With neither set, defaults\nto 20 MiB.",
+          "examples": [
+            20
+          ],
+          "format": "uint64",
+          "maximum": 25,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "chunk_secs": {
+          "default": null,
+          "description": "Chunk duration cap in seconds. Combined with `chunk_mb` by\nminimum; with neither set, defaults apply via `chunk_mb`.",
+          "examples": [
+            600
+          ],
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "language": {
+          "default": null,
+          "examples": [
+            "en"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "default": null,
+          "description": "Model id (default `whisper-1`).",
+          "examples": [
+            "whisper-1"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "description": "Endpoint URL, e.g. `https://api.openai.com/v1/audio/transcriptions`.",
+          "examples": [
+            "https://api.openai.com/v1/audio/transcriptions"
+          ],
+          "format": "uri",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ToolsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Capability commands by task name (`extract_pdf_text`, `ocr_image`,\n`ocr_pdf`, `render_pdf_pages`, `transcribe`, `fetch_subtitles`,\n`download_audio`, `extract_audio`, `extract_subtitles`,\n`segment_audio`, `prepare_pdf`, `pre_extract`,\n`post_capture`). The value is any command performing that task;\nabsent capability = feature unavailable.",
+          "examples": [
+            {
+              "transcribe": "faster-whisper {file}"
+            }
+          ],
+          "type": "object"
+        },
+        "ocr_below_chars": {
+          "default": null,
+          "description": "Below this many extracted characters a PDF is treated as a scan and\nOCR'd when an OCR tool is available (default 300).",
+          "examples": [
+            300
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ocr_mode": {
+          "default": null,
+          "description": "`auto` (default): OCR only pages/documents with little embedded text.\n`force`: always OCR PDFs. `skip`: never OCR PDFs (images still OCR).",
+          "examples": [
+            "auto"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stt": {
+          "$ref": "#/$defs/SttConfig",
+          "description": "Speech-to-text API (OpenAI-compatible `POST\n/audio/transcriptions`, multipart upload). Explicit opt-in only —\nnever auto-detected from the environment. When `url` is set, tried\nbefore the local Whisper template; failures fall back to it."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The whole collector configuration.",
+  "properties": {
+    "interval_secs": {
+      "default": null,
+      "description": "Default poll interval for every source, in seconds (default 300).",
+      "examples": [
+        300
+      ],
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "server": {
+      "$ref": "#/$defs/ServerConfig",
+      "description": "Where captures go. Defaults: `http://127.0.0.1:8799`, token from\n`MEM2_API_KEY`/`MEM2_TOKEN`."
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceConfig"
+      },
+      "type": "array"
+    },
+    "state_file": {
+      "default": null,
+      "description": "Local state file: per-file hashes so unchanged files (and their\nOCR/Whisper runs) are skipped on later polls. Relative paths resolve\nagainst the config file's directory. Default:\n`<config-dir>/mem2-collect.state.json`.",
+      "examples": [
+        "./mem2-collect.state.json"
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tools": {
+      "$ref": "#/$defs/ToolsConfig",
+      "description": "External text-extraction tools. Each is a command template; `{file}`,\n`{dir}` and `{stem}` are substituted per run. Nothing is\nauto-detected: a capability exists only when configured in the\n`commands` map."
+    }
+  },
+  "title": "Config",
+  "type": "object"
+}

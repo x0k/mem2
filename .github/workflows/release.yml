@@ -96,6 +96,7 @@ jobs:
           name="mem2-${version}-${target}"
           mkdir -p "dist/${name}"
           cp "target/${target}/release/mem2" "dist/${name}/"
+          cp "target/${target}/release/mem2-collect" "dist/${name}/"
           cp README.md LICENSE "dist/${name}/"
           tar -C "dist/${name}" -czf "dist/${name}.tar.gz" .
           rm -rf "dist/${name}"
@@ -171,8 +172,9 @@ jobs:
           if-no-files-found: error
 
   docker:
-    # The image only assembles what the binaries job built, so it waits for both
-    # targets instead of compiling mem2 again for each platform under QEMU.
+    # The images only assemble what the binaries job built, so they wait for both
+    # targets instead of compiling mem2/mem2-collect again for each platform under QEMU.
+    # Publishes ghcr.io/<repo> (server) and ghcr.io/<repo>-collect (collector).
     needs: [version, binaries]
     runs-on: ubuntu-latest
     permissions:
@@ -195,6 +197,12 @@ jobs:
           tar -xzf artifacts/mem2-aarch64-unknown-linux-gnu/*.tar.gz \
             -C docker/release/linux/arm64 ./mem2
           ls -l docker/release/linux/*/mem2
+          mkdir -p docker/release-collect/linux/amd64 docker/release-collect/linux/arm64
+          tar -xzf artifacts/mem2-x86_64-unknown-linux-gnu/*.tar.gz \
+            -C docker/release-collect/linux/amd64 ./mem2-collect
+          tar -xzf artifacts/mem2-aarch64-unknown-linux-gnu/*.tar.gz \
+            -C docker/release-collect/linux/arm64 ./mem2-collect
+          ls -l docker/release-collect/linux/*/mem2-collect
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # Do not cache the buildx binary as a workflow artifact: the release
@@ -222,6 +230,44 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+      - id: meta-collect
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}-collect
+          tags: |
+            type=semver,pattern={{version}},value=v${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ needs.version.outputs.version }},enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=semver,pattern={{major}},value=v${{ needs.version.outputs.version }},enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=raw,value=full,enable=${{ !contains(needs.version.outputs.version, '-') }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: collector/Dockerfile
+          target: runtime-prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-collect.outputs.tags }}
+          labels: ${{ steps.meta-collect.outputs.labels }}
+          sbom: true
+      - id: meta-collect-lite
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}-collect
+          tags: |
+            type=semver,pattern={{version}}-lite,value=v${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}}-lite,value=v${{ needs.version.outputs.version }},enable=${{ !contains(needs.version.outputs.version, '-') }}
+            type=raw,value=lite,enable=${{ !contains(needs.version.outputs.version, '-') }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: collector/Dockerfile
+          target: runtime-lite-prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-collect-lite.outputs.tags }}
+          labels: ${{ steps.meta-collect-lite.outputs.labels }}
           sbom: true
 
   release:

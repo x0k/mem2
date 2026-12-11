@@ -34,15 +34,21 @@ RUN apt-get update \
 # so only the mem2 crate itself is rebuilt when the code changes.
 COPY Cargo.toml Cargo.lock ./
 COPY server/Cargo.toml ./server/Cargo.toml
+COPY collector/Cargo.toml ./collector/Cargo.toml
 COPY urlcanon/Cargo.toml ./urlcanon/Cargo.toml
 COPY urlcanon/src ./urlcanon/src
-RUN mkdir -p server/src \
+RUN mkdir -p server/src collector/src \
     && printf 'fn main() {}\n' > server/src/main.rs \
+    && printf 'fn main() {}\n' > collector/src/main.rs \
+    && printf '' > collector/src/lib.rs \
     && cargo build --release --locked --bin mem2 \
-    && rm -rf server/src
+    && rm -rf server/src collector/src
 
 COPY server/build.rs ./server/
 COPY server/src ./server/src
+# Workspace member manifests must exist for Cargo to resolve the server
+# build; the collector sources themselves are not compiled into this image.
+COPY collector/src ./collector/src
 # build.rs embeds this directory with include_bytes!, so the SPA must exist
 # before the real (non-stub) Cargo build below.
 COPY --from=web /src/web/dist ./web/dist

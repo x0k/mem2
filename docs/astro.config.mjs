@@ -57,6 +57,7 @@ export default defineConfig({
           items: [
             { label: "Settings & API keys", slug: "settings" },
             { label: "From scripts", slug: "scripts" },
+            { label: "Files, mail & feeds", slug: "collector" },
             { label: "Backup & upgrades", slug: "backup" },
             { label: "Changelog", slug: "changelog" },
             { label: "Troubleshooting", slug: "troubleshooting" },
