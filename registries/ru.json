@@ -46,6 +46,8 @@
   "Social and messaging": [
     { "hostname": "vk.com" },
     { "hostname": "*.vk.com" },
+    { "hostname": "vk.ru" },
+    { "hostname": "*.vk.ru" },
     { "hostname": "ok.ru" },
     { "hostname": "*.ok.ru" },
     { "hostname": "odnoklassniki.ru" },
