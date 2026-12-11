@@ -5,7 +5,10 @@
 # they drift. Cargo.lock is updated through its `mem2` package entry. The JSON
 # files use a regex rather than a plain path: rewriting them as JSON drops the
 # trailing newline, which fails `format:check`. The extension manifest and
-# flake.nix are regexes for the same reason.
+# flake.nix are regexes for the same reason. `server/openapi.json` is a regex
+# entry too: it is the generated OpenAPI document, whose `info.version` is
+# the crate version, so `PrepareRelease` must rewrite it with every other
+# manifest or the drift test in the rust workflow fails on every release PR.
 
 [package]
 versioned_files = [
@@ -15,6 +18,7 @@ versioned_files = [
   { path = "extension/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "ui/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  { path = "server/openapi.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "server/Cargo.toml",
   "urlcanon/Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },

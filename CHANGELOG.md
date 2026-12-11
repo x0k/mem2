@@ -2,6 +2,118 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.1.1 (2026-12-11)
+
+### Features
+
+#### Categorization job, category retention node, and category search filter
+
+A background `categorize` job now labels prose documents with the three fixed questions the decisions proxy can answer in one call: `topic` (technology, science, health, money, culture, other), `durability` (evergreen, ephemeral) and `language`. Labels live in the new `document_category` table (schema v16, which also queues a job for every existing prose document still at `full`), survive every storage tier, and are replaced when a recapture refreshes the body. The vocabulary is owned by the server — this deliberately does not restore the retired per-user taxonomy, whose editable kinds forked labels per account and orphaned stored rows whenever the taxonomy changed.
+
+The labels feed two decisions. The Retention graph gains a `category` node (`categoryKind` + `categoryLabels`, `match`/`else` like the domain and source nodes), and a graph containing one waits while a document's categorize job is still pending instead of branching on missing labels; the labels also ride along in every model node's state. Search and document listing gain a repeatable `?category=kind:label` filter (OR within a kind, AND across kinds), and hits and documents return `categories` for display as chips next to the source and domain.
+
+Categorization is on by default when `OPENAI_API_KEY` is set, tunable with `MEM2_CATEGORIZE`, `MEM2_CATEGORIZE_MAX_CHARS` and `MEM2_CATEGORIZE_TIMEOUT_SECS`, and never blocks capture or search: without a key documents stay uncategorized and a `category` node only ever sees its `else` edge.
+
+_By [@x0k](https://github.com/x0k) in [#30](https://github.com/x0k/mem2/pull/30) ([`84be35f`](https://github.com/x0k/mem2/commit/84be35f))._
+
+#### Discover on the search page
+
+Web discovery moves from its own `/discover` page onto the search page: the separate route and navigation entry are gone, and the search box now drives both lists. A three-state icon toggle (off / below / two columns, persisted in `localStorage`, off by default) controls it — off runs no web search, below lists web results after the memory cards, and two columns puts them beside the cards once a query exists (before that the memory list keeps the full width instead of sitting next to an empty column). Capturing a web result refreshes the memory list so the new document appears immediately; the `POST /discover` API itself is unchanged.
+
+The search mode selector becomes a three-state icon toggle as well (blend / type / sparkles for hybrid / text / semantic), and the whole search block is laid out as labelled rows: the search field (caption, input, help text as the placeholder), then one filters row with the toggles, the source/domain/ date fields and an icon-only clear button. There is no panel title and no filters caption or divider.
+
+`POST /search` (and `GET /search`) responses now carry `counts: {text, semantic, both}` — `total` split by which leg(s) found each hit, counted over the full answer set before paging. The results summary shows the split when more than one kind is present (e.g. hybrid) instead of the redundant mode name, and hit cards show similarity (`both · 87%`) alongside the match kind during search.
+
+_By [@x0k](https://github.com/x0k) in [#33](https://github.com/x0k/mem2/pull/33) ([`a652078`](https://github.com/x0k/mem2/commit/a652078))._
+
+#### Encounter review and consolidation
+
+Capture now records an **encounter** rather than assuming every page is worth archiving forever. A document keeps its full body and is due for review immediately; on the next pass, a consolidation worker asks the user's retention policy whether to keep it. A document is never reduced without a summary, and never moved to a tier that would leave it with no searchable surface; if either is missing the worker retries later.
+
+The policy is a small graph stored per user and edited on a new **Retention** page. Nodes branch on the captured domain, URL path, source type, readability numbers reported at capture, encounter count, or age since the first or last capture, or ask the decision model one closed question (`keep`, `demote`, `unsure`). A `settle` terminal settles at `semantic` (keeping gist, chunks and vectors) or at `stub` (discarding chunks and vectors too); a `defer` keeps the text for another review after a set number of days. There is no separate keep terminal — a long `defer` holds text at `full`. A model node chooses what the model may see: metadata only, metadata plus the gist, or metadata, gist and a capped excerpt. The built-in default holds verbatim captures with a long defer and otherwise runs `entry → age(last capture, 7 days) → demote`, with `else → defer(7 days)` and no model calls: age is the only retention gate, so there is no separate holding period for the server and the graph to disagree about. A row reviewed early keeps its text. A model failure or unavailable model keeps the text without following the `unsure` edge; only a genuine `unsure` answer follows it, and an unwired `unsure` keeps the text. Reset returns to the default; the graph is available at `GET`/`PUT`/`DELETE /consolidation`.
+
+Re-encounters are counted: `seen_count` and `last_seen_at` are updated by a duplicate capture or an in-place refresh, and every capture marks the row due again, so a page still in use is not downscaled mid-use. The count is not the default retention signal — the graph ignores it unless a `visits` node opts in — and there is no client-reported attention API.
+
+Consolidation is on by default and can be tuned with `MEM2_CONSOLIDATION`, `MEM2_CONSOLIDATE_INTERVAL_SECS` and `MEM2_CONSOLIDATE_RETRY_SECS`.
+
+The extension groups repeated visits to the same page into one encounter bucket: visits closer together than **New encounter after** capture once, and every visit inside the bucket refreshes it so an open or frequently reloaded page stays in the same encounter.
+
+This release removes the features that competed with that model: tagging and the per-user taxonomy, the previous automatic age-based retention rules, the `archived` tier and its manual tier-change route. The ladder is now `full -> semantic -> stub`, moved only by consolidation; deletion remains the explicit control. `MEM2_TAGGING`, `MEM2_TAG_*`, `MEM2_TOPICS` and `MEM2_RETENTION_INTERVAL_SECS` are gone.
+
+Schema v10 adds `document.seen_count`, `document.last_seen_at` and `document.consolidate_after` (and the `document_event` table). Existing documents start with `seen_count = 1`, `last_seen_at = captured_at` and no pending review, so no existing memory is consolidated until it is captured again. Schema v11 restores former `archived` rows to `full` and drops the tag and retention tables and columns. Schema v12 removes the unused `document_event` table, v13 adds `consolidation_policy`, and v14 stores the capture-time readability numbers (`quality_root`, `quality_chars`, `quality_link_density`, `quality_paragraphs`) that extension captures now send with each page; captures without them read as not readable in the graph. Schema v15 gives every user a stored `consolidation_policy` row seeded with the default graph (resetting writes the default back instead of deleting the row), so the API no longer needs a `custom` flag to say where a graph came from.
+
+_By [@x0k](https://github.com/x0k) in [#27](https://github.com/x0k/mem2/pull/27) ([`29a2b98`](https://github.com/x0k/mem2/commit/29a2b98))._
+
+#### English/Russian language setting in the web app and the extension
+
+Both UIs gain an EN/RU language switch next to the theme control (web app header, extension popup header and options header), remembered per browser profile and detected from the browser's preferred language on first use. The web app uses Paraglide JS v3 (ICU message format) with a stored-preference strategy — the SPA is client-rendered inside the Rust binary, so there are no localized URLs: switching persists the choice (`localStorage`, mirrored to a cookie) and reloads the same page in the new language. The extension compiles its own Paraglide catalog for the popup and options pages and switches in place: the locale lives in `chrome.storage.local` (deliberately outside the synced settings backup, like the theme), and an overwritten `getLocale()` reading the shared `localeManager` state re-renders every message without a reload.
+
+The shared `mem2-ui` package carries a `localeManager` next to the theme manager plus a `LanguageToggle`, and a `SegmentedControl` base component (bindable value, radiogroup keyboard support) that now backs the theme/language toggles, the web search filter groups, and the popup's per-site Allow/Block rules; the few strings the shared components render themselves (theme names, dismiss, loading) come from a small dictionary there, and the page-injected highlighter toolbar receives its localized strings from the worker as injection arguments. Catalogs live in `web/messages/` (342 messages) and `extension/messages/` (290 messages); `compile:i18n` regenerates the git-ignored output before typecheck/test, and `check:i18n` (inlang check) runs as part of both packages' `verify`.
+
+Strings composed outside the page bundles — the extension worker's diagnostic reasons/errors and server API messages — remain English; everything the pages render around them is localized.
+
+_By [@x0k](https://github.com/x0k) in [#35](https://github.com/x0k/mem2/pull/35) ([`1eb2e9f`](https://github.com/x0k/mem2/commit/1eb2e9f))._
+
+#### Light theme with a System/Light/Dark switch
+
+The web app and the browser extension (popup and options pages) gain a light theme alongside the existing dark one, selectable from a new System / Light / Dark segmented control in the app header, the extension popup header and the options header. "System" — the default — follows the operating system's `prefers-color-scheme` setting live; an explicit Light or Dark choice overrides it and is remembered per browser profile (`localStorage` on the web, `chrome.storage.local` in the extension, deliberately outside the synced settings backup).
+
+The shared `mem2-ui` package carries the feature: `tokens.css` grew a light palette reached through a `data-theme` attribute plus the media query, a reactive `themeManager` (`theme.svelte.ts`) owns the preference and derives the resolved theme from the OS via Svelte's `MediaQuery`, and `ThemeToggle` renders the control. Each app injects only its persistence adapter. The choice is stamped before first paint (a blocking inline script in the web shell; the extension entries load it before mounting), and the two graph editors, node accents, the highlighter toolbar and the server's placeholder page were tokenised so nothing stays hard-coded to the dark palette.
+
+_By [@x0k](https://github.com/x0k) in [#34](https://github.com/x0k/mem2/pull/34) ([`9ed9f54`](https://github.com/x0k/mem2/commit/9ed9f54))._
+
+#### OpenAPI schema, and the retention node as a tagged union
+
+`GET /openapi.json` now serves an OpenAPI 3 document generated from the router and its DTOs (committed as `server/openapi.json`, with a test that fails when the two drift; regenerate with `cargo run -q -p mem2 --bin openapi > server/openapi.json`). It covers every route with request/response shapes, the uniform error body, and the three auth modes plus the session CSRF header as security schemes. The web UI's and the browser extension's clients are generated from it with Hey API (`pnpm --filter mem2-web run generate:api`, `pnpm --filter mem2-extension run generate:api`), replacing the hand-maintained wire mirrors and raw `fetch` call sites. Each client keeps its own transport semantics (session CSRF injection and one rotated-token retry in the web UI; per-settings server URL and bearer key, and degrade-on-failure, in the extension).
+
+The retention graph's `Node` is remodelled from one flat struct into a tagged union on `kind`: each variant (in Rust and in the editor's `PolicyNode`) carries only the fields its condition reads, which is also how the OpenAPI schema and a retried save now serialise it. Stored graphs in the former flat format still parse — undeclared fields are ignored — and are rewritten in the tagged form on the next save; `version` stays 1.
+
+Two wire tightenings ride along: `POST /documents` now rejects an unknown `processing` value at parse time (still a 400) instead of after validation, and `/decide`'s `decision` is a closed `keep|skip|unsure` enum in the schema (the JSON values are unchanged).
+
+_By [@x0k](https://github.com/x0k) in [#36](https://github.com/x0k/mem2/pull/36) ([`9bc1e6f`](https://github.com/x0k/mem2/commit/9bc1e6f))._
+
+#### Related documents on the document page
+
+`GET /documents/{id}/related` returns the caller's documents closest to the given one by chunk embedding, closest first (`limit` default 5, max 20). The queries are the document's own stored chunk vectors — no embedding-endpoint call — grouped by document and scored by the closest chunk pair, kept only within cosine distance 0.7. Long documents contribute at most 16 evenly spaced chunk vectors as queries. A document with no embedded chunks (`verbatim`, `stub`, or still waiting for the embedding worker) answers with an empty list; a `semantic`-tier document still relates through its surviving vectors.
+
+The document page shows the result as a "Related memories" section using the search result card, now extracted from `PagedList` as the shared `MemoryCard` component (filter chips stay interactive only where callbacks are passed; related cards show a similarity badge instead of the search matched-kind pill).
+
+Semantic-only search hits and related hits now carry the matching chunk's full text as their snippet instead of a 320-character preview with a trailing marker; display shortening is the client's job (`line-clamp` in the card, whose snippet mapping also collapses paragraph whitespace so previews cannot render a blank line and a lone ellipsis).
+
+The stub-tier copy no longer claims a gist always remains: a document settled to `stub` before its summary job ran has none, and the page now says so. Tier pills are neutral-styled (no warn/err color encoding by variant), and the source-type and tier pills carry uniform category icons.
+
+_By [@x0k](https://github.com/x0k) in [#31](https://github.com/x0k/mem2/pull/31) ([`ce6aa38`](https://github.com/x0k/mem2/commit/ce6aa38))._
+
+#### Remove document node in the retention graph
+
+The Retention graph gains a `remove` terminal node — **Remove document** in the editor's Outcomes group — beside `settle` and `defer`. Wiring a branch to it deletes the matched document entirely: the row itself, its body, chunks, vectors and gist, through the same delete path as an explicit `DELETE /documents/{id}`. It is the stronger sibling of a `stub` settle (which keeps title, URL and gist): where the stub forgets the text but remembers the source, `remove` forgets the source too — for example, ephemeral-category captures past an age gate, or a domain the archive no longer wants at all.
+
+Removal is the explicit forget, so unlike a settle it is not gated on the gist/vector safety rules: a document with no summary yet or incomplete embeddings is still removed, because nothing is left for a missing gist to make invisible. The delete is seq-guarded against the worker's claimed snapshot (like a tier move), so a re-capture between claim and decision is never deleted on stale evidence. Chunkless verbatim captures never reach the graph — internal payloads such as the extension's synced settings stay exactly as captured — so they cannot be removed this way; delete those explicitly. The server validates and evaluates the new kind (`remove`, a terminal with no outputs) and the editor mirrors it, including a permanent-and-irreversible warning in the node inspector.
+
+_By [@x0k](https://github.com/x0k) in [#32](https://github.com/x0k/mem2/pull/32) ([`facebb0`](https://github.com/x0k/mem2/commit/facebb0))._
+
+#### Reset deferred reviews from the Danger zone
+
+The Account page's Danger zone gains a "Reset deferred reviews" action next to "Delete all memories". It calls the new session-only `POST /consolidation/reset-reviews`, which sets every deferred document's `consolidate_after` deadline to now, so the consolidation worker reviews them on its next pass instead of waiting out a long defer. Documents that have already settled are not pulled back into the review queue, and the response reports how many reviews were reset.
+
+_By [@x0k](https://github.com/x0k) in [#29](https://github.com/x0k/mem2/pull/29) ([`8a901d7`](https://github.com/x0k/mem2/commit/8a901d7))._
+
+#### Shared UI components for web and extension
+
+The web UI and the browser extension now share one component library, the new `mem2-ui` workspace package in `ui/`. It holds the design tokens and the components both surfaces need — `Button`, `Badge`, `Alert`, `Panel`, `PanelHead`, `Field`, `Switch`, `Spinner`, `IconButton`, `Toast` and the graph-editor node card (`FlowNode`) — styled with Tailwind utilities over a single shared palette, and packaged with `@sveltejs/package` so each app imports generated types from `dist/`.
+
+Both graph editors (the extension capture pipeline and the web retention policy) now render their nodes through the same `FlowNode` card, differing only in node kinds, labels and accent colours. The extension's options page and popup were rebuilt on the shared buttons, fields, switches and alerts, replacing their duplicated local styles, and the web app's local primitive components were deleted in favour of the shared ones. The extension build gains Tailwind for its pages so the shared components render identically in both places.
+
+_By [@x0k](https://github.com/x0k) in [#29](https://github.com/x0k/mem2/pull/29) ([`8a901d7`](https://github.com/x0k/mem2/commit/8a901d7))._
+
+### Fixes
+
+#### Documentation rewritten for end users
+
+The docs site is rebuilt around using mem2 — getting started, capturing, searching, retention, settings and API keys, scripts, backup and upgrades, troubleshooting, and a changelog page rendered from `CHANGELOG.md` — replacing the developer-oriented architecture, API, benchmark, configuration, deployment, development, and releases pages. The site logo now appears in the header and splash hero, internal links use the constant `/mem2` base in dev and production, and the `starlight-links-validator` and `starlight-llms-txt` plugins validate links and publish `llms.txt` files. The root and browser extension READMEs are shortened to match.
+
+_By [@x0k](https://github.com/x0k) in [#37](https://github.com/x0k/mem2/pull/37) ([`f6b8f19`](https://github.com/x0k/mem2/commit/f6b8f19))._
+
 ## 0.1.0 (2026-12-08)
 
 ### Breaking Changes
