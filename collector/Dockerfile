@@ -12,7 +12,7 @@
 # (state_file in the config should point at /state/mem2-collect.state.json;
 # host networking so it can reach a loopback mem2 server and IMAP/feeds.)
 
-FROM rust:1.95-slim-bookworm AS build
+FROM rust:1.99-slim-trixie AS build
 WORKDIR /src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
@@ -45,13 +45,13 @@ RUN touch collector/src/*.rs \
 #           OCR/transcription/yt-dlp capabilities are unavailable unless
 #           you mount your own binaries and configure them.
 #   full  — (default) lite plus poppler/tesseract/ocrmypdf/qpdf/ffmpeg
-#           and the pinned standalone yt-dlp binary (bookworm's apt
+#           and the pinned standalone yt-dlp binary (trixie's apt
 #           yt-dlp is years stale and cannot extract current formats).
 #           Capabilities still must be configured explicitly; nothing is
 #           auto-detected.
 # Each variant has source-built and prebuilt (release-binary) stages so
 # the locally built and published images cannot drift.
-FROM debian:bookworm-slim AS runtime-lite-base
+FROM debian:trixie-slim AS runtime-lite-base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -67,7 +67,7 @@ COPY --chown=10001:10001 docker/release-collect/linux/${TARGETARCH}/mem2-collect
 FROM runtime-lite-base AS runtime-lite-source
 COPY --from=build /src/target/release/mem2-collect /usr/local/bin/mem2-collect
 
-FROM debian:bookworm-slim AS runtime-full-base
+FROM debian:trixie-slim AS runtime-full-base
 ARG YTDLP_VERSION=2026.12.06
 ARG YTDLP_SHA256_AMD64=babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046
 ARG YTDLP_SHA256_ARM64=08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31

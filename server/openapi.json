@@ -115,22 +115,22 @@
           "processing": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Processing",
                 "description": "`prose` (default) or `verbatim`. Verbatim requires `external_id`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "quality": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CaptureQuality",
                 "description": "Readability numbers computed by the capturing client, when it has them\n(the extension's generic extractor). Absent for notes and API captures."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -428,10 +428,10 @@
           "quality": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/DecideQuality"
               },
               {
-                "$ref": "#/components/schemas/DecideQuality"
+                "type": "null"
               }
             ]
           },
@@ -886,11 +886,11 @@
           "counts": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Counts",
                 "description": "`None` when the store could not be read."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1887,7 +1887,7 @@
       "name": "MIT"
     },
     "title": "mem2 API",
-    "version": "0.1.1"
+    "version": "1"
   },
   "openapi": "3.1.0",
   "paths": {

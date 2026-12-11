@@ -177,10 +177,10 @@ pub fn prepare(cfg: &Config, req: &Request) -> Result<Prepared> {
     // outside [0, 1] is a client bug worth naming, counts saturate at i64,
     // and the root label is capped like the title.
     let quality = req.quality.clone().unwrap_or_default();
-    if let Some(density) = quality.link_density {
-        if !density.is_finite() || !(0.0..=1.0).contains(&density) {
-            return Err(CaptureError::BadQuality.into());
-        }
+    if let Some(density) = quality.link_density
+        && (!density.is_finite() || !(0.0..=1.0).contains(&density))
+    {
+        return Err(CaptureError::BadQuality.into());
     }
     let quality_chars = quality.chars.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     let quality_paragraphs = quality
@@ -302,85 +302,30 @@ pub fn capture(
 
     // 1. Idempotency first: a replay must be cheap and exact, and it must not
     //    depend on whether the content also happens to match something else.
-    if let Some(key) = prepared.idempotency_key.as_deref() {
-        if let Some(hit) = store::find_idempotent(&tx, user_id, key)? {
-            let mut result = match hit.result {
-                Some(result) => result,
-                None => stored_result(&tx, user_id, &hit.document_id, MatchedBy::IdempotencyKey)?,
-            };
-            // The document was originally created some other way, but this request
-            // was answered from the key alone — which is what `matched_by` describes.
-            result.matched_by = MatchedBy::IdempotencyKey;
-            tx.commit().context("commit idempotent replay")?;
-            return Ok(CaptureOutcome {
-                result,
-                chunks: Vec::new(),
-            });
-        }
+    if let Some(key) = prepared.idempotency_key.as_deref()
+        && let Some(hit) = store::find_idempotent(&tx, user_id, key)?
+    {
+        let mut result = match hit.result {
+            Some(result) => result,
+            None => stored_result(&tx, user_id, &hit.document_id, MatchedBy::IdempotencyKey)?,
+        };
+        // The document was originally created some other way, but this request
+        // was answered from the key alone — which is what `matched_by` describes.
+        result.matched_by = MatchedBy::IdempotencyKey;
+        tx.commit().context("commit idempotent replay")?;
+        return Ok(CaptureOutcome {
+            result,
+            chunks: Vec::new(),
+        });
     }
 
     // 2. A keyed capture owns exactly one document. Same key, same body means a
     //    duplicate; same key, new body refreshes that row in place. Keyed captures
     //    never consult the content hash, so two keys may hold identical text.
-    if let Some(external_id) = prepared.external_id.as_deref() {
-        if let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
-        {
-            if stored_hash == prepared.body_hash {
-                store::mark_seen(
-                    &tx,
-                    &id,
-                    &consolidate_after,
-                    prepared.quality_root.as_deref(),
-                    prepared.quality_chars,
-                    prepared.quality_link_density,
-                    prepared.quality_paragraphs,
-                )?;
-                let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
-                finish_idempotency(&tx, user_id, prepared, &result)?;
-                tx.commit().context("commit keyed duplicate")?;
-                return Ok(CaptureOutcome {
-                    result,
-                    chunks: Vec::new(),
-                });
-            }
-
-            let chunks = prepared.chunks(cfg)?;
-            // The replacement owns a new `seq`, so everything the previous capture
-            // wrote under the old one — the FTS row, the chunk rows, their vectors —
-            // is dropped here rather than re-keyed: a stale vector would answer
-            // queries from text the document no longer contains. `refresh_embedded_count`
-            // does not need to run: it counts `chunk` rows, all of which are gone.
-            store::delete_document_rows(&tx, &id, seq)?;
-            let new_seq = store::next_seq(&tx)?;
-            store::insert_rows(
-                &tx,
-                &id,
-                new_seq,
-                &prepared.doc(user_id, Some(&consolidate_after)),
-                &chunks,
-            )?;
-
-            let result = CaptureResult {
-                id: id.clone(),
-                seq: new_seq,
-                status: "updated".into(),
-                chunk_count: chunks.len(),
-                word_count: prepared.word_count(),
-                duplicate: false,
-                matched_by: MatchedBy::ExternalId,
-                embedded: chunks.is_empty(),
-            };
-            finish_idempotency(&tx, user_id, prepared, &result)?;
-            tx.commit().context("commit keyed update")?;
-            tracing::info!(id = %id, seq = new_seq, chunks = chunks.len(), "document updated");
-            return Ok(CaptureOutcome { result, chunks });
-        }
-    }
-
-    // 3. No key: the body hash is the identity. This namespace only ever contains
-    //    unkeyed captures, so it cannot collide with a keyed document.
-    if prepared.external_id.is_none() {
-        if let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)? {
+    if let Some(external_id) = prepared.external_id.as_deref()
+        && let Some((id, seq, stored_hash)) = store::find_by_external_id(&tx, user_id, external_id)?
+    {
+        if stored_hash == prepared.body_hash {
             store::mark_seen(
                 &tx,
                 &id,
@@ -390,14 +335,68 @@ pub fn capture(
                 prepared.quality_link_density,
                 prepared.quality_paragraphs,
             )?;
-            let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
+            let result = stored_result(&tx, user_id, &id, MatchedBy::ExternalId)?;
             finish_idempotency(&tx, user_id, prepared, &result)?;
-            tx.commit().context("commit duplicate capture")?;
+            tx.commit().context("commit keyed duplicate")?;
             return Ok(CaptureOutcome {
                 result,
                 chunks: Vec::new(),
             });
         }
+
+        let chunks = prepared.chunks(cfg)?;
+        // The replacement owns a new `seq`, so everything the previous capture
+        // wrote under the old one — the FTS row, the chunk rows, their vectors —
+        // is dropped here rather than re-keyed: a stale vector would answer
+        // queries from text the document no longer contains. `refresh_embedded_count`
+        // does not need to run: it counts `chunk` rows, all of which are gone.
+        store::delete_document_rows(&tx, &id, seq)?;
+        let new_seq = store::next_seq(&tx)?;
+        store::insert_rows(
+            &tx,
+            &id,
+            new_seq,
+            &prepared.doc(user_id, Some(&consolidate_after)),
+            &chunks,
+        )?;
+
+        let result = CaptureResult {
+            id: id.clone(),
+            seq: new_seq,
+            status: "updated".into(),
+            chunk_count: chunks.len(),
+            word_count: prepared.word_count(),
+            duplicate: false,
+            matched_by: MatchedBy::ExternalId,
+            embedded: chunks.is_empty(),
+        };
+        finish_idempotency(&tx, user_id, prepared, &result)?;
+        tx.commit().context("commit keyed update")?;
+        tracing::info!(id = %id, seq = new_seq, chunks = chunks.len(), "document updated");
+        return Ok(CaptureOutcome { result, chunks });
+    }
+
+    // 3. No key: the body hash is the identity. This namespace only ever contains
+    //    unkeyed captures, so it cannot collide with a keyed document.
+    if prepared.external_id.is_none()
+        && let Some((id, _seq)) = store::find_by_hash(&tx, user_id, &prepared.body_hash)?
+    {
+        store::mark_seen(
+            &tx,
+            &id,
+            &consolidate_after,
+            prepared.quality_root.as_deref(),
+            prepared.quality_chars,
+            prepared.quality_link_density,
+            prepared.quality_paragraphs,
+        )?;
+        let result = stored_result(&tx, user_id, &id, MatchedBy::ContentHash)?;
+        finish_idempotency(&tx, user_id, prepared, &result)?;
+        tx.commit().context("commit duplicate capture")?;
+        return Ok(CaptureOutcome {
+            result,
+            chunks: Vec::new(),
+        });
     }
 
     // 4. New memory.

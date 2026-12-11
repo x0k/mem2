@@ -47,10 +47,11 @@ fn telegram_text(value: &serde_json::Value) -> String {
                     serde_json::Value::Object(map) => {
                         if let Some(t) = map.get("text").and_then(|t| t.as_str()) {
                             out.push_str(t);
-                            if let Some(href) = map.get("href").and_then(|h| h.as_str()) {
-                                if !href.is_empty() && href != t {
-                                    out.push_str(&format!(" ({href})"));
-                                }
+                            if let Some(href) = map.get("href").and_then(|h| h.as_str())
+                                && !href.is_empty()
+                                && href != t
+                            {
+                                out.push_str(&format!(" ({href})"));
                             }
                         }
                     }
@@ -226,20 +227,19 @@ pub fn parse_netscape_bookmarks(html: &str) -> Vec<CapturedDoc> {
                     .as_bytes()
                     .get(1)
                     .is_some_and(|b| b.is_ascii_whitespace()))
+            && let Some(href) = attr_value(tag_raw, "href")
         {
-            if let Some(href) = attr_value(tag_raw, "href") {
-                let title_end = inner
-                    .to_ascii_lowercase()
-                    .find("</a>")
-                    .unwrap_or(inner.len());
-                let title = html_to_text(&inner[..title_end]);
-                let t = if title.is_empty() {
-                    href.clone()
-                } else {
-                    title
-                };
-                out.push(bookmark_doc(&t, &decode(&href), &folder_stack));
-            }
+            let title_end = inner
+                .to_ascii_lowercase()
+                .find("</a>")
+                .unwrap_or(inner.len());
+            let title = html_to_text(&inner[..title_end]);
+            let t = if title.is_empty() {
+                href.clone()
+            } else {
+                title
+            };
+            out.push(bookmark_doc(&t, &decode(&href), &folder_stack));
         }
         rest = inner;
     }

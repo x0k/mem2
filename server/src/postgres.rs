@@ -190,7 +190,8 @@ async fn apply_migration(
 ) -> Result<()> {
     match version {
         1 => {
-            sqlx::raw_sql(&schema_sql(expect.dim))
+            // schema_sql interpolates only `dim`, an i64 validated at startup.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(schema_sql(expect.dim)))
                 .execute(&mut **tx)
                 .await
                 .context("create postgres schema")?;
@@ -946,7 +947,10 @@ impl TextIndex for PostgresStore {
             next = index + 1
         ));
 
-        let mut statement = sqlx::query(&sql).bind(user_id).bind(&patterns);
+        // `sql` interpolates only $n placeholder indices; values are bound.
+        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(user_id)
+            .bind(&patterns);
         if let Some(value) = &req.filters.source_type {
             statement = statement.bind(value);
         }
@@ -1312,8 +1316,8 @@ impl Store for PostgresStore {
         let mut tx = self.pool.begin().await.context("begin capture")?;
         let consolidate_after = crate::time::now_iso();
 
-        if let Some(key) = prepared.idempotency_key.as_deref() {
-            if let Some((document_id, response)) = sqlx::query_as::<_, (String, String)>(
+        if let Some(key) = prepared.idempotency_key.as_deref()
+            && let Some((document_id, response)) = sqlx::query_as::<_, (String, String)>(
                 "SELECT document_id, response FROM idempotency WHERE user_id = $1 AND key = $2",
             )
             .bind(user_id)
@@ -1321,92 +1325,35 @@ impl Store for PostgresStore {
             .fetch_optional(&mut *tx)
             .await
             .context("look up idempotency key")?
-            {
-                let mut result =
-                    match serde_json::from_str::<crate::store::CaptureResult>(&response) {
-                        Ok(result) => result,
-                        Err(_) => {
-                            stored_result(
-                                &mut tx,
-                                user_id,
-                                &document_id,
-                                crate::store::MatchedBy::IdempotencyKey,
-                            )
-                            .await?
-                        }
-                    };
-                result.matched_by = crate::store::MatchedBy::IdempotencyKey;
-                tx.commit().await.context("commit idempotent replay")?;
-                return Ok(CaptureOutcome {
-                    result,
-                    chunks: Vec::new(),
-                });
-            }
-        }
-
-        if let Some(external_id) = prepared.external_id.as_deref() {
-            if let Some((id, _seq, stored_hash)) =
-                find_by_external_id(&mut tx, user_id, external_id).await?
-            {
-                if stored_hash == prepared.body_hash {
-                    mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
-                    let result =
-                        stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ExternalId)
-                            .await?;
-                    record_idempotency(
+        {
+            let mut result = match serde_json::from_str::<crate::store::CaptureResult>(&response) {
+                Ok(result) => result,
+                Err(_) => {
+                    stored_result(
                         &mut tx,
                         user_id,
-                        prepared.idempotency_key.as_deref(),
-                        &result,
+                        &document_id,
+                        crate::store::MatchedBy::IdempotencyKey,
                     )
-                    .await?;
-                    tx.commit().await.context("commit keyed duplicate")?;
-                    return Ok(CaptureOutcome {
-                        result,
-                        chunks: Vec::new(),
-                    });
+                    .await?
                 }
-
-                let chunks = prepared.chunks(&cfg)?;
-                delete_document_rows(&mut tx, &id).await?;
-                let new_seq = next_seq(&mut tx).await?;
-                insert_rows(
-                    &mut tx,
-                    &id,
-                    new_seq,
-                    user_id,
-                    &prepared,
-                    &chunks,
-                    &consolidate_after,
-                )
-                .await?;
-                let result = crate::store::CaptureResult {
-                    id: id.clone(),
-                    seq: new_seq,
-                    status: "updated".into(),
-                    chunk_count: chunks.len(),
-                    word_count: prepared.word_count(),
-                    duplicate: false,
-                    matched_by: crate::store::MatchedBy::ExternalId,
-                    embedded: chunks.is_empty(),
-                };
-                record_idempotency(
-                    &mut tx,
-                    user_id,
-                    prepared.idempotency_key.as_deref(),
-                    &result,
-                )
-                .await?;
-                tx.commit().await.context("commit keyed update")?;
-                return Ok(CaptureOutcome { result, chunks });
-            }
+            };
+            result.matched_by = crate::store::MatchedBy::IdempotencyKey;
+            tx.commit().await.context("commit idempotent replay")?;
+            return Ok(CaptureOutcome {
+                result,
+                chunks: Vec::new(),
+            });
         }
 
-        if prepared.external_id.is_none() {
-            if let Some((id, _seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await? {
+        if let Some(external_id) = prepared.external_id.as_deref()
+            && let Some((id, _seq, stored_hash)) =
+                find_by_external_id(&mut tx, user_id, external_id).await?
+        {
+            if stored_hash == prepared.body_hash {
                 mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
                 let result =
-                    stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ContentHash)
+                    stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ExternalId)
                         .await?;
                 record_idempotency(
                     &mut tx,
@@ -1415,12 +1362,65 @@ impl Store for PostgresStore {
                     &result,
                 )
                 .await?;
-                tx.commit().await.context("commit duplicate capture")?;
+                tx.commit().await.context("commit keyed duplicate")?;
                 return Ok(CaptureOutcome {
                     result,
                     chunks: Vec::new(),
                 });
             }
+
+            let chunks = prepared.chunks(&cfg)?;
+            delete_document_rows(&mut tx, &id).await?;
+            let new_seq = next_seq(&mut tx).await?;
+            insert_rows(
+                &mut tx,
+                &id,
+                new_seq,
+                user_id,
+                &prepared,
+                &chunks,
+                &consolidate_after,
+            )
+            .await?;
+            let result = crate::store::CaptureResult {
+                id: id.clone(),
+                seq: new_seq,
+                status: "updated".into(),
+                chunk_count: chunks.len(),
+                word_count: prepared.word_count(),
+                duplicate: false,
+                matched_by: crate::store::MatchedBy::ExternalId,
+                embedded: chunks.is_empty(),
+            };
+            record_idempotency(
+                &mut tx,
+                user_id,
+                prepared.idempotency_key.as_deref(),
+                &result,
+            )
+            .await?;
+            tx.commit().await.context("commit keyed update")?;
+            return Ok(CaptureOutcome { result, chunks });
+        }
+
+        if prepared.external_id.is_none()
+            && let Some((id, _seq)) = find_by_hash(&mut tx, user_id, &prepared.body_hash).await?
+        {
+            mark_seen(&mut tx, &id, &consolidate_after, &prepared).await?;
+            let result =
+                stored_result(&mut tx, user_id, &id, crate::store::MatchedBy::ContentHash).await?;
+            record_idempotency(
+                &mut tx,
+                user_id,
+                prepared.idempotency_key.as_deref(),
+                &result,
+            )
+            .await?;
+            tx.commit().await.context("commit duplicate capture")?;
+            return Ok(CaptureOutcome {
+                result,
+                chunks: Vec::new(),
+            });
         }
 
         let chunks = prepared.chunks(&cfg)?;
@@ -1492,7 +1492,8 @@ impl Store for PostgresStore {
         ));
 
         let groups = filters.category_groups();
-        let mut statement = sqlx::query(&sql)
+        // `sql` interpolates only $n placeholder indices; values are bound.
+        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
             .bind(filters.domain)
             .bind(filters.source_type)

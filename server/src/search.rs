@@ -267,10 +267,10 @@ impl Filters {
     /// on the primary key's neighbours, not ranges or arbitrary predicates. So the
     /// filters are re-checked against the document row after the KNN query.
     fn passes(&self, doc: &DocMeta) -> bool {
-        if let Some(want) = &self.source_type {
-            if !doc.source_type.eq_ignore_ascii_case(want) {
-                return false;
-            }
+        if let Some(want) = &self.source_type
+            && !doc.source_type.eq_ignore_ascii_case(want)
+        {
+            return false;
         }
         if let Some(want) = &self.domain {
             match doc.domain.as_deref() {
@@ -278,25 +278,25 @@ impl Filters {
                 _ => return false,
             }
         }
-        if let Some(since) = &self.since {
-            if doc.captured_at.as_str() < since.as_str() {
-                return false;
-            }
+        if let Some(since) = &self.since
+            && doc.captured_at.as_str() < since.as_str()
+        {
+            return false;
         }
-        if let Some(until) = &self.until {
-            if doc.captured_at.as_str() > until.as_str() {
-                return false;
-            }
+        if let Some(until) = &self.until
+            && doc.captured_at.as_str() > until.as_str()
+        {
+            return false;
         }
-        if let Some(want) = &self.external_id {
-            if doc.external_id.as_deref() != Some(want.as_str()) {
-                return false;
-            }
+        if let Some(want) = &self.external_id
+            && doc.external_id.as_deref() != Some(want.as_str())
+        {
+            return false;
         }
-        if let Some(want) = &self.url {
-            if doc.url.as_deref() != Some(want.as_str()) {
-                return false;
-            }
+        if let Some(want) = &self.url
+            && doc.url.as_deref() != Some(want.as_str())
+        {
+            return false;
         }
         // Facet semantics: OR within a kind (technology OR culture), AND
         // across kinds (topic AND durability). A document carries one label

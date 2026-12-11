@@ -2,7 +2,7 @@
 name = "mem2-collect"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 description = "mem2-collect: user-hosted collector that imports local files, mail and feeds into a mem2 server"
 license = "MIT"
 default-run = "mem2-collect"
@@ -14,13 +14,14 @@ hex = "0.4"
 lopdf = "0.48"
 quick-xml = "0.42"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
     "json",
     "multipart",
+    "query",
 ] }
 rustls = { version = "0.23", default-features = false, features = [
-    "ring",
+    "aws_lc_rs",
     "std",
     "tls12",
 ] }
@@ -40,11 +41,11 @@ tokio = { version = "1", features = [
     "sync",
     "fs",
 ] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "3"
-webpki-roots = "0.26"
+webpki-roots = "1"
 zip = "9"
 
 [lints.rust]

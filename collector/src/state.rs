@@ -79,10 +79,10 @@ impl State {
     /// Write atomically (temp file + rename) so a crash mid-write cannot
     /// corrupt the only record of what was already OCR'd.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).ok();
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).ok();
         }
         let json = serde_json::to_string_pretty(self).context("serialize collector state")?;
         let tmp = path.with_extension("json.tmp");

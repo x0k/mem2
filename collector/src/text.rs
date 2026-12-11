@@ -42,14 +42,14 @@ pub fn html_to_text(html: &str) -> String {
             i += 1;
             continue;
         }
-        if b == b'&' {
-            if let Some(end) = html[i..].find(';').filter(|e| *e < 12) {
-                let entity = &html[i + 1..i + end];
-                if let Some(decoded) = decode_entity(entity) {
-                    out.push_str(&decoded);
-                    i += end + 1;
-                    continue;
-                }
+        if b == b'&'
+            && let Some(end) = html[i..].find(';').filter(|e| *e < 12)
+        {
+            let entity = &html[i + 1..i + end];
+            if let Some(decoded) = decode_entity(entity) {
+                out.push_str(&decoded);
+                i += end + 1;
+                continue;
             }
         }
         let ch_len = utf8_len(b);

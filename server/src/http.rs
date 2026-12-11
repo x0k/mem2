@@ -273,7 +273,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     info(
         title = "mem2 API",
-        version = env!("CARGO_PKG_VERSION"),
+        version = crate::OPENAPI_VERSION,
         description = "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /documents`; the server never fetches URLs. Every route except `/health` and `/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status."
     ),
     modifiers(&SecurityAddon),
@@ -832,10 +832,10 @@ async fn delete_session<E: EmbedSource>(
     State(state): State<AppState<E>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(id) = crate::auth::session_id(&headers) {
-        if let Err(e) = state.store.delete_session(id).await {
-            tracing::warn!("could not delete a session: {e:#}");
-        }
+    if let Some(id) = crate::auth::session_id(&headers)
+        && let Err(e) = state.store.delete_session(id).await
+    {
+        tracing::warn!("could not delete a session: {e:#}");
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
@@ -928,10 +928,8 @@ async fn spa_or_not_found<E: EmbedSource>(
     // because SvelteKit's adapter-static writes them there. Serving them here as
     // well as through the explicit route keeps any future top-level asset working
     // without a new route.
-    if read {
-        if let Some((bytes, content_type)) = ui::asset(path) {
-            return ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
-        }
+    if read && let Some((bytes, content_type)) = ui::asset(path) {
+        return ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
     }
     let api = [
         "/api/",

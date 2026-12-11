@@ -32,7 +32,7 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
       - uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
         with:
-          version: 0.23.2
+          version: 0.24.0
       - id: version
         run: |
           set -euo pipefail
@@ -76,7 +76,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # build.rs embeds web/dist into the binary.
       - run: pnpm --filter mem2-web run build
-      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -122,7 +122,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       # The extension build compiles `urlcanon` to WebAssembly and inlines it.
-      - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
