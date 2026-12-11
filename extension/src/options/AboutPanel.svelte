@@ -2,6 +2,7 @@
   import { PanelHead } from "mem2-ui";
 
   import { icons } from "../icons";
+  import { m } from "../paraglide/messages.js";
 
   let { version }: { version: string } = $props();
 
@@ -9,50 +10,43 @@
   const PrivacyIcon = icons.privacy;
 </script>
 
-<PanelHead icon={AboutIcon} title="About mem2 Capture" headingLevel={1}>
-  Version {version}. Automatic capture needs access to every http(s) page so it can decide whether a
-  page is worth reading.
+<PanelHead icon={AboutIcon} title={m.about_title()} headingLevel={1}>
+  {m.about_description({ version })}
 </PanelHead>
 
 <div class="panel-body prose">
-  <h2>Permissions and privacy</h2>
+  <h2>{m.about_permissions_heading()}</h2>
   <p>
-    Filtering happens in the browser: the page is read only when the graph reaches a node that needs
-    it, and only pages that reach a
-    <strong>Capture</strong> node are sent to your server. The API key is kept in this browser
-    profile with <code>chrome.storage.local</code>; it is not synced and is only sent to the server
-    above. A revoked key stops automatic capture and pauses the outbox until you save a new one. The
-    current tab is skipped when it is mem2 itself.
+    {m.about_privacy_before_capture()}<strong>Capture</strong
+    >{m.about_privacy_between_capture_code()}<code>chrome.storage.local</code
+    >{m.about_privacy_after_code()}
   </p>
 
-  <h2>Capture modes</h2>
+  <h2>{m.about_capture_modes_heading()}</h2>
   <p>
-    <strong>Save page</strong> sends the readable text and the page URL, so re-capturing a page
-    refreshes the same document.
-    <strong>Save selection</strong> sends the selected text as a note without a URL, so it cannot overwrite
-    the full page.
+    <strong>{m.about_save_page_mode()}</strong>{m.about_capture_modes_between()}<strong
+      >{m.popup_save_selection()}</strong
+    >{m.about_capture_modes_after()}
   </p>
 
-  <h2>Shortcuts</h2>
+  <h2>{m.about_shortcuts_heading()}</h2>
   <p>
-    The toolbar popup, the right-click menu, and
-    <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>
-    (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on macOS) capture the current page immediately.
+    {m.about_shortcuts_before()}<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd
+    >{m.about_shortcuts_middle()}<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd
+    >{m.about_shortcuts_after()}
   </p>
 
-  <h2>Site lists</h2>
+  <h2>{m.pipeline_site_lists()}</h2>
   <p>
-    Site lists are optional JSON files of URLPatterns. Select the <strong>Global blocklist</strong>
-    node and upload or remove lists in its <strong>Site lists</strong> panel. Pages on a list are blocked
-    like any other blocklist entry; the blocklist runs first, so remove a page from it to capture that
-    page automatically. Manual capture always works.
+    {m.about_site_lists_before_blocklist()}<strong>Global blocklist</strong
+    >{m.about_site_lists_between()}<strong>{m.pipeline_site_lists()}</strong
+    >{m.about_site_lists_after()}
   </p>
 
   <div class="privacy-badge">
     <PrivacyIcon class="icon-md" aria-hidden="true" />
     <span>
-      Pages are read locally. Only the extracted text and URL are sent, and only when the pipeline
-      reaches Capture.
+      {m.about_privacy_badge()}
     </span>
   </div>
 </div>

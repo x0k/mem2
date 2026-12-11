@@ -4,9 +4,11 @@
 // normal TypeScript entry and leaves the HTML shell free of inline scripts,
 // which the extension CSP would reject.
 
+import { localeManager } from "mem2-ui/locale.svelte.js";
 import { themeManager } from "mem2-ui/theme.svelte.js";
 import { mount } from "svelte";
 
+import { extensionLocaleAdapter } from "./locale";
 import Popup from "./Popup.svelte";
 import { extensionThemeAdapter } from "./theme";
 
@@ -18,9 +20,10 @@ import "mem2-ui/theme.css";
 const target = document.getElementById("app");
 if (!target) throw new Error("missing #app");
 
-// Load the saved theme before mounting so the popup never paints in the
-// wrong palette; init never rejects (it falls back to "system").
-void themeManager
-  .init(extensionThemeAdapter)
-  .catch(() => {})
-  .then(() => mount(Popup, { target }));
+// Load the saved theme and locale before mounting so the popup never
+// paints in the wrong palette or language; both inits never reject (they
+// fall back to "system" / the detected locale).
+void Promise.all([
+  themeManager.init(extensionThemeAdapter).catch(() => {}),
+  localeManager.init(extensionLocaleAdapter).catch(() => {}),
+]).then(() => mount(Popup, { target }));

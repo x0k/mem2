@@ -6,13 +6,15 @@
   "scripts": {
     "build": "pnpm --filter mem2-ui run package && node scripts/build.mjs",
     "dev": "pnpm --filter mem2-ui run package && node scripts/build.mjs --watch",
+    "compile:i18n": "paraglide-js compile --project ./project.inlang",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "eslint . --max-warnings=0",
-    "typecheck": "pnpm --filter mem2-ui run package && tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
+    "typecheck": "pnpm --filter mem2-ui run package && pnpm run compile:i18n && tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test": "pnpm run build && vitest run",
+    "check:i18n": "inlang check --project ./project.inlang",
     "urlcanon:build": "node scripts/build-urlcanon.mjs",
-    "verify": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test"
+    "verify": "pnpm run format:check && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run check:i18n"
   },
   "dependencies": {
     "mem2-ui": "workspace:*"
@@ -20,6 +22,8 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@iconify-json/lucide": "^1.2.164",
+    "@inlang/cli": "^3.9.1",
+    "@inlang/paraglide-js": "^3.5.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@types/chrome": "^0.3.10",

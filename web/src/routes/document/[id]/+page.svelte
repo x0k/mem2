@@ -17,6 +17,8 @@
   import { formatDateTime } from "#lib/format.ts";
   import { firstMatchRange } from "#lib/highlight.ts";
   import { ExternalLink } from "#lib/icons.ts";
+  import { m } from "#lib/paraglide/messages.js";
+  import { getLocale } from "#lib/paraglide/runtime.js";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
   import type { DocumentBody as DocumentDetail, RelatedResponse } from "#lib/types.ts";
@@ -76,9 +78,9 @@
   async function removeDocument(): Promise<void> {
     if (!doc) return;
     const label = doc.title || doc.id;
-    const confirmed = await askConfirm(`Delete “${label}” from mem2?`, {
-      title: "Delete memory",
-      confirmLabel: "Delete",
+    const confirmed = await askConfirm(m.document_delete_confirm_message({ label }), {
+      title: m.document_delete_memory(),
+      confirmLabel: m.document_delete_confirm_label(),
       danger: true,
     });
     if (!confirmed) return;
@@ -88,17 +90,17 @@
 </script>
 
 <div class="mb-4 text-sm">
-  <a href={resolve("/")}>← back to search</a>
+  <a href={resolve("/")}>{m.document_back_to_search()}</a>
 </div>
 {#if loadError}
   <Alert variant="error">
     {loadError}
     {#if authError}
-      · <a href={resolve("/account")}>open Account</a>
+      · <a href={resolve("/account")}>{m.document_open_account()}</a>
     {/if}
   </Alert>
 {:else if loading && !doc}
-  <p class="text-muted text-sm">loading…</p>
+  <p class="text-muted text-sm">{m.list_loading()}</p>
 {:else if doc}
   <Panel>
     <div class="flex flex-wrap items-start justify-between gap-3">
@@ -112,7 +114,10 @@
             variant="custom"
             class={tier.badge}
             title={tier.description}
-            aria-label={`Storage tier: ${tier.label}. ${tier.description}`}
+            aria-label={m.document_storage_tier_aria_label({
+              label: tier.label,
+              description: tier.description,
+            })}
           >
             <Layers class="size-3.5" aria-hidden="true" />{tier.label}
           </Badge>
@@ -126,10 +131,15 @@
             >
           {/each}
           <span>{formatDateTime(doc.captured_at)}</span>
-          <span>· {doc.word_count} words</span>
-          <span>· {doc.embedded_count}/{doc.chunk_count} embedded</span>
+          <span>· {m.card_word_count({ count: doc.word_count })}</span>
+          <span
+            >· {m.document_embedded_ratio({
+              embedded: doc.embedded_count.toLocaleString(getLocale()),
+              total: doc.chunk_count.toLocaleString(getLocale()),
+            })}</span
+          >
           {#if !doc.embedded}
-            <Badge variant="warn">not fully embedded</Badge>
+            <Badge variant="warn">{m.card_not_fully_embedded()}</Badge>
           {/if}
         </div>
       </div>
@@ -141,7 +151,8 @@
           class="shrink-0"
           onclick={() => window.open(originalUrl, "_blank", "noopener")}
         >
-          <ExternalLink aria-hidden="true" class="h-4 w-4" /> Open original
+          <ExternalLink aria-hidden="true" class="h-4 w-4" />
+          {m.common_open_original()}
         </Button>
       {/if}
     </div>
@@ -157,17 +168,13 @@
     {:else}
       <p class="text-muted mt-5 text-sm leading-6">
         {#if doc.storage_tier === "semantic"}
-          The text is no longer stored at the {tier.label} tier; semantic search can still find this memory.
+          {m.document_text_not_stored_semantic({ tier: tier.label })}
+        {:else if doc.storage_tier === "stub" && doc.summary}
+          {m.document_text_not_stored_stub_with_summary({ tier: tier.label })}
         {:else if doc.storage_tier === "stub"}
-          The text is no longer stored at the {tier.label} tier;
-          {#if doc.summary}
-            only the memory's row, hashes and gist remain, so its content cannot be found by search.
-          {:else}
-            only the memory's row and hashes remain — no gist was ever written for this memory — so
-            its content cannot be found by search.
-          {/if}
+          {m.document_text_not_stored_stub_without_summary({ tier: tier.label })}
         {:else}
-          The text is not available at the {tier.label} tier.
+          {m.document_text_not_available({ tier: tier.label })}
         {/if}
         {tier.description}
       </p>
@@ -175,13 +182,13 @@
     <div class="border-line mt-6 border-t pt-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="text-sm font-semibold">Danger zone</h2>
+          <h2 class="text-sm font-semibold">{m.common_danger_zone()}</h2>
           <p class="text-muted mt-1 text-sm leading-6">
-            Remove this memory and its chunks and embeddings. This cannot be undone.
+            {m.document_danger_zone_description()}
           </p>
         </div>
         <Button variant="danger" onclick={removeDocument} disabled={deleting}>
-          {deleting ? "Deleting…" : "Delete memory"}
+          {deleting ? m.common_deleting() : m.document_delete_memory()}
         </Button>
       </div>
       {#if deleteError}
@@ -193,8 +200,8 @@
     <section aria-labelledby="related-title" class="mt-8">
       <PanelHead
         id="related-title"
-        title="Related memories"
-        description="Closest to this one by meaning, from stored embeddings."
+        title={m.document_related_title()}
+        description={m.document_related_description()}
       />
       <div class="mt-3 space-y-3">
         {#each related as hit (hit.document_id)}

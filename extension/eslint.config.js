@@ -6,7 +6,10 @@ import ts from "typescript-eslint";
 
 export default defineConfig(
   {
-    ignores: ["dist/**", "node_modules/**"],
+    // src/paraglide is Paraglide's generated output (git-ignored,
+    // recompiled by the Vite plugin / compile:i18n); project.inlang holds
+    // the i18n project state and its own generated cache.
+    ignores: ["dist/**", "node_modules/**", "src/paraglide/**", "project.inlang/**"],
   },
   js.configs.recommended,
   ...ts.configs.recommended,

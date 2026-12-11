@@ -5,6 +5,7 @@
   import KeysPanel from "#lib/components/KeysPanel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { beginOidcLogin } from "#lib/oidc.ts";
+  import { m } from "#lib/paraglide/messages.js";
   import { createQuery } from "#lib/task.svelte.ts";
   import type { Health, Me } from "#lib/types.ts";
   const healthQuery = createQuery({
@@ -70,13 +71,10 @@
     }
   }
   async function resetReviews(): Promise<void> {
-    const confirmed = await askConfirm(
-      "Make every deferred review due now? Deferred documents become eligible for review on the consolidation worker's next pass. Settled documents are not affected.",
-      {
-        title: "Reset deferred reviews",
-        confirmLabel: "Reset reviews",
-      },
-    );
+    const confirmed = await askConfirm(m.account_reset_confirm_message(), {
+      title: m.account_reset_deferred_reviews(),
+      confirmLabel: m.account_reset_confirm_label(),
+    });
     if (!confirmed) return;
     resettingReviews = true;
     resetReviewsError = "";
@@ -85,11 +83,10 @@
       const result = await api<{ reset: number }>("/consolidation/reset-reviews", {
         method: "POST",
       });
-      const noun = result.reset === 1 ? "review" : "reviews";
       resetReviewsResult =
         result.reset === 0
-          ? "No deferred reviews to reset."
-          : `Reset ${result.reset} deferred ${noun}; due on the worker's next pass.`;
+          ? m.account_reset_no_reviews()
+          : m.account_reset_result({ count: result.reset });
     } catch (problem) {
       resetReviewsError = failureText({ reason: "error", error: problem });
     } finally {
@@ -97,22 +94,18 @@
     }
   }
   async function deleteAll(): Promise<void> {
-    const confirmed = await askConfirm(
-      "Delete every memory you captured? This removes all documents, chunks and embeddings from this account. It cannot be undone.",
-      {
-        title: "Delete all memories",
-        confirmLabel: "Delete everything",
-        danger: true,
-      },
-    );
+    const confirmed = await askConfirm(m.account_delete_confirm_message(), {
+      title: m.account_delete_all_memories(),
+      confirmLabel: m.account_delete_confirm_label(),
+      danger: true,
+    });
     if (!confirmed) return;
     deletingAll = true;
     deleteAllError = "";
     deleteAllResult = "";
     try {
       const result = await api<{ deleted: number }>("/documents", { method: "DELETE" });
-      const noun = result.deleted === 1 ? "memory" : "memories";
-      deleteAllResult = `Deleted ${result.deleted} ${noun}.`;
+      deleteAllResult = m.account_delete_result({ count: result.deleted });
       healthQuery.run();
     } catch (problem) {
       deleteAllError = failureText({ reason: "error", error: problem });
@@ -122,51 +115,45 @@
   }
 </script>
 
-<Panel title="Session">
+<Panel title={m.account_session_title()}>
   {#if health?.auth_mode === "oidc"}
     <p class="text-muted text-sm leading-6">
-      Sign in through the identity provider. mem2 uses the authorization-code flow with PKCE: no
-      client secret is stored in the browser or the server.
+      {m.account_oidc_description()}
     </p>
     <div class="mt-3 flex flex-wrap gap-2">
       <Button variant="primary" onclick={oidc} disabled={signingIn}>
-        {signingIn ? "Redirecting…" : "Sign in with OIDC"}
+        {signingIn ? m.account_redirecting() : m.account_sign_in_oidc()}
       </Button>
-      {#if me}<Button onclick={forget}>Sign out</Button>{/if}
+      {#if me}<Button onclick={forget}>{m.account_sign_out()}</Button>{/if}
     </div>
     {#if loginError}
       <Alert variant="error" class="mt-3">{loginError}</Alert>
     {/if}
     <p class="text-muted mt-3 text-sm">
-      Leave the token field below empty in OIDC mode. Scripts and the browser extension still send a
-      JWT or an API key directly as a bearer token.
+      {m.account_oidc_token_note()}
     </p>
   {:else if health?.auth_mode === "forward-auth"}
     <p class="text-muted text-sm leading-6">
-      This instance trusts the reverse proxy in front of it. There is no token to enter here; the
-      proxy adds <code>Remote-User</code> to every request, and the app bootstraps a server-side session
-      for state-changing requests.
+      {m.account_forward_auth_before()}<code>Remote-User</code>{m.account_forward_auth_after()}
     </p>
   {:else}
     <p class="text-muted text-sm leading-6">
-      This instance uses a static bearer token. Paste <code>MEM2_TOKEN</code> here. It is exchanged for
-      an opaque server-side session: the browser keeps only an HttpOnly session cookie, never the token
-      itself. API keys are for clients and the browser extension, not for web sign-in.
+      {m.account_static_token_before()}<code>MEM2_TOKEN</code>{m.account_static_token_after()}
     </p>
   {/if}
   <form onsubmit={signInWithToken} class="mt-3 flex flex-wrap gap-2">
     <input
       type="password"
       class="field min-w-52 flex-1"
-      placeholder="MEM2_TOKEN or OIDC access token"
+      placeholder={m.account_token_placeholder()}
       autocomplete="off"
       bind:value={tokenDraft}
-      aria-label="bearer token"
+      aria-label={m.account_token_aria_label()}
     />
     <Button type="submit" variant="primary" disabled={saving}>
-      {saving ? "Checking…" : "Use token"}
+      {saving ? m.account_checking() : m.account_use_token()}
     </Button>
-    <Button onclick={forget}>Sign out</Button>
+    <Button onclick={forget}>{m.account_sign_out()}</Button>
   </form>
   {#if sessionError}
     <Alert variant="error" class="mt-3">{sessionError}</Alert>
@@ -175,17 +162,17 @@
     <Alert variant="error" class="mt-3">
       {meError}
       {#if authError}
-        · sign in above{/if}
+        {m.account_sign_in_above()}{/if}
     </Alert>
   {:else if me}
     <Alert variant="success" class="mt-3">
-      Signed in as <strong>{me.user.display_name}</strong>
+      {m.account_signed_in_as()} <strong>{me.user.display_name}</strong>
       <span class="text-muted">({me.user.issuer} / {me.user.subject})</span>
     </Alert>
   {/if}
 </Panel>
 <KeysPanel />
-<Panel title="Instance">
+<Panel title={m.account_instance_title()}>
   {#if healthError}
     <Alert variant="error" class="mt-3">{healthError}</Alert>
   {/if}
@@ -193,37 +180,49 @@
     <div class="mt-3 overflow-x-auto">
       <table class="table-base">
         <tbody>
-          <tr><th>Version</th><td>{health.version}</td></tr>
-          <tr><th>Authentication</th><td>{health.auth_mode}</td></tr>
-          <tr><th>Backend</th><td>{health.db_backend}</td></tr>
-          <tr><th>Schema</th><td>{health.schema_version}</td></tr>
+          <tr><th>{m.account_version_label()}</th><td>{health.version}</td></tr>
+          <tr><th>{m.account_authentication_label()}</th><td>{health.auth_mode}</td></tr>
+          <tr><th>{m.account_backend_label()}</th><td>{health.db_backend}</td></tr>
+          <tr><th>{m.account_schema_label()}</th><td>{health.schema_version}</td></tr>
           <tr>
-            <th>Embeddings</th>
-            <td>{health.embedding_model} · {health.embedding_dim} dims</td>
+            <th>{m.account_embeddings_label()}</th>
+            <td>
+              {m.account_embeddings_value({
+                model: health.embedding_model,
+                dim: health.embedding_dim,
+              })}
+            </td>
           </tr>
           {#if health.counts}
             <tr>
-              <th>Archive</th>
-              <td>{health.counts.documents} documents · {health.counts.chunks} chunks</td>
+              <th>{m.account_archive_label()}</th>
+              <td>
+                {m.account_archive_value({
+                  documents: health.counts.documents,
+                  chunks: health.counts.chunks,
+                })}
+              </td>
             </tr>
           {/if}
           {#if health.oidc_issuer}
-            <tr><th>OIDC issuer</th><td class="font-mono text-xs">{health.oidc_issuer}</td></tr>
+            <tr
+              ><th>{m.account_oidc_issuer_label()}</th><td class="font-mono text-xs"
+                >{health.oidc_issuer}</td
+              ></tr
+            >
           {/if}
         </tbody>
       </table>
     </div>
   {/if}
 </Panel>
-<Panel title="Danger zone">
+<Panel title={m.common_danger_zone()}>
   <p class="text-muted text-sm leading-6">
-    Make every deferred review due now: documents whose consolidation deadline is in the future
-    become eligible for review on the worker's next pass. Settled documents and your API keys are
-    not affected.
+    {m.account_reset_reviews_description()}
   </p>
   <div class="mt-3 flex flex-wrap items-center gap-2">
     <Button variant="danger" onclick={resetReviews} disabled={resettingReviews}>
-      {resettingReviews ? "Resetting…" : "Reset deferred reviews"}
+      {resettingReviews ? m.common_resetting() : m.account_reset_deferred_reviews()}
     </Button>
   </div>
   {#if resetReviewsError}
@@ -233,12 +232,11 @@
     <Alert variant="success" class="mt-3">{resetReviewsResult}</Alert>
   {/if}
   <p class="text-muted mt-6 text-sm leading-6">
-    Remove every memory captured by this account: documents, chunks, embeddings and capture history.
-    Other users and your API keys are not affected. This cannot be undone.
+    {m.account_delete_description()}
   </p>
   <div class="mt-3 flex flex-wrap items-center gap-2">
     <Button variant="danger" onclick={deleteAll} disabled={deletingAll}>
-      {deletingAll ? "Deleting…" : "Delete all memories"}
+      {deletingAll ? m.common_deleting() : m.account_delete_all_memories()}
     </Button>
   </div>
   {#if deleteAllError}

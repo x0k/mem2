@@ -2,6 +2,7 @@
   import { Alert, Button, Field, PanelHead, Spinner } from "mem2-ui";
 
   import { icons } from "../icons";
+  import { m } from "../paraglide/messages.js";
 
   let {
     server = $bindable(""),
@@ -32,15 +33,18 @@
   const FailedIcon = icons.failed;
 </script>
 
-<PanelHead icon={ConnectionIcon} title="Connection" headingLevel={1}>
-  Point the extension at your mem2 server. Pages are read in this browser; mem2 receives the
-  extracted text, title and URL and never fetches the page itself.
+<PanelHead icon={ConnectionIcon} title={m.connection_title()} headingLevel={1}>
+  {m.connection_description()}
 </PanelHead>
 
 <div class="panel-body form-grid">
   <!-- col-span-full alongside span-all: the scoped .span-all rule cannot
        reach Field's root element (child component), the utility can. -->
-  <Field label="Server URL" error={insecureHint || undefined} class="span-all col-span-full">
+  <Field
+    label={m.connection_server_url_label()}
+    error={insecureHint || undefined}
+    class="span-all col-span-full"
+  >
     <input
       type="url"
       spellcheck="false"
@@ -52,7 +56,8 @@
 
   <label class="field span-all">
     <span class="field-label">
-      <KeyIcon class="icon-sm" aria-hidden="true" /> API key
+      <KeyIcon class="icon-sm" aria-hidden="true" />
+      {m.connection_api_key_label()}
     </span>
     <input
       type="password"
@@ -63,24 +68,26 @@
       oninput={ondirty}
     />
     <span class="hint">
-      Create one in mem2 under <strong>Settings → API keys</strong>. The key can capture and search;
-      it cannot manage other keys.
+      {m.connection_api_key_hint_before()}<strong>{m.connection_api_key_hint_strong()}</strong
+      >{m.connection_api_key_hint_after()}
     </span>
   </label>
 
   <div class="actions span-all">
     <Button variant="primary" size="lg" onclick={onsave}>
-      <SaveIcon class="icon-sm" aria-hidden="true" /> Save connection
+      <SaveIcon class="icon-sm" aria-hidden="true" />
+      {m.connection_save()}
     </Button>
     <Button variant="secondary" size="lg" disabled={testing} onclick={ontest}>
       {#if testing}
-        <Spinner /> Testing…
+        <Spinner /> {m.connection_testing()}
       {:else}
-        <ConnectionIcon class="icon-sm" aria-hidden="true" /> Test connection
+        <ConnectionIcon class="icon-sm" aria-hidden="true" /> {m.connection_test()}
       {/if}
     </Button>
     <Button variant="secondary" size="lg" onclick={oncreatekey}>
-      <KeyIcon class="icon-sm" aria-hidden="true" /> Create API key
+      <KeyIcon class="icon-sm" aria-hidden="true" />
+      {m.connection_create_api_key()}
     </Button>
   </div>
 

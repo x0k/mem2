@@ -17,6 +17,28 @@
       } catch {
         document.documentElement.dataset.theme = "system";
       }
+      // Stamp the language before first paint, mirroring the Paraglide
+      // strategy chain (project.inlang/paraglide.config.mjs): the stored
+      // PARAGLIDE_LOCALE localStorage value (mirrored to a cookie by
+      // setLocale), then the browser's first supported preferred language.
+      // The layout re-stamps from getLocale() once the app boots.
+      try {
+        var locale = window.localStorage.getItem("PARAGLIDE_LOCALE");
+        if (locale !== "en" && locale !== "ru") {
+          var cookie = document.cookie
+            .split(";")
+            .map((part) => part.trim())
+            .find((part) => part.startsWith("PARAGLIDE_LOCALE="));
+          locale = cookie ? cookie.slice("PARAGLIDE_LOCALE=".length) : null;
+        }
+        if (locale !== "en" && locale !== "ru") {
+          var languages = window.navigator.languages || [window.navigator.language || ""];
+          locale = languages.some((tag) => tag.toLowerCase().startsWith("ru")) ? "ru" : "en";
+        }
+        document.documentElement.lang = locale;
+      } catch {
+        document.documentElement.lang = "en";
+      }
     </script>
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
     <title>mem2 — a private, searchable second memory</title>

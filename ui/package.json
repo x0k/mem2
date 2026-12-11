@@ -23,6 +23,14 @@
       "types": "./dist/theme.svelte.d.ts",
       "default": "./dist/theme.svelte.js"
     },
+    "./locale.js": {
+      "types": "./dist/locale.d.ts",
+      "default": "./dist/locale.js"
+    },
+    "./locale.svelte.js": {
+      "types": "./dist/locale.svelte.d.ts",
+      "default": "./dist/locale.svelte.js"
+    },
     "./*.svelte": {
       "types": "./dist/*.svelte.d.ts",
       "svelte": "./dist/*.svelte",

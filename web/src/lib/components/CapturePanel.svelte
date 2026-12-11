@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Alert, Button, Panel } from "mem2-ui";
 
+  import { m } from "#lib/paraglide/messages.js";
+
   import { api, failureText, jsonInit } from "../api";
   import { createTask } from "../task.svelte";
   import { SOURCE_TYPES } from "../types";
@@ -21,8 +23,7 @@
         signal,
       }),
     onSuccess: (out) => {
-      const chunks = out.chunk_count === 1 ? "chunk" : "chunks";
-      status = `${out.status}: ${out.id} · ${out.chunk_count} ${chunks}`;
+      status = m.capture_result({ status: out.status, id: out.id, count: out.chunk_count });
       error = "";
       body = "";
       onCaptured?.();
@@ -37,7 +38,7 @@
     event?.preventDefault();
     if (!body.trim()) {
       status = "";
-      error = "Nothing to capture: the text is empty.";
+      error = m.capture_empty_error();
       return;
     }
     const payload: Record<string, string> = { body, source_type: captureType };
@@ -47,17 +48,26 @@
   }
 </script>
 
-<Panel title="Capture" description="Paste text, a note, or a page you want to keep.">
+<Panel title={m.nav_capture()} description={m.capture_description()}>
   <form onsubmit={capture} class="space-y-3">
     <div class="grid gap-2 sm:grid-cols-[1fr_1.4fr_auto]">
-      <input class="field" placeholder="Title" aria-label="Title" bind:value={title} />
       <input
         class="field"
-        placeholder="https://source of the text (optional)"
-        aria-label="Source URL"
+        placeholder={m.capture_title_aria_label()}
+        aria-label={m.capture_title_aria_label()}
+        bind:value={title}
+      />
+      <input
+        class="field"
+        placeholder={m.capture_source_url_placeholder()}
+        aria-label={m.capture_source_url_aria_label()}
         bind:value={url}
       />
-      <select class="field-sm" aria-label="Capture source type" bind:value={captureType}>
+      <select
+        class="field-sm"
+        aria-label={m.capture_source_type_aria_label()}
+        bind:value={captureType}
+      >
         {#each SOURCE_TYPES as sourceType (sourceType)}
           <option value={sourceType}>{sourceType}</option>
         {/each}
@@ -65,12 +75,12 @@
     </div>
     <textarea
       class="field min-h-36 resize-y"
-      placeholder="Paste the text you want to keep…"
-      aria-label="Text to capture"
+      placeholder={m.capture_text_placeholder()}
+      aria-label={m.capture_text_aria_label()}
       bind:value={body}></textarea>
     <div class="flex flex-wrap items-center gap-2">
       <Button type="submit" variant="primary" disabled={capturing}>
-        {capturing ? "Capturing…" : "Capture"}
+        {capturing ? m.capture_capturing() : m.capture_submit()}
       </Button>
       {#if status}<span class="text-ok text-sm">{status}</span>{/if}
     </div>

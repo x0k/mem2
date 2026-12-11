@@ -6,7 +6,24 @@
 // until the user presses Save, and the marks are removed afterwards.
 //
 // The function is serialised by chrome.scripting.executeScript, so it must be
-// self-contained: no imports, no module constants.
+// self-contained: no imports, no module constants. Localized toolbar text
+// therefore arrives as an argument (resolved by the worker from the shared
+// ui dictionary for the stored locale) — everything the function needs is
+// either in that argument or defined in its own body.
+
+export interface HighlighterStrings {
+  locale: string;
+  save: string;
+  clear: string;
+  cancel: string;
+  saving: string;
+  selectFirst: string;
+  saveFailed: string;
+  savedToOutbox: string;
+  /** "{count}" templates keyed by plural category (en/ru CLDR forms). */
+  highlightCount: Record<string, string>;
+  highlightSaved: Record<string, string>;
+}
 
 interface HighlighterResponse {
   ok?: boolean;
@@ -15,7 +32,28 @@ interface HighlighterResponse {
   count?: number;
 }
 
-export function startHighlighter(): { active: boolean; existing?: boolean } {
+export function startHighlighter(strings: HighlighterStrings): {
+  active: boolean;
+  existing?: boolean;
+} {
+  // Plural category for the two shipped locales (CLDR cardinals). Kept
+  // inside the serialized body like everything else the page needs.
+  const forms = (templates: Record<string, string>, count: number): string => {
+    const n = Math.abs(count);
+    let category: string;
+    if (strings.locale === "ru") {
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 === 1 && mod100 !== 11) category = "one";
+      else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) category = "few";
+      else if (mod10 === 0 || (mod10 >= 5 && mod10 <= 9) || (mod100 >= 11 && mod100 <= 14))
+        category = "many";
+      else category = "other";
+    } else {
+      category = n === 1 ? "one" : "other";
+    }
+    return (templates[category] ?? templates.other ?? "").replace("{count}", String(count));
+  };
   const existing = window.__mem2Highlighter;
   if (existing) {
     existing.pulse();
@@ -102,13 +140,13 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
   count.className = "count";
   const save = document.createElement("button");
   save.dataset.act = "save";
-  save.textContent = "Save to mem2";
+  save.textContent = strings.save;
   const clear = document.createElement("button");
   clear.dataset.act = "clear";
-  clear.textContent = "Clear";
+  clear.textContent = strings.clear;
   const cancel = document.createElement("button");
   cancel.dataset.act = "cancel";
-  cancel.textContent = "Cancel";
+  cancel.textContent = strings.cancel;
   const status = document.createElement("span");
   status.className = "status";
   bar.append(count, save, clear, cancel, status);
@@ -120,7 +158,7 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
 
   const update = (): void => {
     const total = marks().length;
-    count.textContent = `${total} highlight${total === 1 ? "" : "s"}`;
+    count.textContent = forms(strings.highlightCount, total);
     save.disabled = total === 0;
   };
 
@@ -205,12 +243,12 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
       )
       .filter(Boolean);
     if (!texts.length) {
-      setStatus("Select some text first.", true);
+      setStatus(strings.selectFirst, true);
       return;
     }
 
     save.disabled = true;
-    save.textContent = "Saving…";
+    save.textContent = strings.saving;
     setStatus("");
     chrome.runtime.sendMessage(
       {
@@ -223,17 +261,17 @@ export function startHighlighter(): { active: boolean; existing?: boolean } {
         const error = chrome.runtime.lastError;
         if (error || !response || !response.ok) {
           save.disabled = false;
-          save.textContent = "Save to mem2";
+          save.textContent = strings.save;
           setStatus(
-            (response && response.error) || (error && error.message) || "Save failed.",
+            (response && response.error) || (error && error.message) || strings.saveFailed,
             true,
           );
           return;
         }
         setStatus(
           response.queued
-            ? "Saved to the outbox."
-            : `Saved ${response.count} highlight${response.count === 1 ? "" : "s"}.`,
+            ? strings.savedToOutbox
+            : forms(strings.highlightSaved, Number(response.count) || 0),
           false,
         );
         clearMarks();

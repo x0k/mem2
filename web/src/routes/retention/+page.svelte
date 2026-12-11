@@ -21,6 +21,7 @@
     type Policy,
     type PolicyNode,
   } from "#lib/consolidation.ts";
+  import { m } from "#lib/paraglide/messages.js";
   import { policyIcons } from "#lib/policy-icons.ts";
   interface PolicyResponse {
     pipeline: Policy;
@@ -90,9 +91,9 @@
       return;
     }
     navigation.cancel();
-    const ok = await askConfirm("You have unsaved policy changes. Leave without saving them?", {
-      title: "Unsaved changes",
-      confirmLabel: "Leave without saving",
+    const ok = await askConfirm(m.retention_unsaved_message(), {
+      title: m.retention_unsaved_title(),
+      confirmLabel: m.retention_leave_without_saving(),
     });
     if (!ok) return;
     allowLeave = true;
@@ -133,7 +134,7 @@
         jsonInit("PUT", { pipeline: fresh }),
       );
       apply(body.pipeline);
-      status = "Policy saved. The worker uses it on its next tick.";
+      status = m.retention_saved();
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
     } finally {
@@ -141,10 +142,10 @@
     }
   }
   async function reset(): Promise<void> {
-    const confirmed = await askConfirm(
-      "Drop this policy and return to the automatic rules: pages are held in full and demoted to a pointer once they are seven days old; verbatim captures stay in full as-is.",
-      { title: "Reset retention policy", confirmLabel: "Reset policy" },
-    );
+    const confirmed = await askConfirm(m.retention_reset_message(), {
+      title: m.retention_reset_title(),
+      confirmLabel: m.retention_reset_confirm(),
+    });
     if (!confirmed) return;
     resetting = true;
     actionError = "";
@@ -154,7 +155,7 @@
       apply(body.pipeline);
       // Remount so SvelteFlow re-runs fitView for the replaced graph.
       editorKey += 1;
-      status = "Back to the automatic rules.";
+      status = m.retention_reset_done();
     } catch (problem) {
       actionError = failureText({ reason: "error", error: problem });
     } finally {
@@ -163,16 +164,13 @@
   }
 </script>
 
-<Panel
-  title="Retention"
-  description="Every capture starts with its full text. On each review this graph decides whether to keep it, defer it for a later review, settle at a pointer with the URL, title, gist and vectors, or remove the document entirely."
->
+<Panel title={m.nav_retention()} description={m.retention_description()}>
   <div class="mb-3 flex flex-wrap items-center gap-2">
     <details class="relative" bind:open={menuOpen}>
       <summary
         class="border-accent/40 bg-accent-soft hover:bg-accent/20 inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium"
       >
-        + Add node
+        {m.retention_add_node()}
       </summary>
       <div
         class="border-line bg-panel absolute top-[calc(100%+6px)] left-0 z-20 w-max max-w-[calc(100vw-2rem)] min-w-52 columns-1 gap-2 rounded-lg border p-1.5 shadow-2xl sm:w-[21rem] sm:columns-2"
@@ -201,11 +199,11 @@
     </details>
     <span class="flex-1"></span>
     <span class={errors.length ? "text-err text-sm font-medium" : "text-ok text-sm font-medium"}>
-      {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Graph ready"}
+      {errors.length ? m.retention_issues({ count: errors.length }) : m.retention_graph_ready()}
     </span>
     {#if !isDefault && !loadError}
       <Button onclick={reset} disabled={loading || resetting || saving || !!loadError}>
-        {resetting ? "Resetting…" : "Reset to default"}
+        {resetting ? m.common_resetting() : m.retention_reset_default()}
       </Button>
     {/if}
     <Button
@@ -213,13 +211,13 @@
       onclick={save}
       disabled={loading || saving || resetting || errors.length > 0 || !dirty}
     >
-      {saving ? "Saving…" : "Save policy"}
+      {saving ? m.retention_saving() : m.retention_save_policy()}
     </Button>
   </div>
   {#if loadError}
     <Alert variant="error">{loadError}</Alert>
   {:else if loading}
-    <p class="text-muted text-sm">Loading policy…</p>
+    <p class="text-muted text-sm">{m.retention_loading()}</p>
   {:else}
     {#key editorKey}
       <ConsolidationEditor bind:nodes bind:edges />
@@ -232,33 +230,19 @@
     <Alert variant="success" class="mt-3">{status}</Alert>
   {/if}
 </Panel>
-<Panel title="How the decision runs">
+<Panel title={m.retention_how_title()}>
   <div class="text-muted grid gap-3 text-sm leading-6 md:grid-cols-3">
     <div>
-      <h3 class="text-ink mb-1 font-medium">Safety comes first</h3>
-      <p>
-        The worker never drops text without a gist and never leaves a document invisible at the
-        pointer tier. A missing summary or incomplete vectors postpone the decision and retry later.
-        The exception is a deliberate Remove document node: wiring a branch to it is the explicit
-        decision to forget, so it deletes the whole document — gist and vectors included — with no
-        such guard. Verbatim captures have neither by design, so they are settled as-is without
-        running the graph; a chunkless record is never demoted or removed by it.
-      </p>
+      <h3 class="text-ink mb-1 font-medium">{m.retention_safety_title()}</h3>
+      <p>{m.retention_safety_body()}</p>
     </div>
     <div>
-      <h3 class="text-ink mb-1 font-medium">Age is a node</h3>
-      <p>
-        The default checks age for prose, demoting at seven days. A younger row goes to Defer, which
-        keeps the text and runs the graph again later, so age is the retention gate and there is no
-        second setting to keep in sync. Visit count is available as another explicit check.
-      </p>
+      <h3 class="text-ink mb-1 font-medium">{m.retention_age_title()}</h3>
+      <p>{m.retention_age_body()}</p>
     </div>
     <div>
-      <h3 class="text-ink mb-1 font-medium">Model nodes are opt-in</h3>
-      <p>
-        Add a Model review node to ask the decision model. It sees only what the node's input
-        setting allows; an unavailable model answers Unsure rather than silently demoting.
-      </p>
+      <h3 class="text-ink mb-1 font-medium">{m.retention_model_title()}</h3>
+      <p>{m.retention_model_body()}</p>
     </div>
   </div>
 </Panel>

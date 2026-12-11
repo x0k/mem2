@@ -4,6 +4,8 @@
   import Globe from "~icons/lucide/globe";
   import Tags from "~icons/lucide/tags";
 
+  import { m } from "#lib/paraglide/messages.js";
+
   import type { MemoryCard } from "../cards";
   import { categoryIcons } from "../category-icons";
   import { formatDateTime } from "../format";
@@ -37,6 +39,15 @@
   let SourceIcon = $derived(sourceIcon(item.source_type));
   let domain = $derived(item.domain ?? "");
   let domainSelected = $derived(selectedDomain !== "" && selectedDomain === domain);
+  let matchedLabel = $derived(
+    item.matched === "both"
+      ? m.card_matched_both()
+      : item.matched === "text"
+        ? m.card_matched_text()
+        : item.matched === "semantic"
+          ? m.card_matched_semantic()
+          : (item.matched ?? ""),
+  );
 </script>
 
 <article class="card-sm focus-within:border-accent/60 relative flex gap-3">
@@ -84,16 +95,20 @@
           <Badge
             variant="accent"
             title={item.distance !== null && item.distance !== undefined
-              ? `Vector distance ${item.distance.toFixed(3)}`
+              ? m.card_vector_distance_title({ distance: item.distance.toFixed(3) })
               : undefined}
-            >{item.matched}{typeof item.distance === "number"
+            >{matchedLabel}{typeof item.distance === "number"
               ? ` · ${Math.round((1 - item.distance) * 100)}%`
               : ""}</Badge
           >
         {/if}
       {:else if typeof item.distance === "number"}
-        <Badge variant="accent" title={`Cosine distance ${item.distance.toFixed(3)}`}
-          >{`${Math.round((1 - item.distance) * 100)}% similar`}</Badge
+        <Badge
+          variant="accent"
+          title={m.card_cosine_distance_title({ distance: item.distance.toFixed(3) })}
+          >{m.card_percent_similar({
+            percent: Math.round((1 - item.distance) * 100),
+          })}</Badge
         >
       {/if}
       {#if item.domain}
@@ -101,7 +116,7 @@
           <button
             type="button"
             class="group cursor-pointer"
-            aria-label={`Filter by domain ${domain}`}
+            aria-label={m.card_filter_by_domain({ domain })}
             onclick={() => onDomainClick?.(domain)}
           >
             <Badge
@@ -126,7 +141,7 @@
           <button
             type="button"
             class="group cursor-pointer"
-            aria-label={`Filter by ${category.kind}: ${category.label}`}
+            aria-label={m.card_filter_by_category({ kind: category.kind, label: category.label })}
             onclick={() => onCategoryClick?.(category)}
           >
             <Badge
@@ -144,15 +159,15 @@
         {/if}
       {/each}
       {#if item.embedded === false}
-        <Badge variant="warn">not fully embedded</Badge>
+        <Badge variant="warn">{m.card_not_fully_embedded()}</Badge>
       {/if}
       <span class="text-muted ml-auto flex flex-wrap items-center gap-1.5">
         <span>{formatDateTime(item.captured_at)}</span>
         {#if item.chunk_ordinal !== null && item.chunk_ordinal !== undefined && item.chunk_ordinal > 0}
-          <span>· chunk {item.chunk_ordinal + 1}</span>
+          <span>· {m.card_chunk({ number: item.chunk_ordinal + 1 })}</span>
         {/if}
         {#if item.word_count !== undefined}
-          <span>· {item.word_count} words</span>
+          <span>· {m.card_word_count({ count: item.word_count })}</span>
         {/if}
       </span>
     </div>
@@ -162,8 +177,8 @@
       href={item.url}
       rel="external noreferrer noopener"
       target="_blank"
-      title="Open original"
-      aria-label="Open original"
+      title={m.common_open_original()}
+      aria-label={m.common_open_original()}
       class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
     >
       <ExternalLink aria-hidden="true" class="h-4 w-4" />

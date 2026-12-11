@@ -17,6 +17,15 @@ docs/dist/
 web/.svelte-kit/
 web/.vite/
 docs/.astro/
+# Paraglide/inlang project state (the settings.json + paraglide.config.mjs in
+# each project.inlang/ are tracked; the generated catalogs under src/**/paraglide/
+# carry their own .gitignore from the compiler).
+web/project.inlang/cache/
+web/project.inlang/.lix/
+web/project.inlang/.meta.json
+extension/project.inlang/cache/
+extension/project.inlang/.lix/
+extension/project.inlang/.meta.json
 
 # mem2 state: the SQLite database, its WAL sidecars, scratch benchmark dirs.
 data/

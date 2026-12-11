@@ -6,6 +6,8 @@
 // headings, and reformats video chapter lists and transcripts. YouTube time
 // marks become links that seek to that second in the video.
 
+import { m } from "./paraglide/messages.js";
+
 export interface Segment {
   text: string;
   href?: string;
@@ -252,7 +254,7 @@ export function parseDocumentBody(
 
     if (sourceType === "video" && isTranscript(text)) {
       if (TRANSCRIPT_LABEL.test(text)) {
-        blocks.push({ kind: "heading", text: "Transcript" });
+        blocks.push({ kind: "heading", text: m.document_transcript_heading() });
       }
       blocks.push(transcriptFrom(text.replace(TRANSCRIPT_LABEL, "").trimStart(), videoId));
       continue;

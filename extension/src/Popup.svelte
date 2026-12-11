@@ -1,8 +1,17 @@
 <script lang="ts">
-  import { Button, IconButton, Spinner, ThemeToggle } from "mem2-ui";
+  import {
+    Button,
+    IconButton,
+    LanguageToggle,
+    SegmentedControl,
+    Spinner,
+    ThemeToggle,
+  } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons } from "./icons";
+  import { m } from "./paraglide/messages.js";
+  import { getLocale } from "./paraglide/runtime.js";
   import type {
     CaptureMode,
     LastCapture,
@@ -44,7 +53,7 @@
   let showOpen = $state(false);
   let previewOpen = $state(false);
 
-  let statusText = $state("Connecting…");
+  let statusText = $state<string>(m.popup_connecting());
   let statusKind = $state("");
   let resultText = $state("");
   let resultKind = $state("");
@@ -52,48 +61,52 @@
   let pageChars = $derived(page?.chars || 0);
   let selectionChars = $derived(page?.selectionChars || 0);
   let showSite = $derived(Boolean(page?.rule?.host));
-  let titleText = $derived(page ? page.title || "Untitled page" : "Reading the page…");
-  let auto = $derived(page ? autoLine(page) : { label: "Reading the page…", detail: "", kind: "" });
+  let titleText = $derived(page ? page.title || m.popup_untitled_page() : m.popup_reading_page());
+  let auto = $derived(
+    page ? autoLine(page) : { label: m.popup_reading_page(), detail: "", kind: "" },
+  );
   // The connection strip already explains a missing server, key or permission.
   // The callout is only for the page itself, so it does not repeat that error.
   let showCallout = $derived(Boolean(page) && statusKind !== "err");
   let sizeDetail = $derived(page ? sizeLine(page) : "");
   let ruleText = $derived(page ? describeRule(page) : "");
-  let ruleNote = $derived(page ? ruleText.replace(`${page.rule.host}: `, "") : "");
-  let previewText = $derived(page?.preview || "(no readable text)");
+  let ruleNote = $derived(page ? `${describeRuleBody(page)}.` : "");
+  let previewText = $derived(page?.preview || m.popup_no_readable_text());
   let lastInfo = $derived(last ? lastLine(last) : { text: "", kind: "" });
   let lastTone = $derived(last?.error ? "err" : last?.queued ? "queued" : "ok");
   let siteMode = $derived(page?.rule?.allowedBy ? "allow" : page?.rule?.blockedBy ? "block" : "");
   let badges = $derived.by((): PageBadge[] => {
     if (!page) return [];
-    const items: PageBadge[] = [{ label: `${page.chars.toLocaleString()} chars` }];
+    const items: PageBadge[] = [{ label: m.popup_chars_badge({ count: page.chars }) }];
     if (page.quality) {
       items.push({
-        label: page.quality.ok ? "Readable" : "Low quality",
+        label: page.quality.ok ? m.popup_readable() : m.popup_low_quality(),
         tone: page.quality.ok ? "ok" : "warn",
         title: page.quality.reason,
       });
     }
     if (page.youtube) {
       const language = page.youtube.language ? ` ${page.youtube.language}` : "";
-      const automatic = page.youtube.automatic ? " (auto)" : "";
+      const automatic = page.youtube.automatic ? m.popup_auto_suffix() : "";
       items.push({
-        label: page.youtube.transcript ? `Transcript${language}${automatic}` : "No transcript",
+        label: page.youtube.transcript
+          ? m.popup_transcript_badge({ language, automatic })
+          : m.popup_no_transcript(),
         tone: page.youtube.transcript ? "ok" : "warn",
         title: page.youtube.error,
       });
     }
     if (page.seen) {
       items.push({
-        label: "In this visit bucket",
-        title: "This page was already encountered in the current visit bucket",
+        label: m.popup_in_visit_bucket(),
+        title: m.popup_in_visit_bucket_title(),
       });
     }
     if (page.truncated) {
       items.push({
-        label: "Truncated",
+        label: m.popup_truncated_badge(),
         tone: "warn",
-        title: "The page is longer than the capture limit",
+        title: m.popup_truncated_title(),
       });
     }
     return items;
@@ -106,9 +119,9 @@
         if (error) {
           reject(new Error(error.message));
         } else if (!response) {
-          reject(new Error("The extension worker did not answer."));
+          reject(new Error(m.popup_worker_no_answer()));
         } else if (!response.ok) {
-          reject(new Error(response.error || "request failed"));
+          reject(new Error(response.error || m.popup_request_failed()));
         } else {
           resolve(response as ResponseMap[K]);
         }
@@ -129,60 +142,67 @@
   function timeAgo(at: number | undefined): string {
     if (!at) return "";
     const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
-    if (seconds < 60) return "just now";
+    if (seconds < 60) return m.popup_just_now();
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 60) return m.popup_minutes_ago({ count: minutes });
     const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.round(hours / 24)}d ago`;
+    if (hours < 24) return m.popup_hours_ago({ count: hours });
+    return m.popup_days_ago({ count: Math.round(hours / 24) });
   }
 
   function timeUntil(at: number | null | undefined): string {
     if (!at) return "";
     const seconds = Math.max(0, Math.round((at - Date.now()) / 1000));
-    if (seconds < 60) return "in under a minute";
+    if (seconds < 60) return m.popup_in_under_a_minute();
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return `in ${minutes}m`;
+    if (minutes < 60) return m.popup_in_minutes({ count: minutes });
     const hours = Math.round(minutes / 60);
-    return `in ${hours}h`;
+    return m.popup_in_hours({ count: hours });
   }
 
   function queueText(info: QueueInfo): string {
     const count = Number(info.count) || 0;
     if (info.authBlocked) {
-      return `${count} capture${count === 1 ? "" : "s"} waiting · ${
-        info.authError || "API key revoked or invalid — open mem2 → Settings → API keys"
-      }`;
+      return m.popup_queue_auth_blocked({
+        count,
+        error: info.authError || m.popup_api_key_invalid_short(),
+      });
     }
-    const next = info.nextAt ? ` · next try ${timeUntil(info.nextAt)}` : "";
-    return `${count} capture${count === 1 ? "" : "s"} waiting to sync${next}`;
+    const next = info.nextAt ? m.popup_queue_next_try({ time: timeUntil(info.nextAt) }) : "";
+    return m.popup_queue_waiting_sync({ count, next });
   }
 
   function lastLine(entry: LastCapture): { text: string; kind: string } {
     if (entry.error) {
       return {
-        text: `Failed ${timeAgo(entry.at)}: ${entry.error}`,
+        text: m.popup_last_failed({ time: timeAgo(entry.at), error: entry.error }),
         kind: "err",
       };
     }
 
     const kind =
       entry.mode === "auto"
-        ? "Automatic"
+        ? m.popup_last_kind_automatic()
         : entry.mode === "retry"
-          ? "Outbox"
+          ? m.popup_last_kind_outbox()
           : entry.mode === "highlights"
-            ? "Highlights"
-            : "Manual";
-    const saved = entry.queued ? "queued" : entry.status === "updated" ? "updated" : "saved";
-    const chunks =
+            ? m.popup_last_kind_highlights()
+            : m.popup_last_kind_manual();
+    const details = `${entry.title ? ` · ${entry.title}` : ""}${
       !entry.queued && typeof entry.chunks === "number"
-        ? ` · ${entry.chunks} chunk${entry.chunks === 1 ? "" : "s"}`
-        : "";
-    const title = entry.title ? ` · ${entry.title}` : "";
-    const suffix = entry.queued ? " · waiting to sync" : "";
+        ? m.popup_last_chunks_suffix({ count: entry.chunks })
+        : ""
+    }`;
+    if (entry.queued) {
+      return {
+        text: m.popup_last_queued_line({ kind, time: timeAgo(entry.at), details }),
+        kind: "",
+      };
+    }
+    const saved =
+      entry.status === "updated" ? m.popup_last_updated_word() : m.popup_last_saved_word();
     return {
-      text: `${kind} ${saved} ${timeAgo(entry.at)}${title}${chunks}${suffix}`,
+      text: m.popup_last_line({ kind, saved, time: timeAgo(entry.at), details }),
       kind: "",
     };
   }
@@ -194,80 +214,94 @@
   } {
     if (!entry.configured) {
       return {
-        label: "Not connected",
-        detail: "Capture is paused until a server is configured.",
+        label: m.popup_auto_not_connected_label(),
+        detail: m.popup_auto_not_connected_detail(),
         kind: "off",
       };
     }
     if (!entry.hasPermission) {
       return {
-        label: "No page access",
-        detail: "Capture is paused until the extension can read pages.",
+        label: m.popup_auto_no_page_access_label(),
+        detail: m.popup_auto_no_page_access_detail(),
         kind: "off",
       };
     }
     if (!entry.apiKeySet) {
       return {
-        label: "No API key",
-        detail: "Capture is paused until a key is configured.",
+        label: m.popup_auto_no_api_key_label(),
+        detail: m.popup_auto_no_api_key_detail(),
         kind: "off",
       };
     }
     if (!entry.autoCapture) {
       return {
-        label: "Automatic capture is off",
-        detail: "Manual capture still works from the buttons below.",
+        label: m.popup_auto_off_label(),
+        detail: m.popup_auto_off_detail(),
         kind: "off",
       };
     }
     if (!entry.auto.allowed) {
       return {
-        label: "Not capturing this page",
-        detail: entry.auto.reason || "not eligible for automatic capture",
+        label: m.popup_auto_not_capturing_label(),
+        detail: entry.auto.reason || m.popup_not_eligible_auto(),
         kind: "skip",
       };
     }
     return {
-      label: "Will capture this page",
-      detail: "Automatic capture is on and this page passed the local rules.",
+      label: m.popup_auto_will_capture_label(),
+      detail: m.popup_auto_will_capture_detail(),
       kind: "ok",
     };
   }
 
   function sizeLine(entry: Preview): string {
-    let detail = `${entry.chars.toLocaleString()} characters`;
+    let detail: string = m.popup_character_count({ count: entry.chars });
     if (entry.quality) {
-      detail += entry.quality.ok ? " · readable" : " · low quality";
+      detail += entry.quality.ok
+        ? m.popup_size_readable_suffix()
+        : m.popup_size_low_quality_suffix();
     }
     if (entry.youtube) {
-      const language = entry.youtube.language
-        ? `: ${entry.youtube.language}${entry.youtube.automatic ? " (auto)" : ""}`
-        : "";
+      const language = entry.youtube.language ? `: ${entry.youtube.language}` : "";
+      const automatic: string = entry.youtube.automatic ? m.popup_auto_suffix() : "";
       detail += entry.youtube.transcript
-        ? ` · transcript${language}`
-        : ` · no transcript${entry.youtube.error ? ` (${entry.youtube.error})` : ""}`;
+        ? m.popup_size_transcript_suffix({ language, automatic })
+        : m.popup_size_no_transcript_suffix({
+            error: entry.youtube.error ? ` (${entry.youtube.error})` : "",
+          });
     }
-    if (entry.truncated) detail += " · will be truncated";
+    if (entry.truncated) detail += m.popup_size_truncated_suffix();
     return detail;
   }
 
-  function describeRule(entry: Preview): string {
+  function describeRuleBody(entry: Preview): string {
     const rule = entry.rule;
-    let text: string;
     if (rule.allowedBy && rule.blockedBy) {
-      text = `allowed by “${rule.allowedBy}” (overrides “${rule.blockedBy}”)`;
-    } else if (rule.allowedBy) {
-      text = `allowed by “${rule.allowedBy}”`;
-    } else if (rule.blockedBy) {
-      text = `blocked by “${rule.blockedBy}”`;
-    } else if (entry.policy && entry.policy.action === "manual") {
-      text = `skipped by the “${entry.policy.registry}” site list`;
-    } else if (entry.auto.allowed) {
-      text = "no site rule — captured by default";
-    } else {
-      text = "no site rule — not captured automatically";
+      return m.popup_rule_allowed_overrides({
+        allowedBy: rule.allowedBy,
+        blockedBy: rule.blockedBy,
+      });
     }
-    return `${rule.host}: ${text}.`;
+    if (rule.allowedBy) {
+      return m.popup_rule_allowed_by({ allowedBy: rule.allowedBy });
+    }
+    if (rule.blockedBy) {
+      return m.popup_rule_blocked_by({ blockedBy: rule.blockedBy });
+    }
+    if (entry.policy && entry.policy.action === "manual") {
+      return m.popup_rule_manual_skipped({ registry: entry.policy.registry });
+    }
+    if (entry.auto.allowed) {
+      return m.popup_rule_default_captured();
+    }
+    return m.popup_rule_default_not_captured();
+  }
+
+  function describeRule(entry: Preview): string {
+    return m.popup_rule_host_description({
+      host: entry.rule.host,
+      text: describeRuleBody(entry),
+    });
   }
 
   function renderQueue(info: QueueInfo | null | undefined): void {
@@ -283,7 +317,7 @@
     renderQueue(entry.queue);
     renderLast(entry.last);
     if ((entry.chars || 0) === 0) {
-      setResult("This page has no readable text.", "err");
+      setResult(m.popup_page_no_readable_text_result(), "err");
     }
   }
 
@@ -303,17 +337,18 @@
     const id = tabId;
     if (busy || id === null) return;
     busy = true;
-    setResult(mode === "page" ? "Capturing page…" : "Saving selection…", "");
+    setResult(mode === "page" ? m.popup_capturing_page() : m.popup_saving_selection(), "");
     try {
       const response = await send({ type: "capture", tabId: id, mode });
       const result = response.result;
       if (result.queued) {
-        setResult("Saved to the outbox — it will sync when the server is reachable.", "ok");
+        setResult(m.popup_saved_to_outbox(), "ok");
       } else {
-        const saved = result.status === "updated" ? "Updated" : "Saved";
-        const chunks = `${result.chunk_count} chunk${result.chunk_count === 1 ? "" : "s"}`;
-        const truncated = result.truncated ? " · truncated to fit the body limit" : "";
-        setResult(`${saved} · ${chunks}${truncated}`, "ok");
+        const saved =
+          result.status === "updated" ? m.popup_result_updated() : m.popup_result_saved();
+        const chunks = m.popup_chunks_count({ count: result.chunk_count });
+        const truncated = result.truncated ? m.popup_result_truncated_suffix() : "";
+        setResult(m.popup_capture_result({ saved, chunks, truncated }), "ok");
       }
       showOpen = true;
 
@@ -363,16 +398,14 @@
       const worked = action === "block" ? !allowed : allowed;
       if (worked) {
         setResult(
-          action === "block"
-            ? "This site will not be captured automatically."
-            : "This site will be captured automatically.",
+          action === "block" ? m.popup_site_blocked_result() : m.popup_site_allowed_result(),
           "ok",
         );
       } else {
         setResult(
-          `Rule saved, but automatic capture still skips this page: ${
-            response.verdict.reason || "not eligible"
-          }.`,
+          m.popup_rule_saved_but_skipped({
+            reason: response.verdict.reason || m.popup_not_eligible(),
+          }),
           "err",
         );
       }
@@ -386,21 +419,17 @@
   async function drainOutbox(): Promise<void> {
     if (busy) return;
     busy = true;
-    setResult("Retrying queued captures…", "");
+    setResult(m.popup_retrying_queued(), "");
     try {
       const response = await send({ type: "queue-drain" });
       renderQueue(response);
       if (response.authBlocked) {
-        setResult(
-          response.authError ||
-            "API key revoked or invalid — open mem2 → Settings → API keys and save a new one.",
-          "err",
-        );
+        setResult(response.authError || m.popup_api_key_invalid_long(), "err");
       } else {
         setResult(
           response.drained
-            ? `Synced ${response.drained} queued capture${response.drained === 1 ? "" : "s"}.`
-            : "Nothing could be synced yet; it will retry automatically.",
+            ? m.popup_synced_queued({ count: response.drained })
+            : m.popup_nothing_synced(),
           response.drained ? "ok" : "",
         );
       }
@@ -426,8 +455,8 @@
     });
     tabId = tab && Number.isInteger(tab.id) ? (tab.id as number) : null;
     if (tabId === null) {
-      setStatus("No active tab.", "err");
-      setResult("Open a normal web page and try again.", "err");
+      setStatus(m.popup_no_active_tab(), "err");
+      setResult(m.popup_open_normal_page(), "err");
       return;
     }
 
@@ -442,28 +471,21 @@
     serverUrl = status.serverUrl || "";
     renderQueue(status);
     if (!status.configured) {
-      setStatus("Set the mem2 server URL in Settings first.", "err");
+      setStatus(m.popup_set_server_url_first(), "err");
       return;
     }
     if (!status.hasPermission) {
-      setStatus("The extension has no access to web pages. Check its site access.", "err");
-      setResult("Allow access on http(s) pages and reopen this popup.", "err");
+      setStatus(m.popup_no_page_access_status(), "err");
+      setResult(m.popup_allow_access_reopen(), "err");
       renderLast(status.last);
       return;
     }
     if (status.authBlocked) {
-      setStatus(
-        status.authError ||
-          "API key revoked or invalid — open mem2 → Settings → API keys and save a new one.",
-        "err",
-      );
+      setStatus(status.authError || m.popup_api_key_invalid_long(), "err");
     } else if (status.apiKeySet) {
-      setStatus(`Connected to ${serverUrl}`, "ok");
+      setStatus(m.popup_connected_to({ serverUrl }), "ok");
     } else {
-      setStatus(
-        "No API key set. Create one in mem2 → Settings → API keys, then add it here.",
-        "err",
-      );
+      setStatus(m.popup_no_api_key_set(), "err");
     }
     showOpen = true;
 
@@ -471,7 +493,7 @@
       const response = await send({ type: "preview", tabId });
       renderPreview(response.preview);
     } catch (error) {
-      setStatus("This page cannot be read by the extension.", "err");
+      setStatus(m.popup_page_cannot_be_read(), "err");
       setResult(String((error as Error).message || error), "err");
       renderLast(status.last);
     }
@@ -489,16 +511,17 @@
     <span class="brand-mark" aria-hidden="true">m2</span>
     <span class="brand-name">
       <strong>mem2</strong>
-      <span>Capture</span>
+      <span>{m.options_tab_capture()}</span>
     </span>
   </div>
   <div class="topbar-actions">
     <ThemeToggle />
+    <LanguageToggle />
     <IconButton
       size="md"
       onclick={openSettings}
-      title="Extension settings"
-      aria-label="Extension settings"
+      title={m.popup_extension_settings()}
+      aria-label={m.popup_extension_settings()}
     >
       <SettingsIcon class="icon-sm" aria-hidden="true" />
     </IconButton>
@@ -516,12 +539,12 @@
     {/if}
     <span class="connection-text">{statusText}</span>
     {#if statusKind === "err"}
-      <Button variant="secondary" size="sm" onclick={openSettings}>Settings</Button>
+      <Button variant="secondary" size="sm" onclick={openSettings}>{m.popup_settings()}</Button>
     {/if}
   </div>
 
   <section class="page">
-    <p class="eyebrow">Current page</p>
+    <p class="eyebrow">{m.popup_current_page()}</p>
     <h1>{titleText}</h1>
     {#if page?.url}
       <p class="url" title={page.url}>
@@ -558,10 +581,10 @@
     >
       <span class="preview-title">
         <PreviewIcon class="icon-sm" aria-hidden="true" />
-        Page preview
+        {m.popup_page_preview()}
       </span>
       <span class="preview-toggle">
-        {previewOpen ? "Hide" : "Show"}
+        {previewOpen ? m.popup_hide() : m.popup_show()}
         {#if previewOpen}
           <ChevronUpIcon class="icon-sm" aria-hidden="true" />
         {:else}
@@ -581,26 +604,16 @@
           <ShieldIcon class="icon-sm" aria-hidden="true" />
           <strong>{page?.rule?.host}</strong>
         </span>
-        <div class="segmented" role="group" aria-label="Automatic capture on this site">
-          <button
-            type="button"
-            class={{ active: siteMode === "allow" }}
-            aria-pressed={siteMode === "allow"}
-            onclick={() => void setRule("allow")}
-            title="Always capture this site automatically"
-          >
-            Allow
-          </button>
-          <button
-            type="button"
-            class={{ active: siteMode === "block" }}
-            aria-pressed={siteMode === "block"}
-            onclick={() => void setRule("block")}
-            title="Never capture this site automatically"
-          >
-            Block
-          </button>
-        </div>
+        <SegmentedControl
+          variant="compact"
+          ariaLabel={m.popup_site_auto_aria()}
+          value={siteMode === "allow" || siteMode === "block" ? siteMode : undefined}
+          onchange={(v) => void setRule(v)}
+          options={[
+            { value: "allow", label: m.popup_allow(), title: m.popup_allow_title() },
+            { value: "block", label: m.popup_block(), title: m.popup_block_title() },
+          ]}
+        />
       </div>
       <p class="site-note">{ruleNote}</p>
     </section>
@@ -615,7 +628,7 @@
       onclick={() => void run("page")}
     >
       <SaveIcon class="icon-sm" aria-hidden="true" />
-      Capture page
+      {m.popup_capture_page()}
     </Button>
     <div class="action-row">
       <Button
@@ -625,14 +638,16 @@
         disabled={busy || selectionChars === 0}
         onclick={() => void run("selection")}
         title={selectionChars
-          ? "Save the selected text as a note"
-          : "Select text on the page first"}
+          ? m.popup_save_selection_note_title()
+          : m.popup_select_text_first_title()}
       >
         <SelectionIcon class="icon-sm" aria-hidden="true" />
         <span class="min-w-0 truncate"
           >{selectionChars
-            ? `Save selection (${selectionChars.toLocaleString()})`
-            : "Save selection"}</span
+            ? m.popup_save_selection_count({
+                count: selectionChars.toLocaleString(getLocale()),
+              })
+            : m.popup_save_selection()}</span
         >
       </Button>
       <Button
@@ -641,10 +656,10 @@
         class="flex-1"
         disabled={busy || pageChars === 0}
         onclick={() => void runHighlight()}
-        title="Mark passages and save them as one note"
+        title={m.popup_highlight_title()}
       >
         <HighlightIcon class="icon-sm" aria-hidden="true" />
-        <span>Highlight</span>
+        <span>{m.popup_highlight()}</span>
       </Button>
     </div>
   </section>
@@ -668,14 +683,14 @@
       <span>{queueText(queue)}</span>
       <Button variant="ghost" size="sm" onclick={() => void drainOutbox()}>
         <RetryIcon class="icon-sm" aria-hidden="true" />
-        Retry
+        {m.popup_retry()}
       </Button>
     </div>
   {/if}
 
   {#if last}
     <section class="activity">
-      <p class="activity-label">Last capture</p>
+      <p class="activity-label">{m.popup_last_capture_label()}</p>
       <div class="activity-row {lastTone}">
         {#if lastTone === "err"}
           <FailedIcon class="icon-sm" aria-hidden="true" />
@@ -693,9 +708,9 @@
     <footer>
       <Button variant="ghost" size="sm" onclick={openMem2}>
         <ExternalIcon class="icon-sm" aria-hidden="true" />
-        Open mem2
+        {m.options_open_mem2()}
       </Button>
-      <Button variant="ghost" size="sm" onclick={openWebSettings}>Account</Button>
+      <Button variant="ghost" size="sm" onclick={openWebSettings}>{m.popup_account()}</Button>
     </footer>
   {/if}
 </main>
@@ -1060,36 +1075,6 @@
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .segmented {
-    display: inline-flex;
-    flex: none;
-    padding: 2px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--bg);
-  }
-
-  .segmented button {
-    padding: 3px 8px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--dim);
-    font-size: 10px;
-    font-weight: 600;
-  }
-
-  .segmented button:not(:disabled):hover {
-    background: var(--panel-2);
-    color: var(--fg);
-    filter: none;
-  }
-
-  .segmented button.active {
-    background: var(--accent-soft);
-    color: var(--accent);
   }
 
   .site-note {

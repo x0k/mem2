@@ -12,11 +12,14 @@
   import "@xyflow/svelte/style.css";
   import FlowFit from "./FlowFit.svelte";
   import { icons, nodeIcons } from "./icons";
+  import { m } from "./paraglide/messages.js";
   import {
     NODE_GROUPS,
     flowEdgeFor,
+    handleLabel,
     kindLabel,
     newNode,
+    nodeGroupLabel,
     nodeLabel,
     normalisePipeline,
     outputsFor,
@@ -65,6 +68,20 @@
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePipeline(pipelineFromFlow(nodes, edges)));
   const errors = $derived(validatePipeline(pipeline));
+
+  // Edge labels are translated strings stored on the bound edges (stamped by
+  // `flowEdgeFor` when an edge is created), so they cannot follow the locale
+  // on their own. Re-stamp them whenever the localized handle labels change;
+  // the identity check keeps this from writing on every graph update.
+  $effect(() => {
+    const relabelled = edges.map((edge) => {
+      const source = nodes.find((node) => node.id === edge.source);
+      if (!source) return edge;
+      const label = handleLabel(source.data.node, edge.sourceHandle ?? "");
+      return label === edge.label ? edge : { ...edge, label };
+    });
+    if (relabelled.some((edge, index) => edge !== edges[index])) edges = relabelled;
+  });
 
   function selectNode(id: string | null): void {
     nodes = nodes.map((node) =>
@@ -167,10 +184,11 @@
 {#snippet registryPanel()}
   <div class="site-lists">
     <div class="site-lists-head">
-      <strong>Site lists</strong>
+      <strong>{m.pipeline_site_lists()}</strong>
       {#if onuploadregistry}
         <Button variant="ghost" size="sm" onclick={() => registryInput?.click()}>
-          <UploadIcon class="icon-sm" aria-hidden="true" /> Upload
+          <UploadIcon class="icon-sm" aria-hidden="true" />
+          {m.pipeline_upload()}
         </Button>
       {/if}
     </div>
@@ -179,15 +197,16 @@
         {#each registries as registry (registry.id)}
           <li>
             <span>
-              {registry.name} · {registry.patterns.length} pattern{registry.patterns.length === 1
-                ? ""
-                : "s"}
+              {m.pipeline_registry_pattern_count({
+                name: registry.name,
+                count: registry.patterns.length,
+              })}
             </span>
             {#if onremoveregistry}
               <IconButton
                 size="sm"
-                aria-label={`Remove ${registry.name}`}
-                title="Remove this site list"
+                aria-label={m.pipeline_remove_site_list_aria({ name: registry.name })}
+                title={m.pipeline_remove_site_list_title()}
                 onclick={() => onremoveregistry?.(registry.id)}
               >
                 <CloseIcon class="icon-sm" aria-hidden="true" />
@@ -197,7 +216,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="hint">No site lists uploaded; they are optional.</p>
+      <p class="hint">{m.pipeline_no_site_lists()}</p>
     {/if}
     <input
       type="file"
@@ -213,12 +232,13 @@
   <div class="pipeline-toolbar">
     <details class="add-node" bind:this={addMenu}>
       <summary class="primary">
-        <AddIcon class="icon-sm" aria-hidden="true" /> Add node
+        <AddIcon class="icon-sm" aria-hidden="true" />
+        {m.pipeline_add_node()}
       </summary>
       <div class="add-menu" role="menu">
-        {#each NODE_GROUPS as group (group.label)}
+        {#each NODE_GROUPS as group (group.labelKey)}
           <div class="add-group">
-            <span class="add-group-label">{group.label}</span>
+            <span class="add-group-label">{nodeGroupLabel(group)}</span>
             {#each group.kinds as kind (kind)}
               {const KindIcon = $derived(nodeIcons[kind])}
               <button type="button" role="menuitem" onclick={() => addNode(kind)}>
@@ -234,7 +254,7 @@
     <span class="toolbar-spacer"></span>
 
     <span class="validation {errors.length ? 'err' : 'ok'}">
-      {errors.length ? `${errors.length} issue${errors.length === 1 ? "" : "s"}` : "Pipeline ready"}
+      {errors.length ? m.pipeline_issues_count({ count: errors.length }) : m.pipeline_ready()}
     </span>
   </div>
 
@@ -275,8 +295,8 @@
           </div>
           <IconButton
             size="sm"
-            aria-label="Close node settings"
-            title="Close node settings"
+            aria-label={m.pipeline_close_node_settings()}
+            title={m.pipeline_close_node_settings()}
             onclick={() => selectNode(null)}
           >
             <CloseIcon class="icon-sm" aria-hidden="true" />
@@ -285,7 +305,7 @@
 
         <div class="config-body">
           <label class="field">
-            Label
+            {m.pipeline_label()}
             <input
               type="text"
               value={selectedNode.label || ""}
@@ -296,24 +316,24 @@
 
           {#if selectedNode.kind === "url"}
             {#if isGlobalList(selectedNode)}
-              <p class="hint">Pinned. The popup's quick rules edit this list.</p>
+              <p class="hint">{m.pipeline_global_list_pinned_hint()}</p>
             {/if}
             <label class="field">
-              URL patterns
+              {m.pipeline_url_patterns()}
               <textarea
                 rows="6"
                 spellcheck="false"
                 placeholder="*://example.com/*&#10;*://*.example.com/*"
                 value={(selectedNode.patterns || []).join("\n")}
                 oninput={(event) => updatePatterns(event.currentTarget.value)}></textarea>
-              <span class="hint">One URLPattern per line.</span>
+              <span class="hint">{m.pipeline_url_patterns_hint()}</span>
             </label>
             {#if isGlobalBlocklist(selectedNode)}
               {@render registryPanel()}
             {/if}
           {:else if selectedNode.kind === "quality"}
             <label class="field">
-              Minimum characters
+              {m.pipeline_min_chars()}
               <input
                 type="number"
                 min="0"
@@ -324,10 +344,10 @@
                     minChars: Math.max(0, Number(event.currentTarget.value) || 0),
                   })}
               />
-              <span class="hint">0 disables the length check.</span>
+              <span class="hint">{m.pipeline_min_chars_hint()}</span>
             </label>
             <label class="field">
-              Minimum paragraphs
+              {m.pipeline_min_paragraphs()}
               <input
                 type="number"
                 min="0"
@@ -338,10 +358,10 @@
                     minParagraphs: Math.max(0, Math.round(Number(event.currentTarget.value) || 0)),
                   })}
               />
-              <span class="hint">0 disables the paragraph check.</span>
+              <span class="hint">{m.pipeline_min_paragraphs_hint()}</span>
             </label>
             <label class="field">
-              Maximum link density (%)
+              {m.pipeline_max_link_density()}
               <input
                 type="number"
                 min="0"
@@ -356,71 +376,68 @@
                     ),
                   })}
               />
-              <span class="hint">Share of the text inside links. 100 disables the check.</span>
+              <span class="hint">{m.pipeline_max_link_density_hint()}</span>
             </label>
             <p class="hint">
-              Readability also rejects login forms, pages with no readable text, and pages without
-              article-like content.
+              {m.pipeline_quality_hint()}
             </p>
           {:else if selectedNode.kind === "skip"}
             <label class="field">
-              Skip reason
+              {m.pipeline_skip_reason()}
               <input
                 type="text"
                 value={selectedNode.reason || ""}
-                placeholder="why this page was skipped"
+                placeholder={m.pipeline_skip_reason_placeholder()}
                 oninput={(event) => updateNode({ reason: event.currentTarget.value })}
               />
-              <span class="hint">Pinned terminal; only the reason is editable.</span>
+              <span class="hint">{m.pipeline_skip_hint()}</span>
             </label>
           {:else if selectedNode.kind === "decision"}
             <label class="field">
-              Prompt
+              {m.pipeline_decision_prompt()}
               <textarea
                 rows="4"
                 value={selectedNode.prompt || ""}
-                placeholder="Optional extra guidance, e.g. “keep long interviews, skip product pages”"
+                placeholder={m.pipeline_decision_prompt_placeholder()}
                 oninput={(event) => updateNode({ prompt: event.currentTarget.value })}></textarea>
               <span class="hint">
-                Sent with the URL, title and readability numbers. The Keep, Skip and Unsure answers
-                stay fixed.
+                {m.pipeline_decision_prompt_hint()}
               </span>
             </label>
             <p class="hint">
-              Only pages that reach this node are sent. The server's policy decides whether the
-              model is called.
+              {m.pipeline_decision_hint()}
             </p>
           {:else if selectedNode.kind === "seen"}
             <p class="hint">
-              Groups visits to the same page into one encounter. Only the first visit captures;
-              later visits inside the gap are a silent skip and are not written to the skip log.
+              {m.pipeline_seen_hint()}
             </p>
           {:else if selectedNode.kind === "entry"}
             <p class="hint">
-              The graph starts here when a page finishes loading. There is exactly one entry node.
+              {m.pipeline_entry_hint()}
             </p>
           {:else if selectedNode.kind === "capture"}
-            <p class="hint">Pinned terminal. Reaching it saves the page to mem2.</p>
+            <p class="hint">{m.pipeline_capture_hint()}</p>
           {/if}
         </div>
 
         <div class="config-foot">
           {#if !isPinnedNode(selectedNode)}
             <Button variant="danger" size="sm" onclick={removeSelected}>
-              <DeleteIcon class="icon-sm" aria-hidden="true" /> Delete node
+              <DeleteIcon class="icon-sm" aria-hidden="true" />
+              {m.pipeline_delete_node()}
             </Button>
           {/if}
         </div>
       {:else}
         <div class="config-empty">
-          <h3>Node settings</h3>
+          <h3>{m.pipeline_node_settings()}</h3>
           <p class="hint">
-            Select a node to edit it. Drag from an output dot to connect two nodes. <kbd>Delete</kbd
-            > removes the selected node unless it is pinned.
+            {m.pipeline_config_empty_before()}<kbd>{m.pipeline_delete_key()}</kbd
+            >{m.pipeline_config_empty_after()}
           </p>
           <div class="legend">
-            <span><i class="legend-dot pass"></i> Matched / Pass / Keep</span>
-            <span><i class="legend-dot fail"></i> Not matched / Fail / Skip</span>
+            <span><i class="legend-dot pass"></i> {m.pipeline_legend_pass()}</span>
+            <span><i class="legend-dot fail"></i> {m.pipeline_legend_fail()}</span>
           </div>
         </div>
       {/if}

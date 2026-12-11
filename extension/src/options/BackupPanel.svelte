@@ -2,6 +2,7 @@
   import { Button, PanelHead, Spinner, Switch } from "mem2-ui";
 
   import { icons } from "../icons";
+  import { m } from "../paraglide/messages.js";
 
   let {
     onexport,
@@ -39,84 +40,81 @@
   }
 </script>
 
-<PanelHead icon={BackupIcon} title="Backup" headingLevel={1}>
-  Move your pipeline, connection settings and uploaded site lists to another browser profile. The
-  API key is never included in an export or a server backup.
+<PanelHead icon={BackupIcon} title={m.backup_title()} headingLevel={1}>
+  {m.backup_description()}
 </PanelHead>
 
 <div class="panel-body">
   <section class="group">
-    <h2>Server</h2>
+    <h2>{m.backup_server_heading()}</h2>
 
     <Switch
       checked={autoSync}
       onchange={(v) => onautosync(v)}
-      title="Sync automatically"
-      description="Upload after saving; adopt the server copy when Settings opens if it is newer. Off by default; needs an API key."
+      title={m.backup_auto_sync_title()}
+      description={m.backup_auto_sync_description()}
     />
 
     <div class="action-card">
       <div class="action-copy">
-        <strong>Back up to the server</strong>
+        <strong>{m.backup_to_server_title()}</strong>
         <span class="meta">
-          Stores one verbatim settings document on the mem2 server, keyed by <code
-            >mem2-extension/settings</code
-          >. Backing up again replaces it in place. The API key is excluded.
+          {m.backup_to_server_before()}<code>mem2-extension/settings</code
+          >{m.backup_to_server_after()}
         </span>
       </div>
       <Button variant="secondary" size="lg" disabled={syncing} onclick={onsyncpush}>
         {#if syncing}
-          <Spinner /> Working…
+          <Spinner /> {m.backup_working()}
         {:else}
-          <ImportIcon class="icon-sm" aria-hidden="true" /> Back up
+          <ImportIcon class="icon-sm" aria-hidden="true" /> {m.backup_back_up_button()}
         {/if}
       </Button>
     </div>
 
     <div class="action-card">
       <div class="action-copy">
-        <strong>Restore from the server</strong>
+        <strong>{m.backup_restore_title()}</strong>
         <span class="meta">
-          Reads the settings document back and applies it here. The API key already configured in
-          this profile is kept.
+          {m.backup_restore_description()}
         </span>
       </div>
       <Button variant="secondary" size="lg" disabled={syncing} onclick={onsyncpull}>
         {#if syncing}
-          <Spinner /> Working…
+          <Spinner /> {m.backup_working()}
         {:else}
-          <ExportIcon class="icon-sm" aria-hidden="true" /> Restore
+          <ExportIcon class="icon-sm" aria-hidden="true" /> {m.backup_restore_button()}
         {/if}
       </Button>
     </div>
   </section>
 
   <section class="group">
-    <h2>Local file</h2>
+    <h2>{m.backup_local_file_heading()}</h2>
 
     <div class="action-card">
       <div class="action-copy">
-        <strong>Export settings</strong>
+        <strong>{m.backup_export_title()}</strong>
         <span class="meta">
-          Downloads a JSON file with the pipeline, site lists and connection settings — without the
-          API key.
+          {m.backup_export_description()}
         </span>
       </div>
       <Button variant="secondary" size="lg" onclick={onexport}>
-        <ExportIcon class="icon-sm" aria-hidden="true" /> Export
+        <ExportIcon class="icon-sm" aria-hidden="true" />
+        {m.backup_export_button()}
       </Button>
     </div>
 
     <div class="action-card">
       <div class="action-copy">
-        <strong>Import settings</strong>
+        <strong>{m.backup_import_title()}</strong>
         <span class="meta">
-          Replaces the pipeline and, when present, the site lists. The API key already configured in
-          this profile is kept.
+          {m.backup_import_description()}
         </span>
       </div>
       <Button variant="secondary" size="lg" onclick={pickFile}>
-        <ImportIcon class="icon-sm" aria-hidden="true" /> Import
+        <ImportIcon class="icon-sm" aria-hidden="true" />
+        {m.backup_import_button()}
       </Button>
       <input
         type="file"

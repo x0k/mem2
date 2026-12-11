@@ -7,6 +7,8 @@
 // validation mirror, so it must not pull the SvelteFlow runtime into Node.
 import type { Edge, Node } from "@xyflow/svelte";
 
+import { m } from "#lib/paraglide/messages.js";
+
 import type { CategoryKind } from "./types";
 
 export { SOURCE_TYPES } from "./types";
@@ -110,16 +112,23 @@ export interface CategoryKindDef {
   variants: string[];
 }
 
+// Labels are evaluated at import time: the web app reloads on a locale switch
+// (and Node unit tests resolve to the base locale), so they are always in the
+// active language where this module runs.
 export const CATEGORY_KINDS: CategoryKindDef[] = [
   {
     kind: "topic",
-    label: "Topic",
+    label: m.policy_category_topic(),
     variants: ["technology", "science", "health", "money", "culture", "other"],
   },
-  { kind: "durability", label: "Durability", variants: ["evergreen", "ephemeral"] },
+  {
+    kind: "durability",
+    label: m.policy_category_durability(),
+    variants: ["evergreen", "ephemeral"],
+  },
   {
     kind: "language",
-    label: "Language",
+    label: m.policy_category_language(),
     variants: ["english", "german", "french", "spanish", "russian", "chinese", "other"],
   },
 ];
@@ -162,11 +171,11 @@ export interface NodeGroup {
 /** The Add menu. Entry is pinned; every other kind, demote included, is addable and removable. */
 export const NODE_GROUPS: NodeGroup[] = [
   {
-    label: "Checks",
+    label: m.policy_group_checks(),
     kinds: ["domain", "url", "source", "category", "readability", "visits", "age"],
   },
-  { label: "Judgement", kinds: ["model"] },
-  { label: "Outcomes", kinds: ["settle", "defer", "remove"] },
+  { label: m.policy_group_judgement(), kinds: ["model"] },
+  { label: m.policy_group_outcomes(), kinds: ["settle", "defer", "remove"] },
 ];
 
 export interface OutputHandle {
@@ -174,45 +183,48 @@ export interface OutputHandle {
   label: string;
 }
 
-const OUTPUTS: Partial<Record<PolicyNodeKind, OutputHandle[]>> = {
-  entry: [{ id: ENTRY_OUT, label: "Start review" }],
-  domain: [
-    { id: MATCH, label: "Matches" },
-    { id: ELSE, label: "Otherwise" },
-  ],
-  url: [
-    { id: MATCH, label: "Matches" },
-    { id: ELSE, label: "Otherwise" },
-  ],
-  readability: [
-    { id: MATCH, label: "Readable" },
-    { id: ELSE, label: "Not readable" },
-  ],
-  source: [
-    { id: MATCH, label: "Matches" },
-    { id: ELSE, label: "Otherwise" },
-  ],
-  category: [
-    { id: MATCH, label: "Matches" },
-    { id: ELSE, label: "Otherwise" },
-  ],
-  visits: [
-    { id: MATCH, label: "At least" },
-    { id: ELSE, label: "Fewer" },
-  ],
-  age: [
-    { id: MATCH, label: "Older" },
-    { id: ELSE, label: "Newer" },
-  ],
-  model: [
-    { id: KEEP, label: "Keep text" },
-    { id: DEMOTE, label: "Demote" },
-    { id: UNSURE, label: "Unsure" },
-  ],
-};
+// Built per call so handle/edge labels resolve in the active locale at
+// graph-build time rather than freezing at import time.
+function outputDefs(kind: PolicyNodeKind): OutputHandle[] {
+  switch (kind) {
+    case "entry":
+      return [{ id: ENTRY_OUT, label: m.policy_output_start_review() }];
+    case "domain":
+    case "url":
+    case "source":
+    case "category":
+      return [
+        { id: MATCH, label: m.policy_output_matches() },
+        { id: ELSE, label: m.policy_output_otherwise() },
+      ];
+    case "readability":
+      return [
+        { id: MATCH, label: m.policy_output_readable() },
+        { id: ELSE, label: m.policy_output_not_readable() },
+      ];
+    case "visits":
+      return [
+        { id: MATCH, label: m.policy_output_at_least() },
+        { id: ELSE, label: m.policy_output_fewer() },
+      ];
+    case "age":
+      return [
+        { id: MATCH, label: m.policy_output_older() },
+        { id: ELSE, label: m.policy_output_newer() },
+      ];
+    case "model":
+      return [
+        { id: KEEP, label: m.policy_output_keep_text() },
+        { id: DEMOTE, label: m.policy_output_demote() },
+        { id: UNSURE, label: m.policy_output_unsure() },
+      ];
+    default:
+      return [];
+  }
+}
 
 export function outputsFor(node: PolicyNode): OutputHandle[] {
-  return OUTPUTS[node.kind] ?? [];
+  return outputDefs(node.kind);
 }
 
 export function handleLabel(node: PolicyNode, handle: string): string {
@@ -222,29 +234,29 @@ export function handleLabel(node: PolicyNode, handle: string): string {
 export function kindLabel(kind: PolicyNodeKind): string {
   switch (kind) {
     case "entry":
-      return "Entry point";
+      return m.policy_kind_entry();
     case "domain":
-      return "Domain";
+      return m.search_domain_label();
     case "url":
-      return "URL path";
+      return m.policy_kind_url();
     case "source":
-      return "Source type";
+      return m.policy_kind_source();
     case "category":
-      return "Category";
+      return m.policy_kind_category();
     case "readability":
-      return "Readability";
+      return m.policy_kind_readability();
     case "visits":
-      return "Visit count";
+      return m.policy_kind_visits();
     case "age":
-      return "Age";
+      return m.policy_kind_age();
     case "model":
-      return "Model review";
+      return m.policy_kind_model();
     case "settle":
-      return "Settle document";
+      return m.policy_kind_settle();
     case "remove":
-      return "Remove document";
+      return m.policy_kind_remove();
     case "defer":
-      return "Defer review";
+      return m.policy_kind_defer();
     default:
       // Unknown kinds can arrive from a newer server; show the raw kind
       // rather than crashing or going blank.
@@ -259,64 +271,70 @@ export function nodeLabel(node: PolicyNode): string {
 export function nodeSummary(node: PolicyNode): string {
   switch (node.kind) {
     case "entry":
-      return "the start of every review";
+      return m.policy_summary_entry();
     case "domain": {
       const domains = cleanList(node.domains ?? []).map((domain) =>
         domain.replace(/^\./, "").toLowerCase(),
       );
-      if (!domains.length) return "no domains yet";
+      if (!domains.length) return m.policy_summary_no_domains();
       if (domains.length === 1) return domains[0];
       return `${domains[0]} +${domains.length - 1}`;
     }
     case "url": {
       const paths = cleanList(node.paths ?? []);
-      if (!paths.length) return "no URL parts yet";
+      if (!paths.length) return m.policy_summary_no_url_parts();
       if (paths.length === 1) return paths[0];
       return `${paths[0]} +${paths.length - 1}`;
     }
     case "source": {
       const types = cleanList(node.sourceTypes ?? []);
-      return types.length ? types.join(", ") : "no source types yet";
+      return types.length ? types.join(", ") : m.policy_summary_no_source_types();
     }
     case "category": {
       const labels = cleanList(node.categoryLabels ?? []);
       const kind = (node.categoryKind ?? "durability").trim().toLowerCase();
-      if (!labels.length) return `no ${kind} labels yet`;
+      if (!labels.length) return m.policy_summary_no_category_labels({ kind });
       return `${kind}: ${labels[0]}${labels.length > 1 ? ` +${labels.length - 1}` : ""}`;
     }
     case "readability": {
       const paragraphs = Math.trunc(Number(node.minParagraphs ?? 2));
       const density = Math.trunc(Number(node.maxLinkDensity ?? 55));
       const chars = Math.trunc(Number(node.minChars ?? 0));
-      const base = `≥${paragraphs} paragraphs · ≤${density}% links`;
-      return chars > 0 ? `${base} · ≥${chars} chars` : base;
+      return chars > 0
+        ? m.policy_summary_readability_chars({ paragraphs, density, chars })
+        : m.policy_summary_readability({ paragraphs, density });
     }
     case "visits": {
       const threshold = Math.trunc(Number(node.visits ?? 0));
       return threshold > 0
-        ? `at least ${threshold} capture${threshold === 1 ? "" : "s"}`
-        : "no threshold yet";
+        ? m.policy_summary_visits({ count: threshold })
+        : m.policy_summary_no_threshold();
     }
     case "age": {
       const threshold = Math.trunc(Number(node.ageDays ?? 0));
-      const since = node.ageSince === "first_capture" ? "first" : "last";
+      const since =
+        node.ageSince === "first_capture"
+          ? m.policy_summary_first_capture()
+          : m.policy_summary_last_capture();
       return threshold > 0
-        ? `${threshold} day${threshold === 1 ? "" : "s"} since the ${since} capture`
-        : "no age yet";
+        ? m.policy_summary_age({ count: threshold, since })
+        : m.policy_summary_no_age();
     }
     case "model": {
       const input = inputLabel(node.input);
-      return node.prompt ? `${input} · custom prompt` : input;
+      return node.prompt ? m.policy_summary_model_custom({ input }) : input;
     }
     case "settle":
-      return node.settleTo === "stub" ? "title, URL and gist only" : "URL, title, gist and vectors";
+      return node.settleTo === "stub"
+        ? m.policy_summary_settle_stub()
+        : m.policy_summary_settle_semantic();
     case "remove":
-      return "nothing survives";
+      return m.policy_summary_remove();
     case "defer": {
       const days = Math.trunc(Number(node.deferDays ?? 0));
-      if (days <= 0) return "no delay yet";
-      if (days >= MAX_DEFER_DAYS) return "hold the full text";
-      return `review again in ${days} day${days === 1 ? "" : "s"}`;
+      if (days <= 0) return m.policy_summary_no_delay();
+      if (days >= MAX_DEFER_DAYS) return m.policy_summary_hold_text();
+      return m.policy_summary_defer({ count: days });
     }
   }
 }
@@ -324,11 +342,11 @@ export function nodeSummary(node: PolicyNode): string {
 export function inputLabel(input: ModelInput | undefined): string {
   switch (input) {
     case "excerpt":
-      return "metadata, gist and excerpt";
+      return m.policy_input_excerpt();
     case "gist":
-      return "metadata and gist";
+      return m.policy_input_gist();
     default:
-      return "metadata only";
+      return m.policy_input_metadata();
   }
 }
 
@@ -563,74 +581,83 @@ function distinct(values: string[]): string[] {
 export function validatePolicy(policy: Policy): string[] {
   const errors: string[] = [];
   if (policy.version !== POLICY_VERSION) {
-    errors.push(`Unsupported policy version ${policy.version}.`);
+    errors.push(m.policy_error_version({ version: policy.version }));
   }
   if (!policy.nodes.length) {
-    errors.push("The policy needs an entry node.");
+    errors.push(m.policy_error_needs_entry());
     return errors;
   }
   if (policy.nodes.length > MAX_NODES) {
-    errors.push(`A policy may have at most ${MAX_NODES} nodes.`);
+    errors.push(m.policy_error_max_nodes({ max: MAX_NODES }));
   }
 
   const ids = new Set<string>();
   let entries = 0;
   for (const node of policy.nodes) {
     const id = node.id.trim();
-    if (!id) errors.push("Every node needs an id.");
-    if (id !== node.id) errors.push(`Node id “${node.id}” has leading or trailing whitespace.`);
-    if ([...id].length > 64) errors.push(`Node id “${id}” is too long.`);
-    if (ids.has(id)) errors.push(`Duplicate node id “${id}”.`);
+    if (!id) errors.push(m.policy_error_id_required());
+    if (id !== node.id) errors.push(m.policy_error_id_whitespace({ id: node.id }));
+    if ([...id].length > 64) errors.push(m.policy_error_id_too_long({ id }));
+    if (ids.has(id)) errors.push(m.policy_error_duplicate_id({ id }));
     ids.add(id);
     if (!POLICY_KINDS.includes(node.kind)) {
-      errors.push(`Node “${id || node.id}” has unknown kind “${String(node.kind)}”.`);
+      errors.push(m.policy_error_unknown_kind({ id: id || node.id, kind: String(node.kind) }));
     }
     if (node.kind === "entry") entries += 1;
     if (node.kind === "domain") {
       const domains = (node.domains ?? []).filter((domain) => domain.trim());
-      if (!domains.length) errors.push(`“${nodeLabel(node)}” needs at least one domain.`);
-      if (domains.length > 100) errors.push(`“${nodeLabel(node)}” may match at most 100 domains.`);
+      if (!domains.length) errors.push(m.policy_error_domain_required({ label: nodeLabel(node) }));
+      if (domains.length > 100) errors.push(m.policy_error_domain_max({ label: nodeLabel(node) }));
     }
     if (node.kind === "url") {
       const paths = (node.paths ?? []).filter((path) => path.trim());
-      if (!paths.length) errors.push(`“${nodeLabel(node)}” needs at least one URL part.`);
+      if (!paths.length) errors.push(m.policy_error_url_required({ label: nodeLabel(node) }));
       if (paths.length > MAX_URL_PATHS) {
-        errors.push(`“${nodeLabel(node)}” may match at most ${MAX_URL_PATHS} URL parts.`);
+        errors.push(m.policy_error_url_max({ label: nodeLabel(node), max: MAX_URL_PATHS }));
       }
     }
     if (node.kind === "readability") {
       const minChars = Math.trunc(Number(node.minChars ?? 0));
       if (!(minChars >= 0 && minChars <= MAX_READABILITY_CHARS)) {
         errors.push(
-          `“${nodeLabel(node)}” needs a minimum character count between 0 and ${MAX_READABILITY_CHARS}.`,
+          m.policy_error_min_chars_range({
+            label: nodeLabel(node),
+            max: MAX_READABILITY_CHARS,
+          }),
         );
       }
       const minParagraphs = Math.trunc(Number(node.minParagraphs ?? 2));
       if (!(minParagraphs >= 0 && minParagraphs <= MAX_READABILITY_PARAGRAPHS)) {
         errors.push(
-          `“${nodeLabel(node)}” needs a minimum paragraph count between 0 and ${MAX_READABILITY_PARAGRAPHS}.`,
+          m.policy_error_min_paragraphs_range({
+            label: nodeLabel(node),
+            max: MAX_READABILITY_PARAGRAPHS,
+          }),
         );
       }
       const maxLinkDensity = Math.trunc(Number(node.maxLinkDensity ?? 55));
       if (!(maxLinkDensity >= 0 && maxLinkDensity <= 100)) {
-        errors.push(`“${nodeLabel(node)}” needs a maximum link density between 0 and 100 percent.`);
+        errors.push(m.policy_error_link_density_range({ label: nodeLabel(node) }));
       }
     }
     if (node.kind === "source" && !(node.sourceTypes ?? []).some((type) => type.trim())) {
-      errors.push(`“${nodeLabel(node)}” needs at least one source type.`);
+      errors.push(m.policy_error_source_required({ label: nodeLabel(node) }));
     }
     if (node.kind === "category") {
       const kind = (node.categoryKind ?? "").trim().toLowerCase();
       if (!categoryKindDef(kind)) {
-        errors.push(`“${nodeLabel(node)}” needs a category kind of topic, durability or language.`);
+        errors.push(m.policy_error_category_kind({ label: nodeLabel(node) }));
       }
       const labels = (node.categoryLabels ?? []).filter((label) => label.trim());
       if (!labels.length) {
-        errors.push(`“${nodeLabel(node)}” needs at least one category label.`);
+        errors.push(m.policy_error_category_label_required({ label: nodeLabel(node) }));
       }
       if (labels.length > MAX_CATEGORY_LABELS) {
         errors.push(
-          `“${nodeLabel(node)}” may match at most ${MAX_CATEGORY_LABELS} category labels.`,
+          m.policy_error_category_labels_max({
+            label: nodeLabel(node),
+            max: MAX_CATEGORY_LABELS,
+          }),
         );
       }
       if (
@@ -640,51 +667,49 @@ export function validatePolicy(policy: Policy): string[] {
             !/^[a-z0-9_-]+$/i.test(label.trim()),
         )
       ) {
-        errors.push(
-          `“${nodeLabel(node)}” category labels must be lowercase letters, digits, '-' and '_'.`,
-        );
+        errors.push(m.policy_error_category_labels_format({ label: nodeLabel(node) }));
       }
     }
     if (node.kind === "visits") {
       const threshold = Math.trunc(Number(node.visits ?? 0));
       if (!(threshold >= 1 && threshold <= MAX_VISITS)) {
-        errors.push(`“${nodeLabel(node)}” needs a visit count between 1 and ${MAX_VISITS}.`);
+        errors.push(m.policy_error_visits_range({ label: nodeLabel(node), max: MAX_VISITS }));
       }
     }
     if (node.kind === "age") {
       const threshold = Math.trunc(Number(node.ageDays ?? 0));
       if (!(threshold >= 1 && threshold <= MAX_AGE_DAYS)) {
-        errors.push(`“${nodeLabel(node)}” needs an age between 1 and ${MAX_AGE_DAYS} days.`);
+        errors.push(m.policy_error_age_range({ label: nodeLabel(node), max: MAX_AGE_DAYS }));
       }
       if (node.ageSince !== undefined && !AGE_BASES.includes(node.ageSince)) {
-        errors.push(`“${nodeLabel(node)}” must measure age from the first or last capture.`);
+        errors.push(m.policy_error_age_since({ label: nodeLabel(node) }));
       }
     }
     if (node.kind === "defer") {
       const days = Math.trunc(Number(node.deferDays ?? 0));
       if (!(days >= 1 && days <= MAX_DEFER_DAYS)) {
-        errors.push(`“${nodeLabel(node)}” needs a delay between 1 and ${MAX_DEFER_DAYS} days.`);
+        errors.push(m.policy_error_defer_range({ label: nodeLabel(node), max: MAX_DEFER_DAYS }));
       }
     }
     if (node.kind === "settle") {
       if (node.settleTo !== undefined && node.settleTo !== "semantic" && node.settleTo !== "stub") {
-        errors.push(`“${nodeLabel(node)}” must settle at semantic or stub.`);
+        errors.push(m.policy_error_settle_to({ label: nodeLabel(node) }));
       }
     }
     if (node.kind === "model") {
       if (node.input !== undefined && !MODEL_INPUTS.includes(node.input)) {
-        errors.push(`“${nodeLabel(node)}” must use metadata, gist or excerpt input.`);
+        errors.push(m.policy_error_model_input({ label: nodeLabel(node) }));
       }
       if ([...(node.prompt ?? "")].length > MAX_PROMPT_CHARS) {
-        errors.push(`“${nodeLabel(node)}” prompt is longer than ${MAX_PROMPT_CHARS} characters.`);
+        errors.push(m.policy_error_prompt_long({ label: nodeLabel(node), max: MAX_PROMPT_CHARS }));
       }
       if ([...(node.model ?? "")].length > MAX_MODEL_CHARS) {
-        errors.push(`“${nodeLabel(node)}” model id is longer than ${MAX_MODEL_CHARS} characters.`);
+        errors.push(m.policy_error_model_id_long({ label: nodeLabel(node), max: MAX_MODEL_CHARS }));
       }
     }
   }
   if (entries !== 1) {
-    errors.push(`A policy needs exactly one entry node; found ${entries}.`);
+    errors.push(m.policy_error_entries({ entries }));
   }
 
   const byId = new Map(policy.nodes.map((node) => [node.id, node]));
@@ -692,21 +717,21 @@ export function validatePolicy(policy: Policy): string[] {
   for (const edge of policy.edges) {
     const source = byId.get(edge.source);
     if (!source) {
-      errors.push(`Edge “${edge.id}” starts at an unknown node.`);
+      errors.push(m.policy_error_edge_unknown_source({ id: edge.id }));
       continue;
     }
     if (!byId.has(edge.target)) {
-      errors.push(`Edge “${edge.id}” ends at an unknown node.`);
+      errors.push(m.policy_error_edge_unknown_target({ id: edge.id }));
       continue;
     }
-    if (edge.source === edge.target) errors.push(`Edge “${edge.id}” loops onto its own node.`);
+    if (edge.source === edge.target) errors.push(m.policy_error_edge_loop({ id: edge.id }));
     const handle = edge.sourceHandle ?? "";
     if (!outputsFor(source).some((output) => output.id === handle)) {
-      errors.push(`“${nodeLabel(source)}” has no output named “${handle}”.`);
+      errors.push(m.policy_error_no_output({ label: nodeLabel(source), handle }));
     }
     const key = `${edge.source}\u0000${handle}`;
     if (wired.has(key)) {
-      errors.push(`“${nodeLabel(source)}” output “${handle}” is connected more than once.`);
+      errors.push(m.policy_error_output_connected_twice({ label: nodeLabel(source), handle }));
     }
     wired.add(key);
   }
@@ -730,7 +755,7 @@ function walk(
 ): void {
   if (done.has(node.id)) return;
   if (path.has(node.id)) {
-    errors.push(`The policy loops through “${nodeLabel(node)}”.`);
+    errors.push(m.policy_error_policy_loop({ label: nodeLabel(node) }));
     return;
   }
   path.add(node.id);
@@ -740,7 +765,12 @@ function walk(
     );
     const next = edge ? byId.get(edge.target) : undefined;
     if (!next) {
-      errors.push(`“${nodeLabel(node)}” output “${output.label}” is not connected.`);
+      errors.push(
+        m.policy_error_output_not_connected({
+          label: nodeLabel(node),
+          output: output.label,
+        }),
+      );
       continue;
     }
     walk(next, byId, edges, path, done, errors);

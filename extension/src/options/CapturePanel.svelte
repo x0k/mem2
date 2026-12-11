@@ -3,6 +3,7 @@
   import { Button, Field, PanelHead, Switch } from "mem2-ui";
 
   import { icons } from "../icons";
+  import { m } from "../paraglide/messages.js";
   import type { FlowNode } from "../pipeline-ui";
   import PipelineEditor from "../PipelineEditor.svelte";
   import type { Registry } from "../types";
@@ -43,12 +44,12 @@
   const ResetIcon = icons.reset;
 </script>
 
-<PanelHead icon={CaptureIcon} title="Automatic capture" headingLevel={1} split>
-  Choose when pages are read, then shape the rules that decide which pages are kept. Manual captures
-  always work.
+<PanelHead icon={CaptureIcon} title={m.captureopts_title()} headingLevel={1} split>
+  {m.captureopts_description()}
   {#snippet actions()}
     <Button variant="primary" size="lg" disabled={!dirty} onclick={onsave}>
-      <SaveIcon class="icon-sm" aria-hidden="true" /> Save
+      <SaveIcon class="icon-sm" aria-hidden="true" />
+      {m.captureopts_save()}
     </Button>
   {/snippet}
 </PanelHead>
@@ -56,12 +57,12 @@
 <div class="panel-body">
   <Switch
     bind:checked={auto}
-    title="Capture pages automatically when they finish loading"
-    description="Manual captures always work."
+    title={m.captureopts_auto_switch_title()}
+    description={m.captureopts_manual_always_work()}
   />
 
   <div class="grid-2">
-    <Field label="Wait before reading" hint="Seconds, for client-rendered pages.">
+    <Field label={m.captureopts_wait_before_reading()} hint={m.captureopts_wait_hint()}>
       <input
         type="number"
         min="0"
@@ -72,10 +73,7 @@
       />
     </Field>
 
-    <Field
-      label="New encounter after"
-      hint="Minutes of quiet between visits to the same page. Closer visits form one encounter bucket and capture once; 0 means once per browser session. mem2 also dedupes unchanged text."
-    >
+    <Field label={m.captureopts_new_encounter_after()} hint={m.captureopts_new_encounter_hint()}>
       <input
         type="number"
         min="0"
@@ -90,18 +88,19 @@
 <div class="pipeline-section">
   <div class="section-head">
     <div class="section-copy">
-      <h2><PipelineIcon class="heading-icon" /> Capture pipeline</h2>
+      <h2><PipelineIcon class="heading-icon" /> {m.captureopts_pipeline_heading()}</h2>
       <p class="meta">
-        A graph decides which automatically loaded pages are captured. It starts at <strong
-          >Page loaded</strong
-        >
-        and ends at <strong>Capture</strong> or <strong>Skip</strong>. URL matchers branch on
-        <strong>Matched</strong>, so any site can get its own path.
+        {m.captureopts_pipeline_desc_before()}<strong>Page loaded</strong
+        >{m.captureopts_pipeline_desc_middle_ends()}<strong>Capture</strong
+        >{m.captureopts_pipeline_desc_middle_or()}<strong>Skip</strong
+        >{m.captureopts_pipeline_desc_middle_branch()}<strong>Matched</strong
+        >{m.captureopts_pipeline_desc_after()}
       </p>
     </div>
     <div class="actions section-actions">
       <Button variant="secondary" size="lg" onclick={onreset}>
-        <ResetIcon class="icon-sm" aria-hidden="true" /> Reset pipeline
+        <ResetIcon class="icon-sm" aria-hidden="true" />
+        {m.captureopts_reset_pipeline()}
       </Button>
     </div>
   </div>

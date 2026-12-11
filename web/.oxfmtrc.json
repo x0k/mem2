@@ -4,5 +4,11 @@
   "svelte": true,
   "sortImports": true,
   "sortTailwindcss": true,
-  "ignorePatterns": ["dist/**", ".svelte-kit/**", "node_modules/**"]
+  "ignorePatterns": [
+    "dist/**",
+    ".svelte-kit/**",
+    "node_modules/**",
+    "src/lib/paraglide/**",
+    "project.inlang/**"
+  ]
 }
