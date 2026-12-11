@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The server address is typed in by the user and points at *their*
+  mem2 instance, commonly a plain-HTTP host on a home LAN or a
+  localhost tunnel, which targetSdk 36 would otherwise refuse.
+  Cleartext is therefore permitted only because the user explicitly
+  configured that host; the Settings screen warns when the scheme
+  would send the API token unencrypted off-LAN. Prefer HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -49,6 +49,15 @@ e:
 ben:
     cargo run --release --bin bench -- --docs 20000
 
+ab:
+    gradle -p android assembleDebug
+
+ad:
+    gradle -p android installDebug && adb shell am start -W -n dev.mem2.android/.MainActivity
+
+ar:
+    gradle -p android installRelease && adb shell am start -W -n dev.mem2.android/.MainActivity
+
 nb:
     nix build path:.#default
 

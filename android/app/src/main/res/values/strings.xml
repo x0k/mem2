@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">mem2</string>
+    <string name="share_label">Save to mem2</string>
+    <string name="share_selection_label">Save selection to mem2</string>
+
+    <string name="tab_search">Search</string>
+    <string name="tab_capture">Capture</string>
+    <string name="tab_capture_pending">%1$s · %2$d</string>
+    <string name="tab_settings">Settings</string>
+
+    <string name="search_label">Search your memory</string>
+    <string name="search_placeholder">A half-remembered sentence, a name, a quote…</string>
+    <string name="mode_hybrid">Hybrid</string>
+    <string name="mode_text">Exact words</string>
+    <string name="mode_semantic">Meaning</string>
+    <string name="source_all">All</string>
+    <string name="source_note">note</string>
+    <string name="source_web">web</string>
+    <string name="source_video">video</string>
+    <string name="source_document">document</string>
+    <string name="source_other">other</string>
+    <string name="search_connect_prompt">Connect your mem2 server to search and capture.</string>
+    <string name="search_open_settings">Open Settings</string>
+    <string name="search_degraded">Meaning search is unavailable, so this uses exact words only.</string>
+    <string name="search_empty_latest">Nothing captured yet — use Capture, or share something to mem2.</string>
+    <string name="search_no_matches">No memories match \"%1$s\".</string>
+    <string name="load_more">Load more</string>
+    <string name="untitled">(untitled)</string>
+    <string name="match_text">exact words</string>
+    <string name="match_semantic">meaning</string>
+    <string name="match_both">exact + meaning</string>
+
+    <string name="capture_sending">Sending…</string>
+    <string name="capture_retry">Retry now</string>
+    <string name="capture_note_label">Note</string>
+    <string name="capture_note_placeholder">Paste text, type a note, or dictate…</string>
+    <string name="capture_stop">Stop</string>
+    <string name="capture_listening">Listening… speak now</string>
+    <string name="capture_dictate">Dictate</string>
+    <string name="capture_dictate_hint">Dictation uses the system speech recognizer — on-device when available. Cloud recognition only if enabled in Settings; your keyboard\'s microphone key always works too.</string>
+    <string name="capture_title_optional">Title (optional)</string>
+    <string name="capture_link_optional">Link (optional)</string>
+    <string name="capture_url_placeholder">https://…</string>
+    <string name="capture_kind">Kind</string>
+    <string name="capture_save">Save to mem2</string>
+    <string name="capture_not_connected_hint">Not connected yet: captures are kept on this device and sent once you add your server in Settings.</string>
+    <string name="capture_mic_permission_error">Microphone permission is off — allow it to dictate, or type instead</string>
+    <plurals name="capture_pending">
+        <item quantity="one">%1$d capture waiting to send</item>
+        <item quantity="other">%1$d captures waiting to send</item>
+    </plurals>
+    <plurals name="words_count">
+        <item quantity="one">%1$d word</item>
+        <item quantity="other">%1$d words</item>
+    </plurals>
+
+    <string name="settings_connection">Connection</string>
+    <string name="settings_connected_to">Connected to %1$s</string>
+    <string name="settings_not_connected">Point this app at your own mem2 server.</string>
+    <string name="settings_server_address">Server address</string>
+    <string name="settings_server_placeholder">https://mem2.example — or http://192.168.1.10:8799</string>
+    <string name="settings_api_key">API key</string>
+    <string name="settings_token_saved">Saved — leave blank to keep it</string>
+    <string name="settings_token_placeholder">mem2_…</string>
+    <string name="settings_api_key_hint">In the web app, go to Settings → API keys and create a key named e.g. “Android”. It is shown only once. This key can capture and search; it cannot manage other keys. The key is stored encrypted on this device only.</string>
+    <string name="settings_http_warning">This address uses plain HTTP outside a trusted LAN/VPN: your API key and captures would travel unencrypted. Put mem2 behind an HTTPS reverse proxy.</string>
+    <string name="settings_allow_cloud">Allow cloud speech recognition</string>
+    <string name="settings_allow_cloud_desc">When no on-device recognizer is available, dictation may send audio to the system speech provider (often Google). Off keeps dictation on-device only.</string>
+    <string name="settings_test_save">Test connection &amp; save</string>
+    <string name="settings_save_no_test">Save without testing</string>
+    <string name="settings_forget_token">Forget API key on this device</string>
+    <string name="settings_https_tip">Tip: prefer an HTTPS address (e.g. via Caddy/Nginx/Traefik, or a tailnet name). Plain HTTP works on your home network and localhost, but anyone on the path can read the token.</string>
+
+    <string name="doc_back">← Back to results</string>
+    <string name="doc_open_original">Open original page</string>
+    <string name="doc_retired">The saved text of this memory has been retired by retention; only its summary and meaning-based index remain.</string>
+
+    <string name="error_connect_first">Connect your server in Settings first</string>
+    <string name="error_search_failed">Search failed</string>
+    <string name="error_latest_failed">Could not load your latest memories</string>
+    <string name="error_open_failed">Could not open this memory</string>
+    <string name="error_empty_capture">Write or dictate something first</string>
+    <string name="msg_saved">Saved to mem2</string>
+    <string name="msg_saved_queued">Saved on this device — it will send when the server is reachable</string>
+    <string name="error_server_not_answering">Server not answering yet — capture stays queued</string>
+    <string name="error_server_unreachable_queued">Server unreachable — capture stays queued on this device</string>
+    <string name="error_enter_server">Enter your server address</string>
+    <string name="error_enter_token">Paste an API key (web app → Settings → API keys)</string>
+    <string name="error_connect_failed">Could not connect — check the address and key</string>
+    <string name="msg_token_removed">API key removed from this device</string>
+    <string name="error_cannot_reach">Cannot reach the server — check the address and your connection</string>
+    <string name="error_token_rejected">Server rejected the API token (HTTP %1$d): %2$s</string>
+    <string name="error_not_found">Not found on this server (HTTP %1$d): %2$s — check the server address</string>
+    <string name="error_http">HTTP %1$d: %2$s</string>
+    <string name="error_capture_failed">Could not save this capture — check server and key</string>
+    <string name="error_share_no_text">That share had no text to capture</string>
+    <string name="error_no_browser">No browser found to open that link</string>
+
+    <string name="speech_unavailable">Speech recognition is not available on this device</string>
+    <string name="speech_ondevice_unavailable">On-device speech recognition is unavailable on this device. Enable cloud speech in Settings, or use your keyboard\'s microphone.</string>
+    <string name="speech_did_not_catch">Did not catch that — try again</string>
+    <string name="speech_permission_denied">Microphone permission was denied</string>
+    <string name="speech_start_failed">Could not start listening: %1$s</string>
+    <string name="speech_unknown_error">unknown error</string>
+    <string name="speech_error_network">Network recognizer is unreachable — check the connection, or enable on-device speech</string>
+    <string name="speech_error_timeout">Timed out listening — try again</string>
+    <string name="speech_error_audio">Microphone audio problem — try again</string>
+    <string name="speech_error_language">This language is not available for on-device recognition on this device</string>
+    <string name="speech_error_service">Speech service error — a cloud recognizer may need the network</string>
+    <string name="speech_error_generic">Speech recognition failed (error %1$d)</string>
+</resources>

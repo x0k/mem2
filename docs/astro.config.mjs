@@ -48,6 +48,7 @@ export default defineConfig({
           label: "Using mem2",
           items: [
             { label: "Capturing pages", slug: "capturing" },
+            { label: "Android app", slug: "android" },
             { label: "Searching", slug: "searching" },
             { label: "Retention", slug: "retention" },
           ],
