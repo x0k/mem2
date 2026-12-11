@@ -5,7 +5,7 @@
 // UI would send. Automatic capture is filtered here, in the browser: nothing
 // about a skipped page is sent anywhere.
 //
-// Only the server URL and API key are stored (chrome.storage.local). A short
+// Only the server URL and API key are stored (browser.storage.local). A short
 // session map remembers what was already captured.
 
 import { isAppLocale, uiString, type AppLocale, type UiStringKey } from "mem2-ui/locale.js";
@@ -112,7 +112,7 @@ async function hasServerAccess(serverUrl: string): Promise<boolean> {
   const url = parseUrl(serverUrl);
   if (!url) return false;
   try {
-    return await chrome.permissions.contains({ origins: [`${url.origin}/*`] });
+    return await browser.permissions.contains({ origins: [`${url.origin}/*`] });
   } catch (_) {
     return false;
   }
@@ -143,25 +143,32 @@ async function autoVerdict(
 }
 
 /// Applies one toolbar state to a tab: icon, badge and tooltip together. The
-/// action API is optional in stripped-down browsers, so a failure here must
-/// never affect capture.
+/// action API is optional in stripped-down browsers (and per-tab calls are
+/// not honoured everywhere, e.g. Firefox), so each call fails soft on its own
+/// and a failure here must never affect capture.
 async function applyActionState(
   tabId: number | null | undefined,
   state: ActionState,
 ): Promise<void> {
   if (!Number.isInteger(tabId)) return;
   const id = tabId as number;
-  try {
-    await chrome.action.setTitle({ tabId: id, title: state.title });
-    await chrome.action.setIcon({ tabId: id, path: actionIcon(state.status) });
-    await chrome.action.setBadgeBackgroundColor({
-      tabId: id,
-      color: state.badgeColor,
-    });
-    await chrome.action.setBadgeText({ tabId: id, text: state.badge });
-    await chrome.action.setBadgeTextColor({ tabId: id, color: "#ffffff" });
-  } catch (_) {
-    // The toolbar is feedback, not a dependency.
+  const calls: (() => Promise<unknown>)[] = [
+    () => browser.action.setTitle({ tabId: id, title: state.title }),
+    () => browser.action.setIcon({ tabId: id, path: actionIcon(state.status) }),
+    () =>
+      browser.action.setBadgeBackgroundColor({
+        tabId: id,
+        color: state.badgeColor,
+      }),
+    () => browser.action.setBadgeText({ tabId: id, text: state.badge }),
+    () => browser.action.setBadgeTextColor({ tabId: id, color: "#ffffff" }),
+  ];
+  for (const call of calls) {
+    try {
+      await call();
+    } catch (_) {
+      // The toolbar is feedback, not a dependency.
+    }
   }
 }
 
@@ -171,7 +178,7 @@ async function refreshTabStatus(tabId: number, rawUrl?: string): Promise<void> {
   try {
     let url = normalizedUrl(rawUrl);
     if (!url) {
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await browser.tabs.get(tabId);
       url = normalizedUrl(tab.url);
     }
     const [settings, registries] = await Promise.all([getSettings(), getCompiledRegistries()]);
@@ -199,12 +206,16 @@ async function refreshTabStatus(tabId: number, rawUrl?: string): Promise<void> {
 }
 
 function refreshActiveTabStatus(): void {
-  chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-    const tab = tabs[0];
-    if (tab && Number.isInteger(tab.id)) {
-      void refreshTabStatus(tab.id as number, tab.url);
+  void (async () => {
+    try {
+      const [tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+      if (tab && Number.isInteger(tab.id)) {
+        await refreshTabStatus(tab.id as number, tab.url);
+      }
+    } catch (_) {
+      // No active tab (or a browser without lastFocusedWindow): nothing to refresh.
     }
-  });
+  })();
 }
 
 class CaptureRequestError extends Error {
@@ -257,9 +268,9 @@ async function postCapture(
       // the outbox but stop retrying until the key changes.
       const message = "API key revoked or invalid — open mem2 → Settings → API keys";
       await blockAuth(settings.apiKey, settings.serverUrl, message);
-      if (chrome.alarms) {
+      if (browser.alarms) {
         try {
-          await chrome.alarms.clear(QUEUE_ALARM);
+          await browser.alarms.clear(QUEUE_ALARM);
         } catch (_) {
           // The drain refuses to run while the block is set.
         }
@@ -396,7 +407,7 @@ async function capture(
   let tabUrl = "";
   if (mode === "page") {
     try {
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await browser.tabs.get(tabId);
       tabUrl = (tab && tab.url) || "";
     } catch (_) {
       // The adapter reports a readable error if the tab is gone.
@@ -740,7 +751,7 @@ async function setSiteRule(tabId: number, action: "allow" | "block"): Promise<Si
 
   let tab: chrome.tabs.Tab | null = null;
   try {
-    tab = await chrome.tabs.get(tabId);
+    tab = await browser.tabs.get(tabId);
   } catch (_) {
     // The caller gets a readable error below.
   }
@@ -943,7 +954,7 @@ async function preview(tabId: number): Promise<Preview> {
 async function highlighterStrings(): Promise<HighlighterStrings> {
   let locale: AppLocale = "en";
   try {
-    const stored = await chrome.storage.local.get("mem2.lang");
+    const stored = await browser.storage.local.get("mem2.lang");
     if (isAppLocale(stored["mem2.lang"])) locale = stored["mem2.lang"];
   } catch (_) {
     // Fall through with English, like an unreadable store elsewhere.
@@ -1038,7 +1049,7 @@ async function handleMessage(
   throw new Error(`Unknown message: ${(message as { type: string }).type}`);
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof (message as { type?: unknown }).type !== "string") {
     return false;
   }
@@ -1056,8 +1067,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // A registry upload or removal happens in the options page, which has its own
 // module instance. Drop the worker's compiled copy when storage changes so the
 // next page uses the new rules without a restart.
-if (chrome.storage && chrome.storage.onChanged) {
-  chrome.storage.onChanged.addListener((changes, area) => {
+if (browser.storage && browser.storage.onChanged) {
+  browser.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (changes[REGISTRIES_KEY]) invalidateRegistries();
     if (changes[SETTINGS_KEY] || changes[REGISTRIES_KEY]) {
@@ -1068,7 +1079,7 @@ if (chrome.storage && chrome.storage.onChanged) {
 
 // Automatic capture. tab.url is readable because the manifest requests http(s)
 // host permissions; chrome://, extension pages and local files never match.
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.url) {
     if (normalizedUrl(tab.url)) {
       void autoCapture(tabId, tab.url);
@@ -1086,38 +1097,39 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 // Switching tabs must not leave the icon from the previous page in place.
-chrome.tabs.onActivated.addListener(({ tabId }) => {
+browser.tabs.onActivated.addListener(({ tabId }) => {
   void refreshTabStatus(tabId);
 });
 
-function createMenus(): void {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: "mem2-page",
-      title: "Save page to mem2",
-      contexts: ["page"],
-    });
-    chrome.contextMenus.create({
-      id: "mem2-selection",
-      title: "Save selection to mem2",
-      contexts: ["selection"],
-    });
+async function createMenus(): Promise<void> {
+  await browser.contextMenus.removeAll();
+  await browser.contextMenus.create({
+    id: "mem2-page",
+    title: "Save page to mem2",
+    contexts: ["page"],
+  });
+  await browser.contextMenus.create({
+    id: "mem2-selection",
+    title: "Save selection to mem2",
+    contexts: ["selection"],
   });
 }
 
 function wake(): void {
-  createMenus();
+  createMenus().catch((error) => {
+    console.warn("mem2 menus", error);
+  });
   refreshActiveTabStatus();
   drainQueue().catch((error) => {
     console.warn("mem2 outbox", error);
   });
 }
 
-chrome.runtime.onInstalled.addListener(wake);
-chrome.runtime.onStartup.addListener(wake);
+browser.runtime.onInstalled.addListener(wake);
+browser.runtime.onStartup.addListener(wake);
 
-if (chrome.alarms && chrome.alarms.onAlarm) {
-  chrome.alarms.onAlarm.addListener((alarm) => {
+if (browser.alarms && browser.alarms.onAlarm) {
+  browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== QUEUE_ALARM) return;
     drainQueue().catch((error) => {
       console.warn("mem2 outbox", error);
@@ -1125,13 +1137,14 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
   });
 }
 
-// A service worker starts on demand. Re-arm the outbox alarm after a restart;
-// chrome.alarms is allowed to drop an alarm when the browser was closed.
+// The background context (Chromium service worker, Firefox event page)
+// starts on demand. Re-arm the outbox alarm after a restart;
+// browser.alarms is allowed to drop an alarm when the browser was closed.
 readQueue()
   .then(scheduleAlarm)
   .catch(() => {});
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+browser.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = info.menuItemId === "mem2-selection" ? "selection" : "page";
   captureAndFlash(tab.id as number, mode).catch((error) => {
@@ -1139,9 +1152,9 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   });
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
+browser.commands.onCommand.addListener(async (command) => {
   if (command !== "capture-page" && command !== "capture-selection") return;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab || !Number.isInteger(tab.id)) return;
   const mode = command === "capture-selection" ? "selection" : "page";
   captureAndFlash(tab.id as number, mode).catch((error) => {

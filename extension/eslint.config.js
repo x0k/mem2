@@ -13,6 +13,7 @@ export default defineConfig(
     // regenerate with `pnpm run generate:api`).
     ignores: [
       "dist/**",
+      "dist-firefox/**",
       "node_modules/**",
       "src/paraglide/**",
       "src/api-client/**",

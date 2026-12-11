@@ -39,9 +39,10 @@ capture and exact-word search still work entirely locally.
 
 ## The browser extension
 
-The **mem2 Capture** extension saves pages automatically as you read, or on
-demand from its popup, the right-click menu, or a keyboard shortcut —
-including YouTube transcripts and passages you highlight. Builds are in the
+The **mem2 Capture** extension (Chromium and Firefox, built from one source
+tree) saves pages automatically as you read, or on demand from its popup,
+the right-click menu, or a keyboard shortcut — including YouTube transcripts
+and passages you highlight. Builds are in the
 [GitHub releases](https://github.com/x0k/mem2/releases); see
 [`extension/README.md`](extension/README.md) to install and connect it.
 

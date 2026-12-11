@@ -1,6 +1,6 @@
 // Server-side settings backup.
 //
-// The extension keeps its settings in chrome.storage.local, which is per
+// The extension keeps its settings in browser.storage.local, which is per
 // browser profile. /documents is a client-agnostic document store, so a
 // profile can back its configuration up there and restore it elsewhere. The
 // document is stored verbatim: it is JSON, not prose, and must not be
@@ -57,7 +57,7 @@ export function settingsBackup(settings: Settings, registries: Registry[]): Sett
 
 /** The `exportedAt` of the last backup this profile wrote or applied. */
 export async function readSyncedAt(): Promise<string> {
-  const stored = await chrome.storage.local.get(SYNC_STATE_KEY);
+  const stored = await browser.storage.local.get(SYNC_STATE_KEY);
   const state = stored[SYNC_STATE_KEY] as Partial<SyncState> | undefined;
   return state && typeof state.at === "string" ? state.at : "";
 }
@@ -65,7 +65,7 @@ export async function readSyncedAt(): Promise<string> {
 /** Remember that local settings now match this server revision. */
 export async function markSynced(at: string): Promise<void> {
   if (!at) return;
-  await chrome.storage.local.set({ [SYNC_STATE_KEY]: { at } });
+  await browser.storage.local.set({ [SYNC_STATE_KEY]: { at } });
 }
 
 /** The one settings-sync error shape: status plus whatever detail the server sent. */
@@ -99,7 +99,7 @@ export async function pushSettingsBackup(): Promise<string> {
     external_id: SETTINGS_EXTERNAL_ID,
     processing: "verbatim",
     title: "mem2 extension settings",
-    url: chrome.runtime.getURL("options.html"),
+    url: browser.runtime.getURL("options.html"),
     source_type: "other",
   });
   if (error || !response?.ok) throw httpError(response?.status ?? 0, error);

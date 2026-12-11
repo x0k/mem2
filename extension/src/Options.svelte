@@ -297,7 +297,7 @@
 
   async function hostAccess(): Promise<boolean> {
     try {
-      return await chrome.permissions.contains({
+      return await browser.permissions.contains({
         origins: ["http://*/*", "https://*/*"],
       });
     } catch (_) {
@@ -372,9 +372,7 @@
 
     if (settings.apiKey !== previous.apiKey) {
       // Re-arm the outbox after a key change so queued captures resume.
-      chrome.runtime.sendMessage({ type: "queue-wake" }, () => {
-        void chrome.runtime.lastError;
-      });
+      void browser.runtime.sendMessage({ type: "queue-wake" }).catch(() => {});
     }
 
     let syncError = "";
@@ -651,7 +649,7 @@
   }
 
   async function init(): Promise<void> {
-    version = chrome.runtime.getManifest().version;
+    version = browser.runtime.getManifest().version;
     fill(await getSettings());
     await renderRegistries();
     const note = await syncSettings();
@@ -661,9 +659,7 @@
   function openSettings(): void {
     try {
       const serverUrl = parseServer();
-      chrome.tabs.create({ url: `${serverUrl}/account` }, () => {
-        void chrome.runtime.lastError;
-      });
+      void browser.tabs.create({ url: `${serverUrl}/account` }).catch(() => {});
     } catch (error) {
       handleError(error);
     }
@@ -672,9 +668,7 @@
   function openServer(): void {
     try {
       const serverUrl = parseServer();
-      chrome.tabs.create({ url: serverUrl }, () => {
-        void chrome.runtime.lastError;
-      });
+      void browser.tabs.create({ url: serverUrl }).catch(() => {});
     } catch (error) {
       handleError(error);
     }

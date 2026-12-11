@@ -4,18 +4,23 @@ description: Save pages, selections, highlights and video transcripts with the b
 ---
 
 The **mem2 Capture** extension for Chromium browsers (Chrome, Edge, Brave,
-Vivaldi) reads pages in your browser and sends the text to your mem2. Your
-server never fetches a page itself — if a page disappears later, your saved
-copy is still there and still searchable.
+Vivaldi — based on Chromium 148 or newer) and Firefox 128 or newer reads
+pages in your browser and sends the text to your mem2. Your server never
+fetches a page itself — if a page disappears later, your saved copy is
+still there and still searchable.
 
 ## Install and connect
 
-1. Download `mem2-extension-<version>.zip` from the
-   [GitHub Releases page](https://github.com/x0k/mem2/releases) and unzip it.
-   (Building from a checkout works too:
-   `pnpm --filter mem2-extension run build`, then load `extension/dist/`.)
-2. Open `chrome://extensions`, turn on **Developer mode**, choose
-   **Load unpacked**, and select the unzipped folder.
+1. Download `mem2-extension-<version>.zip` (or `-firefox.zip` for Firefox)
+   from the [GitHub Releases page](https://github.com/x0k/mem2/releases) and
+   unzip it. (Building from a checkout works too:
+   `pnpm --filter mem2-extension run build` produces both packages, in
+   `extension/dist/` and `extension/dist-firefox/`.)
+2. Chromium: open `chrome://extensions`, turn on **Developer mode**, choose
+   **Load unpacked**, and select the unzipped folder. Firefox: open
+   `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on…**, and select the folder's `manifest.json` — a temporary add-on
+   is removed when Firefox restarts, so load it again after a restart.
 3. In mem2, go to **Settings → API keys** and create a key for the extension.
    Copy it — it is shown only once.
 4. Open the extension's **Settings → Connection**, enter your server address

@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "build": "pnpm --filter mem2-ui run package && node scripts/build.mjs",
+    "build:chrome": "pnpm --filter mem2-ui run package && node scripts/build.mjs --target=chrome",
+    "build:firefox": "pnpm --filter mem2-ui run package && node scripts/build.mjs --target=firefox",
     "dev": "pnpm --filter mem2-ui run package && node scripts/build.mjs --watch",
+    "dev:firefox": "pnpm --filter mem2-ui run package && node scripts/build.mjs --target=firefox --watch",
     "compile:i18n": "paraglide-js compile --project ./project.inlang",
     "generate:api": "openapi-ts && oxfmt src/api-client",
     "format": "oxfmt .",

@@ -1,6 +1,6 @@
 // Shared helper for injecting an adapter's page-side function.
 //
-// `chrome.scripting.executeScript` serialises `func`, so the function itself must
+// `browser.scripting.executeScript` serialises `func`, so the function itself must
 // be self-contained. Keeping the error translation here means every adapter fails
 // with the same readable message when a page cannot be scripted.
 
@@ -33,7 +33,7 @@ export async function runInTab<T>(
       args: args || [],
       ...(world ? { world } : {}),
     };
-    results = (await chrome.scripting.executeScript(
+    results = (await browser.scripting.executeScript(
       options as any,
     )) as chrome.scripting.InjectionResult<Awaited<T>>[];
   } catch (error) {
