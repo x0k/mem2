@@ -11,6 +11,7 @@
     "build": "pnpm --filter mem2-ui run package && vite build",
     "preview": "vite preview",
     "compile:i18n": "paraglide-js compile --project ./project.inlang",
+    "generate:api": "openapi-ts && oxfmt src/lib/api-client",
     "check": "pnpm --filter mem2-ui run package && pnpm run compile:i18n && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint . --max-warnings=0",
     "format": "oxfmt .",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@hey-api/openapi-ts": "0.99.0",
     "@iconify-json/lucide": "^1.2.164",
     "@inlang/cli": "^3.8.0",
     "@inlang/paraglide-js": "^3.5.1",

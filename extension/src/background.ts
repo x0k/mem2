@@ -15,6 +15,7 @@ import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
 import { decideCapture } from "./decision";
 import { startHighlighter, type HighlighterStrings } from "./highlighter";
+import { mem2CreateDocument } from "./mem2-client";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
 import { assessQuality, qualitySummary } from "./quality";
@@ -240,40 +241,15 @@ async function postCapture(
   payload: CapturePayload,
   idempotencyKey: string,
 ): Promise<CaptureResult | null> {
-  let response: Response;
-  try {
-    response = await fetch(`${settings.serverUrl}/documents`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}),
-        "idempotency-key": idempotencyKey,
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch (error) {
+  const { data, error, response } = await mem2CreateDocument(settings, payload, idempotencyKey);
+  if (!response) {
+    // No response at all: the fetch itself failed (offline, DNS, timeout).
+    // The generated client returns that failure as `error` rather than
+    // throwing it.
     throw new CaptureRequestError(
-      `network: ${String((error && (error as Error).message) || error)}`,
+      `network: ${String((error as { message?: unknown })?.message || error)}`,
       { retryable: true },
     );
-  }
-
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (error) {
-    throw new CaptureRequestError(
-      `network: ${String((error && (error as Error).message) || error)}`,
-      { retryable: true },
-    );
-  }
-  let body: Record<string, any> | null = null;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch (_) {
-      // A non-JSON error page still has a status and body text to report.
-    }
   }
   if (!response.ok) {
     if (isAuthStatus(response.status)) {
@@ -293,13 +269,19 @@ async function postCapture(
         retryable: false,
       });
     }
-    const message = (body && body.message) || text || response.statusText || "request failed";
+    const detail =
+      typeof error === "string"
+        ? error
+        : error && typeof error === "object"
+          ? String((error as { message?: unknown }).message || "")
+          : "";
+    const message = detail || response.statusText || "request failed";
     throw new CaptureRequestError(`${response.status}: ${message}`, {
       status: response.status,
       retryable: isRetryableStatus(response.status),
     });
   }
-  return body as CaptureResult | null;
+  return (data ?? null) as CaptureResult | null;
 }
 
 /// Attempts a capture and falls back to the outbox for retryable failures. A

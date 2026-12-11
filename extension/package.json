@@ -7,6 +7,7 @@
     "build": "pnpm --filter mem2-ui run package && node scripts/build.mjs",
     "dev": "pnpm --filter mem2-ui run package && node scripts/build.mjs --watch",
     "compile:i18n": "paraglide-js compile --project ./project.inlang",
+    "generate:api": "openapi-ts && oxfmt src/api-client",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "eslint . --max-warnings=0",
@@ -21,6 +22,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@hey-api/openapi-ts": "0.99.0",
     "@iconify-json/lucide": "^1.2.164",
     "@inlang/cli": "^3.9.1",
     "@inlang/paraglide-js": "^3.5.1",

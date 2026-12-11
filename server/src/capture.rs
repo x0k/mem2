@@ -62,7 +62,9 @@ impl Request {
             url: input.url.clone(),
             source_type: input.source_type.clone(),
             external_id: input.external_id.clone(),
-            processing: input.processing.clone(),
+            processing: input
+                .processing
+                .map(|processing| processing.as_str().to_string()),
             idempotency_key: input.idempotency_key.clone(),
             quality: input.quality.clone(),
         }

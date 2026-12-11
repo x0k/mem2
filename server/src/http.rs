@@ -21,6 +21,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
+use utoipa::{Modify, OpenApi, ToSchema};
 
 use crate::auth::{AuthError, Authenticator, Principal};
 use crate::capture::{self, CaptureError};
@@ -28,8 +29,9 @@ use crate::config::Config;
 use crate::decide;
 use crate::discover::{self, DiscoverError, DiscoverResponse, SearchSource};
 use crate::embed::EmbedSource;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorBody};
 use crate::persistence::Store;
+use crate::store::{ApiKey, CategoryCount, Counts, Doc};
 
 use crate::decide::DecisionSource;
 use crate::policy;
@@ -67,6 +69,90 @@ impl AuthKind {
             Self::ForwardAuth => "forward-auth",
         }
     }
+}
+
+/// `GET /health` — the public status shape the SPA and `mem2 Capture` poll.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HealthResponse {
+    pub ok: bool,
+    pub version: &'static str,
+    pub schema_version: i64,
+    pub db_backend: &'static str,
+    pub embedding_model: String,
+    pub embedding_dim: usize,
+    /// `static`, `oidc` or `forward-auth`.
+    pub auth_mode: &'static str,
+    pub token_required: bool,
+    /// Public OIDC settings for the SPA's authorization-code + PKCE flow. No
+    /// client secret exists here: the SPA is a public client.
+    pub oidc_issuer: Option<String>,
+    pub oidc_client_id: Option<String>,
+    /// `None` when the store could not be read.
+    pub counts: Option<Counts>,
+}
+
+/// `POST`/`GET /api/session` — a browser session's CSRF token and expiry. The
+/// session id itself travels only in the `Set-Cookie` header.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SessionResponse {
+    pub csrf_token: String,
+    pub expires_at: String,
+}
+
+/// `GET /api/me` — the identity behind the current credential.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MeResponse {
+    pub user: MeUser,
+    pub auth_mode: &'static str,
+    /// `bearer`, `session` or `forward-auth`.
+    pub auth: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MeUser {
+    pub id: i64,
+    pub subject: String,
+    pub issuer: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListKeysResponse {
+    pub keys: Vec<ApiKey>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListDocumentsResponse {
+    pub documents: Vec<Doc>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CategoriesResponse {
+    pub categories: Vec<CategoryCount>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RelatedResponse {
+    pub document_id: String,
+    pub related: Vec<crate::search::Hit>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DeletedResponse {
+    pub deleted: u64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ResetReviewsResponse {
+    pub reset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RequeueResponse {
+    pub requeued_chunks: usize,
 }
 
 /// Everything the handlers need: cheap to clone, and cloned per blocking task so
@@ -130,6 +216,150 @@ impl<E: EmbedSource> AppState<E> {
     }
 }
 
+/// Security schemes for the three auth modes plus the browser session's CSRF
+/// header. Per-operation `security` in each `#[utoipa::path]` picks the
+/// alternative(s) that actually authenticate that route — notably, key
+/// management and consolidation writes are session-only, and unsafe
+/// forward-auth requests must bootstrap a session first.
+struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{
+            ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme,
+        };
+        let components = openapi.components.as_mut().expect("components");
+        components.add_security_scheme(
+            "bearerAuth",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(
+                        "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted at `POST /api/keys` (any mode, checked per request so revocation is immediate)",
+                    ))
+                    .build(),
+            ),
+        );
+        components.add_security_scheme(
+            "sessionCookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                crate::auth::SESSION_COOKIE,
+                "Server-side browser session from `POST /api/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
+            ))),
+        );
+        components.add_security_scheme(
+            "csrfToken",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "X-Mem2-CSRF",
+                "CSRF token returned by `POST`/`GET /api/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
+            ))),
+        );
+        components.add_security_scheme(
+            "forwardAuth",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "Remote-User",
+                "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/session`",
+            ))),
+        );
+    }
+}
+
+/// The OpenAPI document for this API, generated at compile time from the
+/// `#[utoipa::path]` annotations and the DTOs' `ToSchema` derives. Served at
+/// `GET /openapi.json`; `server/openapi.json` is the same document committed
+/// to the repo, and a test keeps the two byte-identical so drift fails CI.
+/// The SPA shell and its assets are not API operations and do not appear.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "mem2 API",
+        version = env!("CARGO_PKG_VERSION"),
+        description = "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /documents`; the server never fetches URLs. Every route except `/health` and `/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status."
+    ),
+    modifiers(&SecurityAddon),
+    tags(
+        (name = "system", description = "Public status and this schema"),
+        (name = "documents", description = "Store, list, read, relate and delete memories"),
+        (name = "search", description = "Full-text, semantic and hybrid search over the archive"),
+        (name = "discovery", description = "Web search proxy and the capture-decision question; both store nothing"),
+        (name = "consolidation", description = "The per-user retention graph: what settles, defers or is removed, and when"),
+        (name = "session", description = "Browser sessions: exchange a credential for an HttpOnly cookie plus CSRF token"),
+        (name = "api-keys", description = "Collector API keys, managed from a browser session only"),
+        (name = "account", description = "The identity behind the current credential"),
+        (name = "admin", description = "Operator actions on the caller's own chunks"),
+    ),
+    paths(
+        health,
+        openapi_json,
+        create_session,
+        get_session,
+        delete_session,
+        create_document,
+        list_documents,
+        delete_all_documents,
+        get_document,
+        delete_document,
+        get_related_documents,
+        list_categories,
+        search_get,
+        search_post,
+        discover_route,
+        decide_route,
+        get_consolidation,
+        put_consolidation,
+        reset_consolidation,
+        reset_deferred_reviews,
+        list_keys,
+        create_key,
+        revoke_key,
+        me,
+        requeue,
+    ),
+    components(schemas(
+        ApiErrorBody,
+        HealthResponse,
+        SessionResponse,
+        MeResponse,
+        MeUser,
+        ListKeysResponse,
+        ListDocumentsResponse,
+        CategoriesResponse,
+        RelatedResponse,
+        DeletedResponse,
+        ResetReviewsResponse,
+        RequeueResponse,
+        ConsolidationResponse,
+        PutConsolidationRequest,
+        CreateKeyRequest,
+        DiscoverRequest,
+        crate::store::CaptureInput,
+        crate::store::CaptureResult,
+        crate::store::Doc,
+        crate::store::DocBody,
+        crate::store::ApiKey,
+        crate::store::NewApiKey,
+        crate::discover::DiscoverResponse,
+        crate::decide::DecideRequest,
+        crate::decide::DecideResponse,
+        crate::search::SearchQuery,
+        crate::search::SearchResponse,
+        crate::policy::Pipeline,
+    ))
+)]
+struct ApiDoc;
+
+/// The generated OpenAPI document as a JSON value, built once and cached.
+/// Used by `GET /openapi.json`, the `openapi` binary that regenerates
+/// `server/openapi.json`, and the drift test.
+pub fn openapi_spec() -> serde_json::Value {
+    static SPEC: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        serde_json::from_str(&ApiDoc::openapi().to_json().expect("openapi serialises"))
+            .expect("generated openapi is valid JSON")
+    })
+    .clone()
+}
+
 /// Build the router. Separate from `serve` so tests can call handlers directly.
 pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
     // API keys are managed from a browser session only: a leaked collector key
@@ -180,6 +410,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
 
     let open = Router::new()
         .route("/health", get(health::<E>))
+        .route("/openapi.json", get(openapi_json))
         .route("/", get(index::<E>))
         // The session route authenticates by itself: it has to accept a bearer
         // token before a cookie exists, and it clears a cookie that may already be
@@ -460,6 +691,18 @@ fn auth_failure(error: AuthError) -> Response {
 /// or a forward-auth identity) into an opaque server-side session. API keys are
 /// deliberately not accepted here: they are for collectors, not for creating a
 /// browser session.
+#[utoipa::path(
+    post,
+    path = "/api/session",
+    tag = "session",
+    security(("bearerAuth" = []), ("forwardAuth" = [])),
+    responses(
+        (status = 200, description = "Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here", body = SessionResponse,
+            headers(("set-cookie" = String, description = "`__Host-mem2_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/`"))),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 500, description = "Could not resolve the user or create the session", body = ApiErrorBody),
+    )
+)]
 async fn create_session<E: EmbedSource>(
     State(state): State<AppState<E>>,
     req: Request,
@@ -512,10 +755,10 @@ async fn create_session<E: EmbedSource>(
         }
     };
 
-    let mut response = Json(serde_json::json!({
-        "csrf_token": session.csrf,
-        "expires_at": session.expires_at,
-    }))
+    let mut response = Json(SessionResponse {
+        csrf_token: session.csrf,
+        expires_at: session.expires_at,
+    })
     .into_response();
     response
         .headers_mut()
@@ -525,6 +768,17 @@ async fn create_session<E: EmbedSource>(
 
 /// `GET /api/session` — refresh the CSRF token for an existing session. The
 /// plaintext token exists only in this response; the row keeps its hash.
+#[utoipa::path(
+    get,
+    path = "/api/session",
+    tag = "session",
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Fresh CSRF token for the existing session (the previous token stops working)", body = SessionResponse),
+        (status = 401, description = "No, invalid or expired session", body = ApiErrorBody),
+        (status = 500, description = "Could not refresh the session", body = ApiErrorBody),
+    )
+)]
 async fn get_session<E: EmbedSource>(
     State(state): State<AppState<E>>,
     headers: HeaderMap,
@@ -549,10 +803,10 @@ async fn get_session<E: EmbedSource>(
         return ApiError::unauthorized("invalid or expired session").into_response();
     }
     match state.store.rotate_session_csrf(id).await {
-        Ok(Some(csrf)) => Json(serde_json::json!({
-            "csrf_token": csrf,
-            "expires_at": session.expires_at,
-        }))
+        Ok(Some(csrf)) => Json(SessionResponse {
+            csrf_token: csrf,
+            expires_at: session.expires_at,
+        })
         .into_response(),
         Ok(None) => ApiError::unauthorized("invalid or expired session").into_response(),
         Err(e) => {
@@ -564,6 +818,16 @@ async fn get_session<E: EmbedSource>(
 
 /// `DELETE /api/session` — delete the server-side session and clear the cookie.
 /// Idempotent: clearing an absent or expired session is not an error.
+#[utoipa::path(
+    delete,
+    path = "/api/session",
+    tag = "session",
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 204, description = "Session deleted and cookie cleared (idempotent)",
+            headers(("set-cookie" = String, description = "`__Host-mem2_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`"))),
+    )
+)]
 async fn delete_session<E: EmbedSource>(
     State(state): State<AppState<E>>,
     headers: HeaderMap,
@@ -606,25 +870,43 @@ async fn api_key_principal<E: EmbedSource>(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/health",
+    tag = "system",
+    responses(
+        (status = 200, description = "Service status, version, auth mode and document/chunk counts", body = HealthResponse),
+    )
+)]
 async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
     let counts = state.store.counts().await.ok();
     let cfg = &state.cfg;
-    Json(serde_json::json!({
-        "ok": true,
-        "version": crate::VERSION,
-        "schema_version": crate::schema::SCHEMA_VERSION,
-        "db_backend": state.store.backend(),
-        "embedding_model": cfg.model,
-        "embedding_dim": cfg.dim,
-        "auth_mode": cfg.auth_mode.as_str(),
-        "token_required": cfg.token_required(),
-        // Public OIDC settings for the SPA's authorization-code + PKCE flow. No
-        // client secret exists here: the SPA is a public client.
-        "oidc_issuer": cfg.oidc_issuer,
-        "oidc_client_id": cfg.oidc_client_id,
-        "counts": counts,
-    }))
+    Json(HealthResponse {
+        ok: true,
+        version: crate::VERSION,
+        schema_version: crate::schema::SCHEMA_VERSION,
+        db_backend: state.store.backend(),
+        embedding_model: cfg.model.clone(),
+        embedding_dim: cfg.dim,
+        auth_mode: cfg.auth_mode.as_str(),
+        token_required: cfg.token_required(),
+        oidc_issuer: cfg.oidc_issuer.clone(),
+        oidc_client_id: cfg.oidc_client_id.clone(),
+        counts,
+    })
     .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/openapi.json",
+    tag = "system",
+    responses(
+        (status = 200, description = "This OpenAPI 3 document, generated from the router and DTOs this binary serves"),
+    )
+)]
+async fn openapi_json() -> Json<serde_json::Value> {
+    Json(openapi_spec())
 }
 
 async fn index<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
@@ -681,6 +963,25 @@ async fn spa_or_not_found<E: EmbedSource>(
 }
 
 /// Stores one document: the create half of `/documents`.
+#[utoipa::path(
+    post,
+    path = "/documents",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    params(
+        ("idempotency-key" = Option<String>, Header, description = "Retry key (at most 200 chars). Takes precedence over the body's `idempotency_key`; a replay answers with the original response and status code"),
+    ),
+    request_body(content = CaptureInput, description = "The captured text and metadata. Identity: idempotency key, then `external_id`, then body hash", content_type = "application/json"),
+    responses(
+        (status = 201, description = "A new document was created", body = crate::store::CaptureResult),
+        (status = 200, description = "Duplicate, in-place refresh under the same `external_id`, or idempotent replay; `matched_by` says which", body = crate::store::CaptureResult),
+        (status = 400, description = "Empty or invalid JSON body, unknown `processing`/`source_type`, verbatim without `external_id`, or `quality.link_density` outside 0–1", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 413, description = "Body over the configured `MEM2_MAX_BODY_BYTES` limit", body = ApiErrorBody),
+        (status = 500, description = "Capture failed", body = ApiErrorBody),
+    )
+)]
 async fn create_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -726,8 +1027,7 @@ async fn create_document<E: EmbedSource>(
     } else {
         StatusCode::OK
     };
-    let json = serde_json::to_value(&out.result).map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok((status, Json(json)).into_response())
+    Ok((status, Json(out.result)).into_response())
 }
 
 fn capture_failure(err: anyhow::Error) -> ApiError {
@@ -764,6 +1064,33 @@ fn capture_failure(err: anyhow::Error) -> ApiError {
 
 /// `GET /search?q=...&mode=hybrid` is the everyday path; POST takes the same
 /// fields as JSON in the body (query string still fills in anything the body omits).
+#[utoipa::path(
+    get,
+    path = "/search",
+    tag = "search",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    params(
+        ("q" = String, Query, description = "Search text (required, non-empty; at most `MEM2_MAX_QUERY_CHARS` characters)"),
+        ("mode" = Option<String>, Query, description = "`text`, `semantic` or `hybrid` (default). Aliases `fts`/`full`, `vector`/`nn` are also accepted"),
+        ("limit" = Option<u32>, Query, description = "Results per page, 1–200 (default 25)", minimum = 1, maximum = 200),
+        ("offset" = Option<u32>, Query, description = "Results to skip (default 0)"),
+        ("source_type" = Option<String>, Query, description = "Only this source type (`note`, `web`, `video`, `document`, `other`)"),
+        ("domain" = Option<String>, Query, description = "Only this exact domain"),
+        ("since" = Option<String>, Query, description = "Captured at or after this timestamp"),
+        ("until" = Option<String>, Query, description = "Captured before this timestamp"),
+        ("external_id" = Option<String>, Query, description = "Only the document stored under this client key"),
+        ("url" = Option<String>, Query, description = "Only documents stored with this exact provenance URL"),
+        ("category" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Assigned categories as repeatable `kind:label` entries (e.g. `durability:ephemeral`). OR within a kind, AND across kinds"),
+    ),
+    responses(
+        (status = 200, description = "Search results. Hybrid/semantic degrade to text-only with `degraded: true` when the embedding endpoint is unavailable", body = crate::search::SearchResponse),
+        (status = 400, description = "Missing `q`, unknown `mode`, `limit` outside 1–200, invalid category filter or timestamp", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+        (status = 503, description = "Semantic search requested but the embedding endpoint is unavailable", body = ApiErrorBody),
+        (status = 500, description = "Search failed", body = ApiErrorBody),
+    )
+)]
 async fn search_get<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -772,6 +1099,34 @@ async fn search_get<E: EmbedSource>(
     run_search(state, user.0, params, None).await
 }
 
+#[utoipa::path(
+    post,
+    path = "/search",
+    tag = "search",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    params(
+        ("q" = Option<String>, Query, description = "Used only when no JSON body is sent; see the body description"),
+        ("mode" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("limit" = Option<u32>, Query, description = "Used only when no JSON body is sent"),
+        ("offset" = Option<u32>, Query, description = "Used only when no JSON body is sent"),
+        ("source_type" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("domain" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("since" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("until" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("external_id" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("url" = Option<String>, Query, description = "Used only when no JSON body is sent"),
+        ("category" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Used only when no JSON body is sent"),
+    ),
+    request_body(content = SearchQuery, description = "Same fields as the GET query string. A non-empty body replaces the query string entirely; with no body, the query string is used", content_type = "application/json"),
+    responses(
+        (status = 200, description = "Search results", body = crate::search::SearchResponse),
+        (status = 400, description = "Missing `q`, unknown `mode`, `limit` outside 1–200, invalid body or filter", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 503, description = "Semantic search requested but the embedding endpoint is unavailable", body = ApiErrorBody),
+        (status = 500, description = "Search failed", body = ApiErrorBody),
+    )
+)]
 async fn search_post<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -827,9 +1182,7 @@ async fn run_search<E: EmbedSource>(
         .await
         .map_err(search_failure)?;
 
-    let json = serde_json::to_value(out.with_degraded(degraded))
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(json).into_response())
+    Ok(Json(out.with_degraded(degraded)).into_response())
 }
 
 fn search_failure(err: anyhow::Error) -> ApiError {
@@ -846,11 +1199,13 @@ fn search_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// `POST /discover` body. `max_results` defaults to 5 and caps at 20.
+#[derive(Debug, Default, Deserialize, ToSchema)]
 struct DiscoverRequest {
     #[serde(default)]
     query: String,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 20)]
     max_results: Option<u32>,
 }
 
@@ -859,6 +1214,22 @@ struct DiscoverRequest {
 /// The upstream is not keyed by document, so there is no cache and no write. The
 /// query and the result text deliberately never reach `tracing`: the request line
 /// (POST body) is not logged, and the failure mapper only reports the status.
+#[utoipa::path(
+    post,
+    path = "/discover",
+    tag = "discovery",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    request_body = DiscoverRequest,
+    responses(
+        (status = 200, description = "Web results from the configured search endpoint; nothing is stored", body = crate::discover::DiscoverResponse),
+        (status = 400, description = "Empty query or invalid body", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 502, description = "The search endpoint failed or returned an unreadable response", body = ApiErrorBody),
+        (status = 503, description = "No `OPENAI_API_KEY` configured, so discovery is disabled", body = ApiErrorBody),
+        (status = 504, description = "The search endpoint timed out", body = ApiErrorBody),
+    )
+)]
 async fn discover_route<E: EmbedSource>(
     State(state): State<AppState<E>>,
     body: Bytes,
@@ -895,6 +1266,19 @@ async fn discover_route<E: EmbedSource>(
 /// `POST /decide` answers one capture question. It is intentionally not a
 /// general-purpose classifier: the request shape is the extension's candidate
 /// summary, and the response is a closed label set.
+#[utoipa::path(
+    post,
+    path = "/decide",
+    tag = "discovery",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    request_body = crate::decide::DecideRequest,
+    responses(
+        (status = 200, description = "One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins", body = crate::decide::DecideResponse),
+        (status = 400, description = "Missing/non-http(s) `url`, overlong fields, or invalid body", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn decide_route<E: EmbedSource>(
     State(state): State<AppState<E>>,
     body: Bytes,
@@ -902,7 +1286,7 @@ async fn decide_route<E: EmbedSource>(
     if body.is_empty() {
         return Err(ApiError::bad_request("request body is empty"));
     }
-    let req: decide::Request = serde_json::from_slice(&body)
+    let req: decide::DecideRequest = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
     req.validate().map_err(ApiError::bad_request)?;
 
@@ -948,22 +1332,48 @@ fn discover_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// `POST /api/keys` body. The name is required, at most 100 characters.
+#[derive(Debug, Default, Deserialize, ToSchema)]
 struct CreateKeyRequest {
     #[serde(default)]
+    #[schema(max_length = 100)]
     name: String,
 }
 
 /// `GET /api/keys` — list the caller's keys, never their secrets.
+#[utoipa::path(
+    get,
+    path = "/api/keys",
+    tag = "api-keys",
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys", body = ListKeysResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session", body = ApiErrorBody),
+    )
+)]
 async fn list_keys<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
     let keys = state.store.list_api_keys(user.0).await?;
-    Ok(Json(serde_json::json!({ "keys": keys })).into_response())
+    Ok(Json(ListKeysResponse { keys }).into_response())
 }
 
 /// `POST /api/keys` — mint one key. The `secret` field is the only copy.
+#[utoipa::path(
+    post,
+    path = "/api/keys",
+    tag = "api-keys",
+    security(("sessionCookie" = [], "csrfToken" = [])),
+    request_body(content = CreateKeyRequest, description = "An absent/empty body is treated as an empty name and rejected", content_type = "application/json"),
+    responses(
+        (status = 201, description = "Minted key; `secret` is the only copy — the database stores its hash and a short prefix", body = crate::store::NewApiKey),
+        (status = 400, description = "Name missing, over 100 characters, or containing control characters", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session, or session without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn create_key<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -992,6 +1402,19 @@ async fn create_key<E: EmbedSource>(
 }
 
 /// `DELETE /api/keys/{id}` — revoke one of the caller's keys.
+#[utoipa::path(
+    delete,
+    path = "/api/keys/{id}",
+    tag = "api-keys",
+    security(("sessionCookie" = [], "csrfToken" = [])),
+    params(("id" = String, Path, description = "API key id")),
+    responses(
+        (status = 204, description = "Revoked; takes effect on the next request using it"),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session, or session without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 404, description = "No such key", body = ApiErrorBody),
+    )
+)]
 async fn revoke_key<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1006,27 +1429,49 @@ async fn revoke_key<E: EmbedSource>(
 
 /// `GET /api/me` — the identity behind the current bearer token, session cookie
 /// or proxy header.
+#[utoipa::path(
+    get,
+    path = "/api/me",
+    tag = "account",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    responses(
+        (status = 200, description = "The identity behind the current bearer token, session cookie or proxy header, and how it authenticated", body = MeResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+    )
+)]
 async fn me<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
     Extension(principal): Extension<Principal>,
     Extension(kind): Extension<AuthKind>,
 ) -> Response {
-    Json(serde_json::json!({
-        "user": {
-            "id": user.0,
-            "subject": principal.id,
-            "issuer": principal.issuer,
-            "display_name": principal.display_name,
+    Json(MeResponse {
+        user: MeUser {
+            id: user.0,
+            subject: principal.id,
+            issuer: principal.issuer,
+            display_name: principal.display_name,
         },
-        "auth_mode": state.cfg.auth_mode.as_str(),
-        "auth": kind.as_str(),
-    }))
+        auth_mode: state.cfg.auth_mode.as_str(),
+        auth: kind.as_str(),
+    })
     .into_response()
 }
 
 /// `GET /consolidation` — the caller's retention graph. Every user has a
 /// stored row, seeded with the built-in default at creation.
+#[utoipa::path(
+    get,
+    path = "/consolidation",
+    tag = "consolidation",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    responses(
+        (status = 200, description = "The caller's retention graph", body = ConsolidationResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+    )
+)]
 async fn get_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1035,9 +1480,28 @@ async fn get_consolidation<E: EmbedSource>(
     Ok(Json(consolidation_response(stored)).into_response())
 }
 
+/// `PUT /consolidation` body.
+#[derive(Debug, Deserialize, ToSchema)]
+struct PutConsolidationRequest {
+    pipeline: policy::Pipeline,
+}
+
 /// `PUT /consolidation` — replace the graph. The server is the authority on what
 /// the worker can evaluate, so validation happens here even though the editor
 /// mirrors it.
+#[utoipa::path(
+    put,
+    path = "/consolidation",
+    tag = "consolidation",
+    security(("sessionCookie" = [], "csrfToken" = [])),
+    request_body = PutConsolidationRequest,
+    responses(
+        (status = 200, description = "The normalised graph as stored", body = ConsolidationResponse),
+        (status = 400, description = "Invalid graph (see `Pipeline` validation: entry, wiring, per-kind fields and ranges)", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session, or session without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn put_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1046,11 +1510,7 @@ async fn put_consolidation<E: EmbedSource>(
     if body.is_empty() {
         return Err(ApiError::bad_request("request body is empty"));
     }
-    #[derive(Deserialize)]
-    struct Request {
-        pipeline: policy::Pipeline,
-    }
-    let request: Request = serde_json::from_slice(&body).map_err(|error| {
+    let request: PutConsolidationRequest = serde_json::from_slice(&body).map_err(|error| {
         ApiError::bad_request(format!("request body is not valid JSON: {error}"))
     })?;
     // Normalise first, then validate what will actually be stored: blanks
@@ -1069,6 +1529,17 @@ async fn put_consolidation<E: EmbedSource>(
 
 /// `DELETE /consolidation` — write the built-in default back over the stored
 /// graph and return it. The row always exists; reset replaces its contents.
+#[utoipa::path(
+    delete,
+    path = "/consolidation",
+    tag = "consolidation",
+    security(("sessionCookie" = [], "csrfToken" = [])),
+    responses(
+        (status = 200, description = "The built-in default graph, written back over the stored one", body = ConsolidationResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session, or session without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn reset_consolidation<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1087,6 +1558,17 @@ async fn reset_consolidation<E: EmbedSource>(
 /// caller due now (`consolidate_after` in the future becomes now), so the
 /// worker picks them up on its next pass instead of waiting out the defer.
 /// Settled documents stay settled. Returns `{"reset": n}`.
+#[utoipa::path(
+    post,
+    path = "/consolidation/reset-reviews",
+    tag = "consolidation",
+    security(("sessionCookie" = [], "csrfToken" = [])),
+    responses(
+        (status = 200, description = "How many deferred reviews were made due now; settled documents are untouched", body = ResetReviewsResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Not a browser session, or session without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn reset_deferred_reviews<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1095,10 +1577,10 @@ async fn reset_deferred_reviews<E: EmbedSource>(
         .store
         .reset_deferred_reviews(user.0, crate::time::now_iso())
         .await?;
-    Ok(Json(serde_json::json!({ "reset": reset })).into_response())
+    Ok(Json(ResetReviewsResponse { reset }).into_response())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct ConsolidationResponse {
     pipeline: policy::Pipeline,
 }
@@ -1134,6 +1616,29 @@ struct ListParams {
     filters: search::FilterQuery,
 }
 
+#[utoipa::path(
+    get,
+    path = "/documents",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    params(
+        ("limit" = Option<u32>, Query, description = "Documents per page, clamped to 1–200 (default 25)"),
+        ("offset" = Option<u32>, Query, description = "Documents to skip (default 0)"),
+        ("source_type" = Option<String>, Query, description = "Only this source type"),
+        ("domain" = Option<String>, Query, description = "Only this exact domain"),
+        ("since" = Option<String>, Query, description = "Captured at or after this timestamp"),
+        ("until" = Option<String>, Query, description = "Captured before this timestamp"),
+        ("external_id" = Option<String>, Query, description = "Only the document stored under this client key"),
+        ("url" = Option<String>, Query, description = "Only documents stored with this exact provenance URL"),
+        ("category" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Assigned categories as repeatable `kind:label` entries; OR within a kind, AND across kinds"),
+    ),
+    responses(
+        (status = 200, description = "Newest first, with `limit`/`offset` echoed as applied", body = ListDocumentsResponse),
+        (status = 400, description = "Invalid filter or timestamp", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+    )
+)]
 async fn list_documents<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1146,10 +1651,12 @@ async fn list_documents<E: EmbedSource>(
         .store
         .list_documents(user.0, limit as i64, offset as i64, filters)
         .await?;
-    Ok(
-        Json(serde_json::json!({ "documents": docs, "limit": limit, "offset": offset }))
-            .into_response(),
-    )
+    Ok(Json(ListDocumentsResponse {
+        documents: docs,
+        limit,
+        offset,
+    })
+    .into_response())
 }
 
 fn list_filter_failure(err: search::SearchError) -> ApiError {
@@ -1164,14 +1671,38 @@ fn list_filter_failure(err: search::SearchError) -> ApiError {
 
 /// `GET /categories` — the caller's used category labels with document
 /// counts, for the search filter's pill row. Unused labels are absent.
+#[utoipa::path(
+    get,
+    path = "/categories",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    responses(
+        (status = 200, description = "Used category labels with document counts; unused labels are absent", body = CategoriesResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+    )
+)]
 async fn list_categories<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
     let categories = state.store.category_counts(user.0).await?;
-    Ok(Json(serde_json::json!({ "categories": categories })).into_response())
+    Ok(Json(CategoriesResponse { categories }).into_response())
 }
 
+#[utoipa::path(
+    get,
+    path = "/documents/{id}",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    params(("id" = String, Path, description = "Document id (UUIDv7)")),
+    responses(
+        (status = 200, description = "One document; `body` is null once the text has been settled away (`storage_tier` says which)", body = crate::store::DocBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+        (status = 404, description = "No such document", body = ApiErrorBody),
+    )
+)]
 async fn get_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1195,6 +1726,22 @@ struct RelatedParams {
 /// (verbatim, `stub`, still embedding) relates to nothing and answers with
 /// an empty list; a missing document is a 404, exactly as `GET
 /// /documents/{id}` answers.
+#[utoipa::path(
+    get,
+    path = "/documents/{id}/related",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
+    params(
+        ("id" = String, Path, description = "Document id (UUIDv7)"),
+        ("limit" = Option<u32>, Query, description = "Closest documents, clamped to 1–20 (default 5)"),
+    ),
+    responses(
+        (status = 200, description = "Closest other documents by chunk embedding. A document with no embedded chunks answers with an empty list. Within a cosine distance of 0.7 only", body = RelatedResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Forbidden", body = ApiErrorBody),
+        (status = 404, description = "No such document", body = ApiErrorBody),
+    )
+)]
 async fn get_related_documents<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1211,14 +1758,27 @@ async fn get_related_documents<E: EmbedSource>(
         .unwrap_or(search::DEFAULT_RELATED_LIMIT as u32)
         .clamp(1, search::MAX_RELATED_LIMIT as u32) as usize;
     let related = search::related(state.store.as_ref(), user.0, doc.seq, limit).await?;
-    Ok(Json(serde_json::json!({
-        "document_id": doc.id,
-        "related": related,
-        "limit": limit,
-    }))
+    Ok(Json(RelatedResponse {
+        document_id: doc.id,
+        related,
+        limit,
+    })
     .into_response())
 }
 
+#[utoipa::path(
+    delete,
+    path = "/documents/{id}",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    params(("id" = String, Path, description = "Document id (UUIDv7)")),
+    responses(
+        (status = 204, description = "Deleted from documents, chunks, vectors and the text index"),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 404, description = "No such document", body = ApiErrorBody),
+    )
+)]
 async fn delete_document<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
@@ -1233,20 +1793,42 @@ async fn delete_document<E: EmbedSource>(
 }
 
 /// `DELETE /documents` — the caller's whole archive. Other users are untouched.
+#[utoipa::path(
+    delete,
+    path = "/documents",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    responses(
+        (status = 200, description = "The caller's whole archive deleted, with their derived rows; other users are untouched", body = DeletedResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn delete_all_documents<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
     let deleted = state.store.delete_all_documents(user.0).await?;
-    Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
+    Ok(Json(DeletedResponse { deleted }).into_response())
 }
 
+#[utoipa::path(
+    post,
+    path = "/admin/requeue",
+    tag = "admin",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    responses(
+        (status = 200, description = "Chunks that were not pending are queued for embedding again", body = RequeueResponse),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+    )
+)]
 async fn requeue<E: EmbedSource>(
     State(state): State<AppState<E>>,
     Extension(user): Extension<CurrentUser>,
 ) -> Result<Response, ApiError> {
     let n = state.store.requeue_user(user.0).await?;
-    Ok(Json(serde_json::json!({ "requeued_chunks": n })).into_response())
+    Ok(Json(RequeueResponse { requeued_chunks: n }).into_response())
 }
 
 async fn not_found() -> Response {
@@ -3093,5 +3675,61 @@ mod tests {
                 .get("access-control-allow-origin")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_committed_openapi_matches_the_generated_one() {
+        let committed: serde_json::Value =
+            serde_json::from_str(include_str!("../openapi.json")).expect("committed spec parses");
+        assert_eq!(
+            committed,
+            openapi_spec(),
+            "server/openapi.json drifted from the generated spec; regenerate with \
+             `cargo run -q -p mem2 --bin openapi > server/openapi.json`"
+        );
+    }
+
+    #[tokio::test]
+    async fn openapi_json_is_served_without_auth_and_describes_the_graph() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let resp = call(
+            &app,
+            Request::builder()
+                .uri("/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let spec = json_of(resp).await;
+        assert_eq!(spec["info"]["title"], "mem2 API");
+        // Every authed route family is present; the SPA shell is not an operation.
+        for path in [
+            "/documents",
+            "/search",
+            "/consolidation",
+            "/api/keys",
+            "/health",
+        ] {
+            assert!(spec["paths"].get(path).is_some(), "missing {path}");
+        }
+        assert!(spec["paths"].get("/").is_none());
+        let schemes = spec["components"]["securitySchemes"].as_object().unwrap();
+        for scheme in ["bearerAuth", "sessionCookie", "csrfToken", "forwardAuth"] {
+            assert!(schemes.contains_key(scheme), "missing scheme {scheme}");
+        }
+        // The retention graph is a discriminated union on `kind`.
+        let node = &spec["components"]["schemas"]["Node"];
+        let kinds: Vec<&str> = node["oneOf"]
+            .as_array()
+            .expect("Node is a oneOf")
+            .iter()
+            .filter_map(|variant| variant["allOf"][1]["properties"]["kind"]["enum"][0].as_str())
+            .collect();
+        assert_eq!(kinds.len(), 12, "{kinds:?}");
+        assert!(kinds.contains(&"domain") && kinds.contains(&"settle"));
+        // Sessions: bearer is one alternative, never the only way in.
+        let create = &spec["paths"]["/api/session"]["post"]["security"];
+        assert!(create.to_string().contains("bearerAuth"), "{create}");
     }
 }

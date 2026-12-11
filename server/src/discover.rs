@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use utoipa::ToSchema;
 
 /// Results requested when the caller does not say.
 pub const DEFAULT_MAX_RESULTS: u32 = 5;
@@ -32,7 +33,7 @@ pub const MAX_RESULTS: u32 = 20;
 
 /// One web result. `content` is the excerpt the upstream already extracted; the UI
 /// shows it and can capture it verbatim.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiscoverResult {
     #[serde(default)]
     pub title: Option<String>,
@@ -45,7 +46,7 @@ pub struct DiscoverResult {
 }
 
 /// The response body of `POST /discover`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct DiscoverResponse {
     pub query: String,
     pub results: Vec<DiscoverResult>,

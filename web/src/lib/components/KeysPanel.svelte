@@ -3,13 +3,14 @@
 
   import { m } from "#lib/paraglide/messages.js";
 
-  import { api, failureText, isUnauthorized, jsonInit } from "../api";
+  import { failureText, isUnauthorized } from "../api";
+  import { createKey, listKeys, revokeKey } from "../api-client";
   import { askConfirm } from "../confirm.svelte";
   import { formatDateTime } from "../format";
   import { createQuery, createTask } from "../task.svelte";
   import type { ApiKey, NewApiKey } from "../types";
   const keysQuery = createQuery({
-    execute: (signal: AbortSignal) => api<{ keys: ApiKey[] }>("/api/keys", { signal }),
+    execute: (signal: AbortSignal) => listKeys(signal),
     initialValue: { keys: [] as ApiKey[] },
     deps: (): [] => [],
   });
@@ -25,11 +26,7 @@
   let copied = $state(false);
   let revoking = $state("");
   const createKeyTask = createTask({
-    execute: (signal: AbortSignal, keyName: string) =>
-      api<NewApiKey>("/api/keys", {
-        ...jsonInit("POST", { name: keyName }),
-        signal,
-      }),
+    execute: (signal: AbortSignal, keyName: string) => createKey(keyName, signal),
     onSuccess: (key) => {
       created = key;
       name = "";
@@ -41,8 +38,7 @@
     },
   });
   const revokeTask = createTask({
-    execute: (signal: AbortSignal, key: ApiKey) =>
-      api(`/api/keys/${encodeURIComponent(key.id)}`, { method: "DELETE", signal }),
+    execute: (signal: AbortSignal, key: ApiKey) => revokeKey(key.id, signal),
     onSuccess: (_result, key) => {
       revoking = "";
       if (created?.key.id === key.id) created = null;

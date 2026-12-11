@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
 
   import { icons, type UiIcon } from "./icons";
+  import { mem2Health, mem2Me } from "./mem2-client";
   import AboutPanel from "./options/AboutPanel.svelte";
   import BackupPanel from "./options/BackupPanel.svelte";
   import CapturePanel from "./options/CapturePanel.svelte";
@@ -417,27 +418,38 @@
     testResult = null;
     setStatus(m.options_checking_connection());
     try {
-      const response = await fetch(`${serverUrl}/health`);
-      if (!response.ok) {
-        throw new Error(m.options_server_answered_http({ status: response.status }));
+      const healthResult = await mem2Health({ serverUrl, apiKey: key });
+      if (!healthResult.response) {
+        // No response at all: the fetch itself failed; surface its message.
+        throw healthResult.error instanceof Error
+          ? healthResult.error
+          : new Error(String(healthResult.error || "network error"));
       }
-      const health: any = await response.json();
+      if (!healthResult.response.ok) {
+        throw new Error(m.options_server_answered_http({ status: healthResult.response.status }));
+      }
+      const health = healthResult.data;
+      if (!health) {
+        throw new Error(m.options_server_answered_http({ status: healthResult.response.status }));
+      }
       const documents =
         health.counts && typeof health.counts.documents === "number" ? health.counts.documents : 0;
 
       let credential = m.options_no_api_key_set();
       if (key) {
-        const meResponse = await fetch(`${serverUrl}/api/me`, {
-          headers: { authorization: `Bearer ${key}` },
-        });
-        if (meResponse.status === 401 || meResponse.status === 403) {
+        const meResult = await mem2Me({ serverUrl, apiKey: key });
+        if (!meResult.response) {
+          throw meResult.error instanceof Error
+            ? meResult.error
+            : new Error(String(meResult.error || "network error"));
+        }
+        if (meResult.response.status === 401 || meResult.response.status === 403) {
           throw new Error(m.options_api_key_rejected());
         }
-        if (!meResponse.ok) {
-          throw new Error(m.options_key_check_http({ status: meResponse.status }));
+        if (!meResult.response.ok) {
+          throw new Error(m.options_key_check_http({ status: meResult.response.status }));
         }
-        const me: any = await meResponse.json();
-        const user = (me && me.user) || {};
+        const user = meResult.data?.user || { display_name: null, subject: "" };
         credential = m.options_key_for_user({
           user: user.display_name || user.subject || m.options_this_user(),
         });

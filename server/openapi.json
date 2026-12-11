@@ -1,0 +1,3720 @@
+{
+  "components": {
+    "schemas": {
+      "AgeBasis": {
+        "description": "Which timestamp an `age` node measures from.",
+        "enum": [
+          "first_capture",
+          "last_capture"
+        ],
+        "type": "string"
+      },
+      "AgeNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "ageDays": {
+                "format": "int64",
+                "maximum": 36500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "ageSince": {
+                "$ref": "#/components/schemas/AgeBasis",
+                "description": "Whether `age_days` counts from the first or last capture."
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Minimum whole days since the chosen capture for `match`."
+      },
+      "ApiErrorBody": {
+        "description": "The one error shape every failure answers with: a stable machine-readable\n`error` code clients can branch on, and a human-readable `message`.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ApiKey": {
+        "description": "A stored API key. Only the hash and the prefix exist in the database; the\nsecret itself is returned once by [`create_api_key`].",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "prefix",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "CaptureInput": {
+        "description": "What a capture request carries, after validation.",
+        "properties": {
+          "body": {
+            "description": "Text the client already captured. The server never fetches anything.",
+            "type": "string"
+          },
+          "external_id": {
+            "description": "Stable client-owned identity (at most 2048 bytes). Empty/absent means\ncontent-addressed by hash.",
+            "maxLength": 2048,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "description": "At most 200 characters. A header of the same name takes precedence.",
+            "maxLength": 200,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Processing",
+                "description": "`prose` (default) or `verbatim`. Verbatim requires `external_id`."
+              }
+            ]
+          },
+          "quality": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CaptureQuality",
+                "description": "Readability numbers computed by the capturing client, when it has them\n(the extension's generic extractor). Absent for notes and API captures."
+              }
+            ]
+          },
+          "source_type": {
+            "description": "One of `note` (default), `web`, `video`, `document`, `other`.\nCase-insensitive; anything else is a 400.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "CaptureQuality": {
+        "description": "The readability numbers a client reports for the text it captured: which\nroot element the text came from (`main`, `article`, `body`, …), how many\ncharacters it has, what fraction of it was link text, and how many\nparagraph-like blocks it contains. Context for the retention policy's\nreadability node, mirroring the extension's capture gate.",
+        "properties": {
+          "chars": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "link_density": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "paragraphs": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "CaptureResult": {
+        "description": "Outcome of a capture; also the HTTP response body.\n\n`Deserialize` as well as `Serialize`: the idempotency table stores this JSON and\nreads it back to answer a replayed POST.",
+        "properties": {
+          "chunk_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "duplicate": {
+            "description": "True when the content was already stored unchanged.",
+            "type": "boolean"
+          },
+          "embedded": {
+            "description": "Semantic coverage: false while some chunks still need embedding.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "matched_by": {
+            "$ref": "#/components/schemas/MatchedBy",
+            "description": "Which identity path produced this outcome."
+          },
+          "seq": {
+            "description": "Stable integer join key (FTS rowid, vec0 `document_seq`).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "description": "`created`, `updated`, or `duplicate` (unchanged content already stored).",
+            "type": "string"
+          },
+          "word_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "status",
+          "chunk_count",
+          "word_count",
+          "duplicate",
+          "matched_by",
+          "embedded"
+        ],
+        "type": "object"
+      },
+      "CategoriesResponse": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryCount"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "categories"
+        ],
+        "type": "object"
+      },
+      "Category": {
+        "description": "One assigned category: a fixed question (`kind`: `topic`, `durability` or\n`language`, see [`crate::categorize`]) and the label chosen for it. At most\none label per kind per document — the categorization worker replaces the\nwhole set atomically on a refresh, so a kind never carries two answers.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CategoryCount": {
+        "description": "One used category label and how many of the owner's documents carry it.\nOnly labels in actual use appear — the search filter UI renders exactly\nthis list (with counts) and nothing else.",
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "count"
+        ],
+        "type": "object"
+      },
+      "CategoryNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "categoryKind": {
+                "description": "Which fixed question to branch on.",
+                "type": "string"
+              },
+              "categoryLabels": {
+                "description": "Labels of that kind that take the `match` edge.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "A label the categorization job assigned (`topic`, `durability` or\n`language`, see [`crate::categorize::KINDS`])."
+      },
+      "ConsolidationResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "required": [
+          "pipeline"
+        ],
+        "type": "object"
+      },
+      "Counts": {
+        "properties": {
+          "chunks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dead": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "documents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "embedded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "running": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "documents",
+          "chunks",
+          "pending",
+          "running",
+          "embedded",
+          "failed",
+          "dead"
+        ],
+        "type": "object"
+      },
+      "CreateKeyRequest": {
+        "description": "`POST /api/keys` body. The name is required, at most 100 characters.",
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DecideQuality": {
+        "description": "The readability numbers computed in the page. They are context for the model,\nnot a second decision: the extension has already used them as a gate.",
+        "properties": {
+          "chars": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "link_density": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "paragraphs": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DecideRequest": {
+        "description": "What the extension sends. `url` is required because it is the decision input;\nthe rest is context that may be missing on a poorly marked-up page.",
+        "properties": {
+          "prompt": {
+            "description": "Extra guidance from the pipeline's Decision model node.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quality": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DecideQuality"
+              }
+            ]
+          },
+          "source_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trusted": {
+            "description": "True when a site-specific adapter (for example YouTube) produced the text.",
+            "type": "boolean"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DecideResponse": {
+        "description": "The answer returned to the extension. The model answers one closed question;\n`degraded` means no usable answer was available and the local policy wins.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision",
+          "degraded"
+        ],
+        "type": "object"
+      },
+      "Decision": {
+        "description": "One closed capture label.",
+        "enum": [
+          "keep",
+          "skip",
+          "unsure"
+        ],
+        "type": "string"
+      },
+      "DeferNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "deferDays": {
+                "format": "int64",
+                "maximum": 36500,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Terminal: keep the text and run the graph again after `defer_days`."
+      },
+      "DeletedResponse": {
+        "properties": {
+          "deleted": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "DiscoverRequest": {
+        "description": "`POST /discover` body. `max_results` defaults to 5 and caps at 20.",
+        "properties": {
+          "max_results": {
+            "format": "int32",
+            "maximum": 20,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiscoverResponse": {
+        "description": "The response body of `POST /discover`.",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/DiscoverResult"
+            },
+            "type": "array"
+          },
+          "took_ms": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query",
+          "results",
+          "took_ms"
+        ],
+        "type": "object"
+      },
+      "DiscoverResult": {
+        "description": "One web result. `content` is the excerpt the upstream already extracted; the UI\nshows it and can capture it verbatim.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Doc": {
+        "description": "A row of `document`.",
+        "properties": {
+          "captured_at": {
+            "type": "string"
+          },
+          "categories": {
+            "description": "Labels from the categorization job (`topic`/`durability`/`language`),\nempty until that job has run. Kept at every tier like the summary.",
+            "items": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "type": "array"
+          },
+          "chunk_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedded": {
+            "type": "boolean"
+          },
+          "embedded_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "external_id": {
+            "description": "Client-chosen identity; `None` for content-addressed captures.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "storage_tier": {
+            "$ref": "#/components/schemas/StorageTier",
+            "description": "How much of the document is still stored."
+          },
+          "summary": {
+            "description": "Two-sentence preview written by the summary worker. Small enough to keep\nat every tier, and the only readable text left once a document is\n`semantic` or `stub`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "word_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "source_type",
+          "captured_at",
+          "updated_at",
+          "word_count",
+          "chunk_count",
+          "embedded_count",
+          "embedded",
+          "storage_tier"
+        ],
+        "type": "object"
+      },
+      "DocBody": {
+        "description": "`document` plus its body, when one is still stored.",
+        "properties": {
+          "body": {
+            "description": "`None` once the text has been discarded (`semantic`/`stub`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "captured_at": {
+            "type": "string"
+          },
+          "categories": {
+            "description": "See [`Doc::categories`].",
+            "items": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "type": "array"
+          },
+          "chunk_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedded": {
+            "type": "boolean"
+          },
+          "embedded_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "external_id": {
+            "description": "Client-chosen identity; `None` for content-addressed captures.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "storage_tier": {
+            "$ref": "#/components/schemas/StorageTier"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "word_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "seq",
+          "source_type",
+          "captured_at",
+          "updated_at",
+          "word_count",
+          "chunk_count",
+          "embedded_count",
+          "embedded",
+          "storage_tier"
+        ],
+        "type": "object"
+      },
+      "DomainNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "domains": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Hostnames, matched on the domain or its subdomains."
+      },
+      "Edge": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sourceHandle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target"
+        ],
+        "type": "object"
+      },
+      "EntryNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          }
+        ],
+        "description": "The start of a review. No condition, no outputs beyond `out`."
+      },
+      "FilterQuery": {
+        "description": "The wire form of the filter fields, shared by `/search` and `/documents` so\nboth accept the same `?domain=`, `?since=`, … names.",
+        "properties": {
+          "category": {
+            "description": "Assigned categories as `kind:label` entries (`topic:technology`,\n`durability:ephemeral`, …). Repeatable in a query string\n(`?category=…&category=…`), an array in JSON, or comma-separated in one\nentry. Faceted: OR within a kind, AND across kinds.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_id": {
+            "description": "Exact client-chosen identity. Lets a client look up what it stored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "Exact provenance URL. Not canonicalised: the stored string is what the\nclient sent, so match it verbatim.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "`GET /health` — the public status shape the SPA and `mem2 Capture` poll.",
+        "properties": {
+          "auth_mode": {
+            "description": "`static`, `oidc` or `forward-auth`.",
+            "type": "string"
+          },
+          "counts": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Counts",
+                "description": "`None` when the store could not be read."
+              }
+            ]
+          },
+          "db_backend": {
+            "type": "string"
+          },
+          "embedding_dim": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "embedding_model": {
+            "type": "string"
+          },
+          "oidc_client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oidc_issuer": {
+            "description": "Public OIDC settings for the SPA's authorization-code + PKCE flow. No\nclient secret exists here: the SPA is a public client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "token_required": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "version",
+          "schema_version",
+          "db_backend",
+          "embedding_model",
+          "embedding_dim",
+          "auth_mode",
+          "token_required"
+        ],
+        "type": "object"
+      },
+      "Hit": {
+        "description": "One document in the result list.",
+        "properties": {
+          "captured_at": {
+            "type": "string"
+          },
+          "categories": {
+            "description": "Labels from the categorization job, shown as context chips. Empty\nuntil that job has run for the document.",
+            "items": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "type": "array"
+          },
+          "chunk_ordinal": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "distance": {
+            "description": "Cosine distance of the best matching chunk, when the semantic leg contributed.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "document_id": {
+            "type": "string"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matched": {
+            "$ref": "#/components/schemas/MatchKind",
+            "description": "Which legs found it."
+          },
+          "score": {
+            "description": "Fusion score. Higher is better, and only comparable within one response.",
+            "format": "double",
+            "type": "number"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snippet": {
+            "description": "Text around the match, or the matching chunk's full text for a\nsemantic-only hit (display shortening is the client's job).\nEmpty when no text is left at the document's tier; the client decides\nwhether `summary` is a good stand-in for display.",
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "summary": {
+            "description": "Stored preview, if the summary worker has written one. Returned as its own\nfield rather than folded into `snippet` so the fallback stays a display\ndecision.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "document_id",
+          "seq",
+          "source_type",
+          "captured_at",
+          "score",
+          "matched",
+          "snippet"
+        ],
+        "type": "object"
+      },
+      "ListDocumentsResponse": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/Doc"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "documents",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "ListKeysResponse": {
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/ApiKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object"
+      },
+      "MatchCounts": {
+        "description": "`total` split by match kind, counted over the full answer set before\npaging, so the UI can show the breakdown without guessing from one page.",
+        "properties": {
+          "both": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "semantic": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text",
+          "semantic",
+          "both"
+        ],
+        "type": "object"
+      },
+      "MatchKind": {
+        "enum": [
+          "text",
+          "semantic",
+          "both"
+        ],
+        "type": "string"
+      },
+      "MatchedBy": {
+        "enum": [
+          "idempotency_key",
+          "external_id",
+          "content_hash",
+          "none"
+        ],
+        "type": "string"
+      },
+      "MeResponse": {
+        "description": "`GET /api/me` — the identity behind the current credential.",
+        "properties": {
+          "auth": {
+            "description": "`bearer`, `session` or `forward-auth`.",
+            "type": "string"
+          },
+          "auth_mode": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/MeUser"
+          }
+        },
+        "required": [
+          "user",
+          "auth_mode",
+          "auth"
+        ],
+        "type": "object"
+      },
+      "MeUser": {
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "subject",
+          "issuer",
+          "display_name"
+        ],
+        "type": "object"
+      },
+      "Mode": {
+        "enum": [
+          "text",
+          "semantic",
+          "hybrid"
+        ],
+        "type": "string"
+      },
+      "ModelInput": {
+        "enum": [
+          "metadata",
+          "gist",
+          "excerpt"
+        ],
+        "type": "string"
+      },
+      "ModelNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "input": {
+                "$ref": "#/components/schemas/ModelInput",
+                "description": "How much of the document the question carries."
+              },
+              "model": {
+                "description": "Optional model id passed to the proxy.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "description": "Extra guidance appended to the fixed instructions.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Asks the model one closed retention question."
+      },
+      "NewApiKey": {
+        "description": "A freshly minted key: the only time the secret is available.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKey"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "key"
+        ],
+        "type": "object"
+      },
+      "Node": {
+        "description": "One graph node, tagged on `kind` so each variant carries only the fields\nits condition reads. Deserialisation stays backwards compatible with\ngraphs stored by the former flat `Node` struct: fields a variant does\nnot declare (the old format serialised every field on every node) are\nignored, and fields a variant declares take their stored values.",
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EntryNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "entry"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DomainNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "domain"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UrlNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "url"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SourceNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "source"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReadabilityNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "readability"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CategoryNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "category"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VisitsNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "visits"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgeNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "age"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ModelNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "model"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SettleNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "settle"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RemoveNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "remove"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DeferNode"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "defer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        ]
+      },
+      "NodeBase": {
+        "description": "The fields every node carries, whatever its kind.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Pipeline": {
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "nodes",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "Position": {
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "Processing": {
+        "description": "How the server treats a captured body.\n\n`Verbatim` stores the bytes exactly and derives no indexes: no FTS row, no\nchunks or embeddings, and the summary worker leaves it alone. It requires an\n`external_id`, because a verbatim body with no stable key would collide with\ncontent-addressed prose captures in the hash lookup.",
+        "enum": [
+          "prose",
+          "verbatim"
+        ],
+        "type": "string"
+      },
+      "PutConsolidationRequest": {
+        "description": "`PUT /consolidation` body.",
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "required": [
+          "pipeline"
+        ],
+        "type": "object"
+      },
+      "ReadabilityNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "maxLinkDensity": {
+                "description": "Maximum link density (percent) for the match branch.",
+                "format": "int64",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minChars": {
+                "description": "Minimum reported characters for the match branch. 0 disables the\ncheck, as in the extension's capture gate.",
+                "format": "int64",
+                "maximum": 10000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minParagraphs": {
+                "description": "Minimum reported paragraphs for the match branch.",
+                "format": "int64",
+                "maximum": 100000,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "The readability numbers reported at capture: whether the text reads like\nan article rather than a feed or an app shell."
+      },
+      "RelatedResponse": {
+        "properties": {
+          "document_id": {
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "document_id",
+          "related",
+          "limit"
+        ],
+        "type": "object"
+      },
+      "RemoveNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          }
+        ],
+        "description": "Terminal: delete the document entirely (row, chunks, vectors, gist)."
+      },
+      "RequeueResponse": {
+        "properties": {
+          "requeued_chunks": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requeued_chunks"
+        ],
+        "type": "object"
+      },
+      "ResetReviewsResponse": {
+        "properties": {
+          "reset": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reset"
+        ],
+        "type": "object"
+      },
+      "SearchQuery": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/FilterQuery"
+          },
+          {
+            "properties": {
+              "limit": {
+                "format": "int32",
+                "maximum": 200,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "mode": {
+                "description": "`text`, `semantic` or `hybrid` (default); aliases `fts`/`full` and\n`vector`/`nn` are also accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "offset": {
+                "format": "int32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "q": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "The wire form: the same fields arrive as a query string (`GET /search`) or as a\nJSON body (`POST /search`)."
+      },
+      "SearchResponse": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/MatchCounts",
+            "description": "`total` split by match kind (`text`/`semantic`/`both`), before paging."
+          },
+          "degraded": {
+            "description": "True when a leg that was asked for could not run (no embeddings configured,\nor the endpoint failed). The results are still real, just from one leg.",
+            "type": "boolean"
+          },
+          "limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "notes": {
+            "description": "What did not run, and why. Shown in the UI so a degraded answer is never\nmistaken for an empty archive.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          },
+          "took_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query",
+          "mode",
+          "limit",
+          "offset",
+          "took_ms",
+          "degraded",
+          "total",
+          "counts",
+          "results",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "SessionResponse": {
+        "description": "`POST`/`GET /api/session` — a browser session's CSRF token and expiry. The\nsession id itself travels only in the `Set-Cookie` header.",
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "csrf_token",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "SettleNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "settleTo": {
+                "$ref": "#/components/schemas/SettleTo"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Terminal: settle the document at the tier `settle_to` names."
+      },
+      "SettleTo": {
+        "description": "Where a `settle` terminal puts the document. `Semantic` keeps the pointer\n(URL, title, gist, vectors); `Stub` discards chunks and vectors too.",
+        "enum": [
+          "semantic",
+          "stub"
+        ],
+        "type": "string"
+      },
+      "SourceNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "sourceTypes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Source types from [`crate::capture::SOURCE_TYPES`]."
+      },
+      "StorageTier": {
+        "description": "How much of one document is stored. The declaration order is the ladder\norder, so `tier < target` means \"moving forward\".",
+        "enum": [
+          "full",
+          "semantic",
+          "stub"
+        ],
+        "type": "string"
+      },
+      "UrlNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Substrings matched against the part of the URL past the host (path and\nquery), case-sensitively."
+      },
+      "VisitsNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeBase"
+          },
+          {
+            "properties": {
+              "visits": {
+                "format": "int64",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Minimum encounter count for the `match` branch."
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted at `POST /api/keys` (any mode, checked per request so revocation is immediate)",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "csrfToken": {
+        "description": "CSRF token returned by `POST`/`GET /api/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
+        "in": "header",
+        "name": "X-Mem2-CSRF",
+        "type": "apiKey"
+      },
+      "forwardAuth": {
+        "description": "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/session`",
+        "in": "header",
+        "name": "Remote-User",
+        "type": "apiKey"
+      },
+      "sessionCookie": {
+        "description": "Server-side browser session from `POST /api/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
+        "in": "cookie",
+        "name": "__Host-mem2_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /documents`; the server never fetches URLs. Every route except `/health` and `/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status.",
+    "license": {
+      "identifier": "MIT",
+      "name": "MIT"
+    },
+    "title": "mem2 API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/admin/requeue": {
+      "post": {
+        "operationId": "requeue",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequeueResponse"
+                }
+              }
+            },
+            "description": "Chunks that were not pending are queued for embedding again"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/keys": {
+      "get": {
+        "operationId": "list_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListKeysResponse"
+                }
+              }
+            },
+            "description": "The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`GET /api/keys` — list the caller's keys, never their secrets.",
+        "tags": [
+          "api-keys"
+        ]
+      },
+      "post": {
+        "operationId": "create_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKeyRequest"
+              }
+            }
+          },
+          "description": "An absent/empty body is treated as an empty name and rejected",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewApiKey"
+                }
+              }
+            },
+            "description": "Minted key; `secret` is the only copy — the database stores its hash and a short prefix"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Name missing, over 100 characters, or containing control characters"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/keys` — mint one key. The `secret` field is the only copy.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/api/keys/{id}": {
+      "delete": {
+        "operationId": "revoke_key",
+        "parameters": [
+          {
+            "description": "API key id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked; takes effect on the next request using it"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No such key"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /api/keys/{id}` — revoke one of the caller's keys.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/api/me": {
+      "get": {
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            },
+            "description": "The identity behind the current bearer token, session cookie or proxy header, and how it authenticated"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /api/me` — the identity behind the current bearer token, session cookie\nor proxy header.",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/session": {
+      "delete": {
+        "operationId": "delete_session",
+        "responses": {
+          "204": {
+            "description": "Session deleted and cookie cleared (idempotent)",
+            "headers": {
+              "set-cookie": {
+                "description": "`__Host-mem2_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /api/session` — delete the server-side session and clear the cookie.\nIdempotent: clearing an absent or expired session is not an error.",
+        "tags": [
+          "session"
+        ]
+      },
+      "get": {
+        "operationId": "get_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Fresh CSRF token for the existing session (the previous token stops working)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No, invalid or expired session"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Could not refresh the session"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`GET /api/session` — refresh the CSRF token for an existing session. The\nplaintext token exists only in this response; the row keeps its hash.",
+        "tags": [
+          "session"
+        ]
+      },
+      "post": {
+        "operationId": "create_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here",
+            "headers": {
+              "set-cookie": {
+                "description": "`__Host-mem2_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Could not resolve the user or create the session"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`POST /api/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT\nor a forward-auth identity) into an opaque server-side session. API keys are\ndeliberately not accepted here: they are for collectors, not for creating a\nbrowser session.",
+        "tags": [
+          "session"
+        ]
+      }
+    },
+    "/categories": {
+      "get": {
+        "operationId": "list_categories",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesResponse"
+                }
+              }
+            },
+            "description": "Used category labels with document counts; unused labels are absent"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /categories` — the caller's used category labels with document\ncounts, for the search filter's pill row. Unused labels are absent.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/consolidation": {
+      "delete": {
+        "operationId": "reset_consolidation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsolidationResponse"
+                }
+              }
+            },
+            "description": "The built-in default graph, written back over the stored one"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /consolidation` — write the built-in default back over the stored\ngraph and return it. The row always exists; reset replaces its contents.",
+        "tags": [
+          "consolidation"
+        ]
+      },
+      "get": {
+        "operationId": "get_consolidation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsolidationResponse"
+                }
+              }
+            },
+            "description": "The caller's retention graph"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /consolidation` — the caller's retention graph. Every user has a\nstored row, seeded with the built-in default at creation.",
+        "tags": [
+          "consolidation"
+        ]
+      },
+      "put": {
+        "operationId": "put_consolidation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutConsolidationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsolidationResponse"
+                }
+              }
+            },
+            "description": "The normalised graph as stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Invalid graph (see `Pipeline` validation: entry, wiring, per-kind fields and ranges)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`PUT /consolidation` — replace the graph. The server is the authority on what\nthe worker can evaluate, so validation happens here even though the editor\nmirrors it.",
+        "tags": [
+          "consolidation"
+        ]
+      }
+    },
+    "/consolidation/reset-reviews": {
+      "post": {
+        "operationId": "reset_deferred_reviews",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetReviewsResponse"
+                }
+              }
+            },
+            "description": "How many deferred reviews were made due now; settled documents are untouched"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /consolidation/reset-reviews` — make every deferred review of the\ncaller due now (`consolidate_after` in the future becomes now), so the\nworker picks them up on its next pass instead of waiting out the defer.\nSettled documents stay settled. Returns `{\"reset\": n}`.",
+        "tags": [
+          "consolidation"
+        ]
+      }
+    },
+    "/decide": {
+      "post": {
+        "operationId": "decide_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecideResponse"
+                }
+              }
+            },
+            "description": "One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing/non-http(s) `url`, overlong fields, or invalid body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /decide` answers one capture question. It is intentionally not a\ngeneral-purpose classifier: the request shape is the extension's candidate\nsummary, and the response is a closed label set.",
+        "tags": [
+          "discovery"
+        ]
+      }
+    },
+    "/discover": {
+      "post": {
+        "description": "The upstream is not keyed by document, so there is no cache and no write. The\nquery and the result text deliberately never reach `tracing`: the request line\n(POST body) is not logged, and the failure mapper only reports the status.",
+        "operationId": "discover_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverResponse"
+                }
+              }
+            },
+            "description": "Web results from the configured search endpoint; nothing is stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Empty query or invalid body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The search endpoint failed or returned an unreadable response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No `OPENAI_API_KEY` configured, so discovery is disabled"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The search endpoint timed out"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /discover` — proxy one web-search call, persist nothing.",
+        "tags": [
+          "discovery"
+        ]
+      }
+    },
+    "/documents": {
+      "delete": {
+        "operationId": "delete_all_documents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedResponse"
+                }
+              }
+            },
+            "description": "The caller's whole archive deleted, with their derived rows; other users are untouched"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /documents` — the caller's whole archive. Other users are untouched.",
+        "tags": [
+          "documents"
+        ]
+      },
+      "get": {
+        "operationId": "list_documents",
+        "parameters": [
+          {
+            "description": "Documents per page, clamped to 1–200 (default 25)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Documents to skip (default 0)",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only this source type",
+            "in": "query",
+            "name": "source_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this exact domain",
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Captured at or after this timestamp",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Captured before this timestamp",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the document stored under this client key",
+            "in": "query",
+            "name": "external_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only documents stored with this exact provenance URL",
+            "in": "query",
+            "name": "url",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Assigned categories as repeatable `kind:label` entries; OR within a kind, AND across kinds",
+            "explode": true,
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDocumentsResponse"
+                }
+              }
+            },
+            "description": "Newest first, with `limit`/`offset` echoed as applied"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Invalid filter or timestamp"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "tags": [
+          "documents"
+        ]
+      },
+      "post": {
+        "operationId": "create_document",
+        "parameters": [
+          {
+            "description": "Retry key (at most 200 chars). Takes precedence over the body's `idempotency_key`; a replay answers with the original response and status code",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureInput"
+              }
+            }
+          },
+          "description": "The captured text and metadata. Identity: idempotency key, then `external_id`, then body hash",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResult"
+                }
+              }
+            },
+            "description": "Duplicate, in-place refresh under the same `external_id`, or idempotent replay; `matched_by` says which"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResult"
+                }
+              }
+            },
+            "description": "A new document was created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Empty or invalid JSON body, unknown `processing`/`source_type`, verbatim without `external_id`, or `quality.link_density` outside 0–1"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Body over the configured `MEM2_MAX_BODY_BYTES` limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Capture failed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Stores one document: the create half of `/documents`.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/documents/{id}": {
+      "delete": {
+        "operationId": "delete_document",
+        "parameters": [
+          {
+            "description": "Document id (UUIDv7)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted from documents, chunks, vectors and the text index"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No such document"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "tags": [
+          "documents"
+        ]
+      },
+      "get": {
+        "operationId": "get_document",
+        "parameters": [
+          {
+            "description": "Document id (UUIDv7)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocBody"
+                }
+              }
+            },
+            "description": "One document; `body` is null once the text has been settled away (`storage_tier` says which)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No such document"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/documents/{id}/related": {
+      "get": {
+        "operationId": "get_related_documents",
+        "parameters": [
+          {
+            "description": "Document id (UUIDv7)",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Closest documents, clamped to 1–20 (default 5)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedResponse"
+                }
+              }
+            },
+            "description": "Closest other documents by chunk embedding. A document with no embedded chunks answers with an empty list. Within a cosine distance of 0.7 only"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No such document"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /documents/{id}/related?limit=5` — the caller's documents closest to\nthis one by chunk embedding, closest first (see [`search::related`]).\nHits carry the closest chunk's distance and preview, like a semantic\nsearch over the document itself. A document with no embedded chunks\n(verbatim, `stub`, still embedding) relates to nothing and answers with\nan empty list; a missing document is a 404, exactly as `GET\n/documents/{id}` answers.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Service status, version, auth mode and document/chunk counts"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi_json",
+        "responses": {
+          "200": {
+            "description": "This OpenAPI 3 document, generated from the router and DTOs this binary serves"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/search": {
+      "get": {
+        "operationId": "search_get",
+        "parameters": [
+          {
+            "description": "Search text (required, non-empty; at most `MEM2_MAX_QUERY_CHARS` characters)",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`text`, `semantic` or `hybrid` (default). Aliases `fts`/`full`, `vector`/`nn` are also accepted",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Results per page, 1–200 (default 25)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Results to skip (default 0)",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only this source type (`note`, `web`, `video`, `document`, `other`)",
+            "in": "query",
+            "name": "source_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this exact domain",
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Captured at or after this timestamp",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Captured before this timestamp",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the document stored under this client key",
+            "in": "query",
+            "name": "external_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only documents stored with this exact provenance URL",
+            "in": "query",
+            "name": "url",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Assigned categories as repeatable `kind:label` entries (e.g. `durability:ephemeral`). OR within a kind, AND across kinds",
+            "explode": true,
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "Search results. Hybrid/semantic degrade to text-only with `degraded: true` when the embedding endpoint is unavailable"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing `q`, unknown `mode`, `limit` outside 1–200, invalid category filter or timestamp"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Search failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Semantic search requested but the embedding endpoint is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /search?q=...&mode=hybrid` is the everyday path; POST takes the same\nfields as JSON in the body (query string still fills in anything the body omits).",
+        "tags": [
+          "search"
+        ]
+      },
+      "post": {
+        "operationId": "search_post",
+        "parameters": [
+          {
+            "description": "Used only when no JSON body is sent; see the body description",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "source_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "domain",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "external_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "in": "query",
+            "name": "url",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Used only when no JSON body is sent",
+            "explode": true,
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchQuery"
+              }
+            }
+          },
+          "description": "Same fields as the GET query string. A non-empty body replaces the query string entirely; with no body, the query string is used",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "Search results"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing `q`, unknown `mode`, `limit` outside 1–200, invalid body or filter"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Search failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Semantic search requested but the embedding endpoint is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "tags": [
+          "search"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Public status and this schema",
+      "name": "system"
+    },
+    {
+      "description": "Store, list, read, relate and delete memories",
+      "name": "documents"
+    },
+    {
+      "description": "Full-text, semantic and hybrid search over the archive",
+      "name": "search"
+    },
+    {
+      "description": "Web search proxy and the capture-decision question; both store nothing",
+      "name": "discovery"
+    },
+    {
+      "description": "The per-user retention graph: what settles, defers or is removed, and when",
+      "name": "consolidation"
+    },
+    {
+      "description": "Browser sessions: exchange a credential for an HttpOnly cookie plus CSRF token",
+      "name": "session"
+    },
+    {
+      "description": "Collector API keys, managed from a browser session only",
+      "name": "api-keys"
+    },
+    {
+      "description": "The identity behind the current credential",
+      "name": "account"
+    },
+    {
+      "description": "Operator actions on the caller's own chunks",
+      "name": "admin"
+    }
+  ]
+}

@@ -8,8 +8,16 @@ export default defineConfig(
   {
     // src/paraglide is Paraglide's generated output (git-ignored,
     // recompiled by the Vite plugin / compile:i18n); project.inlang holds
-    // the i18n project state and its own generated cache.
-    ignores: ["dist/**", "node_modules/**", "src/paraglide/**", "project.inlang/**"],
+    // the i18n project state and its own generated cache. src/api-client is
+    // Hey API's generated output from server/openapi.json (committed;
+    // regenerate with `pnpm run generate:api`).
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "src/paraglide/**",
+      "src/api-client/**",
+      "project.inlang/**",
+    ],
   },
   js.configs.recommended,
   ...ts.configs.recommended,

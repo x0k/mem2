@@ -1,19 +1,19 @@
 <script lang="ts">
   import { Alert, Button, Panel } from "mem2-ui";
 
-  import { api, clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
+  import { deleteAllDocuments, getHealth, getMe, resetDeferredReviews } from "#lib/api-client.ts";
+  import { clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
   import KeysPanel from "#lib/components/KeysPanel.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { beginOidcLogin } from "#lib/oidc.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { createQuery } from "#lib/task.svelte.ts";
-  import type { Health, Me } from "#lib/types.ts";
   const healthQuery = createQuery({
-    execute: (signal: AbortSignal) => api<Health>("/health", { signal }),
+    execute: (signal: AbortSignal) => getHealth(signal),
     deps: (): [] => [],
   });
   const meQuery = createQuery({
-    execute: (signal: AbortSignal) => api<Me>("/api/me", { signal }),
+    execute: (signal: AbortSignal) => getMe(signal),
     deps: (): [] => [],
   });
   let health = $derived(healthQuery.current ?? null);
@@ -80,9 +80,7 @@
     resetReviewsError = "";
     resetReviewsResult = "";
     try {
-      const result = await api<{ reset: number }>("/consolidation/reset-reviews", {
-        method: "POST",
-      });
+      const result = await resetDeferredReviews();
       resetReviewsResult =
         result.reset === 0
           ? m.account_reset_no_reviews()
@@ -104,7 +102,7 @@
     deleteAllError = "";
     deleteAllResult = "";
     try {
-      const result = await api<{ deleted: number }>("/documents", { method: "DELETE" });
+      const result = await deleteAllDocuments();
       deleteAllResult = m.account_delete_result({ count: result.deleted });
       healthQuery.run();
     } catch (problem) {

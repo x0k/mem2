@@ -8,12 +8,15 @@ export default defineConfig(
   {
     // src/lib/paraglide is Paraglide's generated output (git-ignored,
     // recompiled by the Vite plugin / compile:i18n); project.inlang holds
-    // the i18n project state and its own generated cache.
+    // the i18n project state and its own generated cache. src/lib/api-client
+    // is Hey API's generated output from server/openapi.json (committed, like
+    // the spec; regenerate with `pnpm run generate:api`).
     ignores: [
       "dist/**",
       ".svelte-kit/**",
       "node_modules/**",
       "src/lib/paraglide/**",
+      "src/lib/api-client/**",
       "project.inlang/**",
     ],
   },

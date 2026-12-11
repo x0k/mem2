@@ -8,7 +8,8 @@
   import Shapes from "~icons/lucide/shapes";
   import Tags from "~icons/lucide/tags";
 
-  import { api, failureText, isUnauthorized } from "#lib/api.ts";
+  import { deleteDocument, getDocument, getRelatedDocuments } from "#lib/api-client.ts";
+  import { failureText, isUnauthorized } from "#lib/api.ts";
   import { hitCard } from "#lib/cards.ts";
   import { categoryIcons } from "#lib/category-icons.ts";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
@@ -21,7 +22,6 @@
   import { getLocale } from "#lib/paraglide/runtime.js";
   import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
-  import type { DocumentBody as DocumentDetail, RelatedResponse } from "#lib/types.ts";
 
   import type { PageProps } from "./$types";
   let { params }: PageProps = $props();
@@ -29,15 +29,12 @@
   /// Search terms passed by the result card, so the body can mark and scroll.
   let highlightQuery = $derived(page.url.searchParams.get("highlight")?.trim() ?? "");
   const docQuery = createQuery({
-    execute: (signal: AbortSignal, documentId: string) =>
-      api<DocumentDetail>(`/documents/${encodeURIComponent(documentId)}`, { signal }),
+    execute: (signal: AbortSignal, documentId: string) => getDocument(documentId, signal),
     deps: (): [string] => [id],
   });
   const relatedQuery = createQuery({
     execute: (signal: AbortSignal, documentId: string) =>
-      api<RelatedResponse>(`/documents/${encodeURIComponent(documentId)}/related?limit=5`, {
-        signal,
-      }),
+      getRelatedDocuments(documentId, 5, signal),
     deps: (): [string] => [id],
   });
   let related = $derived(relatedQuery.isSuccess ? (relatedQuery.current?.related ?? []) : []);
@@ -50,8 +47,7 @@
   );
   let deleteError = $state("");
   const deleteTask = createTask({
-    execute: (signal: AbortSignal) =>
-      api(`/documents/${encodeURIComponent(id)}`, { method: "DELETE", signal }),
+    execute: (signal: AbortSignal) => deleteDocument(id, signal),
     onSuccess() {
       void goto(resolve("/"));
     },

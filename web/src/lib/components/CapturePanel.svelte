@@ -3,9 +3,10 @@
 
   import { m } from "#lib/paraglide/messages.js";
 
-  import { api, failureText, jsonInit } from "../api";
+  import { failureText } from "../api";
+  import { createDocument } from "../api-client";
   import { createTask } from "../task.svelte";
-  import { SOURCE_TYPES } from "../types";
+  import { SOURCE_TYPES, type CaptureInput } from "../types";
   interface Props {
     onCaptured?: () => void;
   }
@@ -17,11 +18,7 @@
   let status = $state("");
   let error = $state("");
   const captureTask = createTask({
-    execute: (signal: AbortSignal, payload: Record<string, string>) =>
-      api<{ status: string; id: string; chunk_count: number }>("/documents", {
-        ...jsonInit("POST", payload),
-        signal,
-      }),
+    execute: (signal: AbortSignal, payload: CaptureInput) => createDocument(payload, { signal }),
     onSuccess: (out) => {
       status = m.capture_result({ status: out.status, id: out.id, count: out.chunk_count });
       error = "";
@@ -41,9 +38,12 @@
       error = m.capture_empty_error();
       return;
     }
-    const payload: Record<string, string> = { body, source_type: captureType };
-    if (title.trim()) payload.title = title.trim();
-    if (url.trim()) payload.url = url.trim();
+    const payload: CaptureInput = {
+      body,
+      source_type: captureType,
+      title: title.trim() || undefined,
+      url: url.trim() || undefined,
+    };
     captureTask.run(payload);
   }
 </script>

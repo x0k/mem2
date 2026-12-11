@@ -49,6 +49,7 @@ tower-http = { version = "0.6", features = [
 ] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "5", features = ["axum_extras"] }
 url = "2"
 urlcanon = { path = "../urlcanon" }
 uuid = { version = "1", features = ["v4", "v7"] }

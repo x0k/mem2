@@ -43,12 +43,50 @@ function rememberSession(body: unknown): void {
   }
 }
 
+/** Builds the shared `ApiError` from an error response's text. */
+function apiErrorFromText(status: number, statusText: string, text: string): ApiError {
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  const problem = (body && typeof body === "object" ? body : {}) as ApiErrorBody;
+  const message =
+    typeof problem.message === "string"
+      ? problem.message
+      : typeof body === "string" && body
+        ? body
+        : statusText || `HTTP ${status}`;
+  const code = typeof problem.error === "string" ? problem.error : null;
+  return new ApiError(status, message, code, body);
+}
+
+/** One fetch plus the shared `{error, message}` decoding. */
+async function rawRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("Accept", "application/json");
+  const response = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  const text = await response.text();
+  if (!response.ok) {
+    throw apiErrorFromText(response.status, response.statusText, text);
+  }
+  if (!text) return null as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return text as T;
+  }
+}
+
 let csrfPromise: Promise<void> | null = null;
 let refreshPromise: Promise<void> | null = null;
 
 /** Fetches the session's current CSRF token, serialised across concurrent calls. */
 function refreshSession(): Promise<void> {
-  refreshPromise ??= request<SessionResponse>(SESSION_PATH, { method: "GET" })
+  refreshPromise ??= rawRequest<SessionResponse>(SESSION_PATH, { method: "GET" })
     .then(rememberSession)
     .finally(() => {
       refreshPromise = null;
@@ -61,7 +99,7 @@ function refreshSession(): Promise<void> {
  * refreshed; in forward-auth mode a missing session is bootstrapped from the
  * trusted proxy identity. Static and OIDC sessions need an explicit login.
  */
-export function ensureCsrf(): Promise<void> {
+function ensureCsrf(): Promise<void> {
   if (csrf) return Promise.resolve();
   csrfPromise ??= (async () => {
     try {
@@ -70,11 +108,11 @@ export function ensureCsrf(): Promise<void> {
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) throw error;
     }
-    const health = await loadHealth();
+    const health = await rawRequest<Health>("/health");
     if (health.auth_mode !== "forward-auth") {
       throw new ApiError(401, m.api_not_signed_in(), "unauthorized");
     }
-    rememberSession(await request<SessionResponse>(SESSION_PATH, { method: "POST" }));
+    rememberSession(await rawRequest<SessionResponse>(SESSION_PATH, { method: "POST" }));
   })().finally(() => {
     csrfPromise = null;
   });
@@ -90,7 +128,7 @@ export async function createSession(token: string): Promise<void> {
   const value = token.trim();
   if (!value) throw new Error(m.api_enter_bearer_token());
   rememberSession(
-    await request<SessionResponse>(SESSION_PATH, {
+    await rawRequest<SessionResponse>(SESSION_PATH, {
       method: "POST",
       headers: { Authorization: `Bearer ${value}` },
     }),
@@ -100,81 +138,78 @@ export async function createSession(token: string): Promise<void> {
 /** Deletes the server-side session. Idempotent, so signing out twice is harmless. */
 export async function clearSession(): Promise<void> {
   try {
-    await request<void>(SESSION_PATH, { method: "DELETE" });
+    await rawRequest<void>(SESSION_PATH, { method: "DELETE" });
   } finally {
     csrf = "";
   }
 }
 
-/** JSON request init for the common `POST`/`PUT` shape. */
-export function jsonInit(method: string, body: unknown): RequestInit {
-  return {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
-}
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** One fetch plus the shared `{error, message}` decoding. */
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("Accept", "application/json");
-  const response = await fetch(path, { ...init, headers, credentials: "same-origin" });
-  const text = await response.text();
-  let body: unknown = null;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
+function isSessionPath(url: string): boolean {
+  try {
+    return new URL(url).pathname === SESSION_PATH;
+  } catch {
+    return false;
   }
-
-  if (!response.ok) {
-    const problem = (body && typeof body === "object" ? body : {}) as ApiErrorBody;
-    const message =
-      typeof problem.message === "string"
-        ? problem.message
-        : typeof body === "string" && body
-          ? body
-          : response.statusText || `HTTP ${response.status}`;
-    const code = typeof problem.error === "string" ? problem.error : null;
-    throw new ApiError(response.status, message, code, body);
-  }
-
-  return body as T;
 }
 
 /**
- * One place that turns a failed API call into a readable error: the API answers
- * `{error, message}` and a bare status code tells the user nothing.
- *
- * Unsafe session requests carry `X-Mem2-CSRF`. If another tab rotated the token
- * after this page loaded, the server answers 403; refreshing the session once
- * and retrying makes concurrent tabs work without weakening the check.
+ * The `fetch` the generated Hey API client runs through (see `./hey-api.ts`).
+ * Unsafe session requests carry `X-Mem2-CSRF`; if another tab rotated the
+ * token after this page loaded, the server answers 403 — refreshing the
+ * session once and retrying makes concurrent tabs work without weakening the
+ * check. HTTP failures are thrown as `ApiError` here, so generated-client
+ * callers (with `throwOnError`) reject with the same error type the rest of
+ * the UI already catches (`isUnauthorized`, `failureText`, …). The session
+ * bootstrap calls above deliberately stay on `rawRequest`: they are what
+ * make a token available in the first place.
  */
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("Accept", "application/json");
-  const method = (init.method ?? "GET").toUpperCase();
-  const safe = ["GET", "HEAD", "OPTIONS"].includes(method);
-  const bearer = headers.has("Authorization");
-
+export async function mem2Fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const request = new Request(input, init);
+  if (isSessionPath(request.url)) {
+    return fetch(request);
+  }
+  const method = request.method.toUpperCase();
+  const safe = SAFE_METHODS.has(method);
+  const bearer = request.headers.has("Authorization");
+  const headers = new Headers(request.headers);
+  if (!headers.has("Accept")) headers.set("Accept", "application/json");
   if (!safe && !bearer) {
     await ensureCsrf();
     if (csrf) headers.set("X-Mem2-CSRF", csrf);
   }
+  // Clone before the first attempt consumes the body, so a rotated-token
+  // retry can replay the identical request once.
+  const retryClone = safe || bearer ? null : request.clone();
+  const response = await fetch(new Request(request, { headers, credentials: "same-origin" }));
+  if (response.ok) return response;
 
-  try {
-    return await request<T>(path, { ...init, headers });
-  } catch (error) {
-    const rotated =
-      error instanceof ApiError && error.status === 403 && error.message.includes("X-Mem2-CSRF");
-    if (safe || bearer || !rotated) throw error;
-    await refreshSession();
-    headers.set("X-Mem2-CSRF", csrf);
-    return request<T>(path, { ...init, headers });
+  const text = await response.text();
+  const error = apiErrorFromText(response.status, response.statusText, text);
+  const rotated =
+    !safe &&
+    !bearer &&
+    retryClone !== null &&
+    error.status === 403 &&
+    error.message.includes("X-Mem2-CSRF");
+  if (!rotated) throw error;
+
+  await refreshSession();
+  const retryHeaders = new Headers(retryClone.headers);
+  if (!retryHeaders.has("Accept")) retryHeaders.set("Accept", "application/json");
+  if (csrf) retryHeaders.set("X-Mem2-CSRF", csrf);
+  const retryResponse = await fetch(
+    new Request(retryClone, { headers: retryHeaders, credentials: "same-origin" }),
+  );
+  if (!retryResponse.ok) {
+    throw apiErrorFromText(
+      retryResponse.status,
+      retryResponse.statusText,
+      await retryResponse.text(),
+    );
   }
+  return retryResponse;
 }
 
 export function errorText(error: unknown): string {
@@ -194,16 +229,4 @@ export function failureText(failure: {
 
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
-}
-
-let healthPromise: Promise<Health> | null = null;
-
-export function loadHealth(force = false): Promise<Health> {
-  if (force || !healthPromise) {
-    healthPromise = api<Health>("/health").catch((error) => {
-      healthPromise = null;
-      throw error;
-    });
-  }
-  return healthPromise;
 }

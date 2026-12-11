@@ -10,17 +10,11 @@
 
   import { m } from "#lib/paraglide/messages.js";
 
-  import { api, jsonInit } from "../api";
+  import { listCategories, listDocuments, searchPost } from "../api-client";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
   import { CATEGORY_KINDS } from "../consolidation";
   import { createQuery, debounce } from "../task.svelte";
-  import {
-    SOURCE_TYPES,
-    type CategoryCount,
-    type CategoryKind,
-    type DocumentSummary,
-    type SearchResponse,
-  } from "../types";
+  import { SOURCE_TYPES, type CategoryKind } from "../types";
   import DiscoverPanel from "./DiscoverPanel.svelte";
   import PagedList from "./PagedList.svelte";
   let q = $state("");
@@ -123,8 +117,7 @@
   }
   /// Used labels only (count >= 1), fetched once.
   const categoriesQuery = createQuery({
-    execute: (signal: AbortSignal) =>
-      api<{ categories: CategoryCount[] }>("/categories", { signal }),
+    execute: (signal: AbortSignal) => listCategories(signal),
     initialValue: { categories: [] },
     deps: (): [] => [],
   });
@@ -168,37 +161,28 @@
   /// Debounce covers typing, where the first page replaces the list. Later pages
   /// are explicit requests (scroll or button), so they go out immediately.
   const fetchFirstSearchPage = debounce(
-    (signal: AbortSignal, body: SearchBody) =>
-      api<SearchResponse>("/search", { ...jsonInit("POST", body), signal }),
+    (signal: AbortSignal, body: SearchBody) => searchPost(body, signal),
     () => 300,
   );
   /// `/documents` takes the same filter fields as `/search`, so the list narrows
-  /// even without a query. Built by hand rather than with `URLSearchParams` to keep
-  /// this a plain request URL, not reactive component state.
-  function documentQuery(offset: number): string {
-    const params: Array<[string, string]> = [
-      ["limit", String(PAGE_SIZE)],
-      ["offset", String(offset)],
-    ];
-    for (const [key, value] of Object.entries({
-      source_type: sourceType,
-      domain: domain.trim(),
-      since,
-      until,
-    })) {
-      if (value) params.push([key, value]);
-    }
-    for (const entry of categoryEntries()) {
-      params.push(["category", entry]);
-    }
-    return params.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+  /// even without a query.
+  function documentQuery(offset: number) {
+    const entries = categoryEntries();
+    return {
+      limit: PAGE_SIZE,
+      offset,
+      // `undefined` query props are dropped by the client's serializer.
+      source_type: sourceType || undefined,
+      domain: domain.trim() || undefined,
+      since: since || undefined,
+      until: until || undefined,
+      category: entries.length ? entries : undefined,
+    };
   }
   /// `/documents` is ordered by `seq DESC` in the store, so offset paging walks
   /// from the newest capture backwards.
   async function loadLatestPage(signal: AbortSignal, offset: number): Promise<CardPage> {
-    const out = await api<{ documents: DocumentSummary[] }>(`/documents?${documentQuery(offset)}`, {
-      signal,
-    });
+    const out = await listDocuments(documentQuery(offset), signal);
     return {
       cards: out.documents.map(documentCard),
       count: out.documents.length,
@@ -208,9 +192,7 @@
   async function loadSearchPage(signal: AbortSignal, offset: number): Promise<CardPage> {
     const body = searchBody(offset);
     const out =
-      offset > 0
-        ? await api<SearchResponse>("/search", { ...jsonInit("POST", body), signal })
-        : await fetchFirstSearchPage(signal, body);
+      offset > 0 ? await searchPost(body, signal) : await fetchFirstSearchPage(signal, body);
     const kindLabel = (kind: "both" | "text" | "semantic"): string =>
       kind === "both"
         ? m.search_kind_both()

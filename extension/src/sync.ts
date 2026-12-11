@@ -6,6 +6,7 @@
 // document is stored verbatim: it is JSON, not prose, and must not be
 // normalised or indexed. The API key is deliberately never part of the body.
 
+import { mem2CreateDocument, mem2GetDocument, mem2ListDocuments } from "./mem2-client";
 import { parseStoredRegistry, readRegistries } from "./policy";
 import { getSettings } from "./settings";
 import type { Registry, Settings } from "./types";
@@ -54,10 +55,6 @@ export function settingsBackup(settings: Settings, registries: Registry[]): Sett
   };
 }
 
-async function authHeaders(settings: Settings): Promise<Record<string, string>> {
-  return settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {};
-}
-
 /** The `exportedAt` of the last backup this profile wrote or applied. */
 export async function readSyncedAt(): Promise<string> {
   const stored = await chrome.storage.local.get(SYNC_STATE_KEY);
@@ -71,24 +68,19 @@ export async function markSynced(at: string): Promise<void> {
   await chrome.storage.local.set({ [SYNC_STATE_KEY]: { at } });
 }
 
-async function errorMessage(response: Response): Promise<string> {
-  let detail = "";
-  try {
-    const body = await response.text();
-    if (body) {
-      try {
-        const parsed = JSON.parse(body);
-        detail = String(parsed.message || parsed.error || body);
-      } catch (_) {
-        detail = body;
-      }
-    }
-  } catch (_) {
-    // The status still explains the failure when the body cannot be read.
-  }
-  return detail
-    ? `the server answered HTTP ${response.status}: ${detail}`
-    : `the server answered HTTP ${response.status}`;
+/** The one settings-sync error shape: status plus whatever detail the server sent. */
+function httpError(status: number, error: unknown): Error {
+  const detail =
+    typeof error === "string"
+      ? error
+      : error && typeof error === "object"
+        ? String(
+            (error as { message?: unknown }).message || (error as { error?: unknown }).error || "",
+          )
+        : "";
+  return new Error(
+    detail ? `the server answered HTTP ${status}: ${detail}` : `the server answered HTTP ${status}`,
+  );
 }
 
 /**
@@ -102,27 +94,18 @@ export async function pushSettingsBackup(): Promise<string> {
   const settings = await getSettings();
   const registries = await readRegistries();
   const backup = settingsBackup(settings, registries);
-  const body = JSON.stringify(backup);
-  const response = await fetch(`${settings.serverUrl}/documents`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(await authHeaders(settings)),
-    },
-    body: JSON.stringify({
-      body,
-      external_id: SETTINGS_EXTERNAL_ID,
-      processing: "verbatim",
-      title: "mem2 extension settings",
-      url: chrome.runtime.getURL("options.html"),
-      source_type: "other",
-    }),
+  const { data, error, response } = await mem2CreateDocument(settings, {
+    body: JSON.stringify(backup),
+    external_id: SETTINGS_EXTERNAL_ID,
+    processing: "verbatim",
+    title: "mem2 extension settings",
+    url: chrome.runtime.getURL("options.html"),
+    source_type: "other",
   });
-  if (!response.ok) throw new Error(await errorMessage(response));
+  if (error || !response?.ok) throw httpError(response?.status ?? 0, error);
 
-  const result: any = await response.json().catch(() => ({}));
   await markSynced(backup.exportedAt);
-  return String(result.status || "stored");
+  return String(data?.status || "stored");
 }
 
 /**
@@ -146,26 +129,22 @@ export async function autoPushSettings(): Promise<boolean> {
  */
 export async function pullSettingsBackupIfPresent(): Promise<unknown | null> {
   const settings = await getSettings();
-  const headers = await authHeaders(settings);
-  const query = new URLSearchParams({
+  const listing = await mem2ListDocuments(settings, {
     external_id: SETTINGS_EXTERNAL_ID,
-    limit: "1",
+    limit: 1,
   });
-  const listing = await fetch(`${settings.serverUrl}/documents?${query}`, {
-    headers,
-  });
-  if (!listing.ok) throw new Error(await errorMessage(listing));
-  const page: any = await listing.json();
-  const first = page && Array.isArray(page.documents) ? page.documents[0] : null;
-  if (!first || !first.id) return null;
+  if (listing.error || !listing.response?.ok) {
+    throw httpError(listing.response?.status ?? 0, listing.error);
+  }
+  const first = listing.data?.documents?.[0];
+  if (!first?.id) return null;
 
-  const response = await fetch(`${settings.serverUrl}/documents/${first.id}`, {
-    headers,
-  });
-  if (!response.ok) throw new Error(await errorMessage(response));
-  const document: any = await response.json();
+  const document = await mem2GetDocument(settings, first.id);
+  if (document.error || !document.response?.ok) {
+    throw httpError(document.response?.status ?? 0, document.error);
+  }
   try {
-    return JSON.parse(String(document.body || ""));
+    return JSON.parse(String(document.data?.body || ""));
   } catch (error) {
     throw new Error("The settings backup on the server is not valid JSON.", {
       cause: error,

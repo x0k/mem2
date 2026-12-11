@@ -27,6 +27,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
+use utoipa::ToSchema;
 
 use rusqlite::Connection;
 
@@ -82,7 +83,7 @@ pub const MAX_RELATED_QUERY_CHUNKS: usize = 16;
 pub const DEFAULT_RELATED_LIMIT: usize = 5;
 pub const MAX_RELATED_LIMIT: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Text,
@@ -105,7 +106,7 @@ impl Mode {
 
 /// The wire form of the filter fields, shared by `/search` and `/documents` so
 /// both accept the same `?domain=`, `?since=`, … names.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(ToSchema, Debug, Clone, Default, Serialize)]
 pub struct FilterQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_type: Option<String>,
@@ -132,13 +133,16 @@ pub struct FilterQuery {
 
 /// The wire form: the same fields arrive as a query string (`GET /search`) or as a
 /// JSON body (`POST /search`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(ToSchema, Debug, Clone, Default, Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]
     pub q: String,
     #[serde(default)]
+    /// `text`, `semantic` or `hybrid` (default); aliases `fts`/`full` and
+    /// `vector`/`nn` are also accepted.
     pub mode: Option<String>,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 200)]
     pub limit: Option<u32>,
     #[serde(default)]
     pub offset: Option<u32>,
@@ -488,7 +492,7 @@ impl SearchRequest {
 }
 
 /// One document in the result list.
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct Hit {
     pub document_id: String,
     pub seq: i64,
@@ -519,7 +523,7 @@ pub struct Hit {
     pub chunk_ordinal: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchKind {
     Text,
@@ -529,7 +533,7 @@ pub enum MatchKind {
 
 /// `total` split by match kind, counted over the full answer set before
 /// paging, so the UI can show the breakdown without guessing from one page.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(ToSchema, Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct MatchCounts {
     pub text: usize,
     pub semantic: usize,
@@ -546,7 +550,7 @@ impl MatchCounts {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct SearchResponse {
     pub query: String,
     pub mode: Mode,
