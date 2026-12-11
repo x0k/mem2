@@ -14,10 +14,10 @@ use anyhow::{Context as _, Result, bail};
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The whole collector configuration.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Where captures go. Defaults: `http://127.0.0.1:8799`, token from
@@ -45,7 +45,7 @@ pub struct Config {
     pub sources: Vec<SourceConfig>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct ServerConfig {
     pub token_env: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolsConfig {
     /// Below this many extracted characters a PDF is treated as a scan and
@@ -94,7 +94,7 @@ pub struct ToolsConfig {
     pub commands: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SttConfig {
     /// Endpoint URL, e.g. `https://api.openai.com/v1/audio/transcriptions`.
@@ -196,7 +196,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     /// Any mix of PDFs, EPUBs, DOCX, Markdown, text, HTML, chat exports,
@@ -230,7 +230,7 @@ impl SourceKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     /// Label used in logs and as the `external_id` namespace. Defaults to
@@ -413,7 +413,62 @@ impl Config {
     pub fn load(path: &Path) -> Result<Loaded> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read collector config {}", path.display()))?;
-        let mut config: Config = serde_yaml_ng::from_str(&text)
+        Self::load_from_str(&text, path)
+    }
+
+    /// Parse YAML without resolving secrets or validating paths: the raw
+    /// `*_env` names and `${VAR}` references stay as written. For editors
+    /// (a GUI form) that need the config structure before any secret env
+    /// var exists on the machine.
+    pub fn parse_unresolved(text: &str) -> Result<Config> {
+        serde_yaml_ng::from_str(text).context("parse collector config as YAML")
+    }
+
+    /// Validate like [`Config::load`] but without requiring secret env
+    /// vars to be set: structural errors (unknown fields are already
+    /// rejected at parse, missing paths, duplicate names, bad regexes,
+    /// folder sources without rules) still fail; `*_env` references are
+    /// only checked for presence. Paths are rewritten absolute, as in
+    /// `load`. Relative paths resolve against `base_dir`.
+    pub fn validate_for_edit(&mut self, base_dir: &Path) -> Result<()> {
+        validate_inner(self, base_dir, false)
+    }
+
+    /// A copy safe to write back to disk: resolved secret values that
+    /// `load`/`validate` injected (`server.token`, IMAP `password`,
+    /// YouTube `api_key`) are stripped to their `*_env` reference, or to
+    /// a literal `${VAR}` reference when that is what the file held.
+    /// Literal secrets a user wrote into the YAML themselves
+    /// (`pdf_passwords`, a literal `token`/`password` with no env
+    /// spelling) are the user's own file content and are preserved —
+    /// except a resolved token/password, which is indistinguishable
+    /// from a literal after load and is therefore dropped (the config
+    /// stays committable via `token_env`/`password_env`).
+    pub fn saveable(&self) -> Config {
+        let mut out = self.clone();
+        out.server.token = strip_resolved_secret(&out.server.token, &out.server.token_env);
+        for src in &mut out.sources {
+            src.password = strip_resolved_secret(&src.password, &src.password_env);
+            src.api_key = None;
+        }
+        out
+    }
+
+    /// Serialize the [`Config::saveable`] view as YAML, omitting nulls
+    /// and empty collections so the output resembles a hand-written
+    /// config. Comments and key order of an existing file are *not*
+    /// preserved (serde round-trip) — a GUI must keep a raw-text editor
+    /// for users who care.
+    pub fn to_yaml(&self) -> Result<String> {
+        let mut value = serde_json::to_value(self.saveable()).context("serialize config")?;
+        strip_nulls_and_empty(&mut value);
+        serde_yaml_ng::to_string(&value).context("render config as YAML")
+    }
+
+    /// Load and fully resolve (secrets included) from config text;
+    /// `path` is used only to resolve relative paths and name errors.
+    pub fn load_from_str(text: &str, path: &Path) -> Result<Loaded> {
+        let mut config: Config = serde_yaml_ng::from_str(text)
             .with_context(|| format!("parse {} as YAML", path.display()))?;
         let base_dir = path
             .parent()
@@ -446,7 +501,7 @@ impl Config {
         }
         config.server.token = Some(token.clone());
 
-        validate(&mut config, &base_dir)?;
+        validate_inner(&mut config, &base_dir, true)?;
 
         let state_path = match &config.state_file {
             Some(p) => resolve_under(&base_dir, p),
@@ -596,7 +651,39 @@ fn close_objects(value: &mut serde_json::Value) {
     }
 }
 
-fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
+/// A resolved secret collapses to its env reference: nothing when an
+/// `*_env` spelling exists, the literal `${VAR}` text when the file
+/// itself held only a reference, otherwise nothing (a post-load literal
+/// is a resolved secret value and must not be written back).
+fn strip_resolved_secret(value: &Option<String>, env_name: &Option<String>) -> Option<String> {
+    if env_name.is_some() {
+        return None;
+    }
+    value.as_ref().filter(|v| v.contains("${")).cloned()
+}
+
+fn strip_nulls_and_empty(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.retain(|_, v| {
+                !v.is_null()
+                    && !(v.as_array().is_some_and(|a| a.is_empty()))
+                    && !(v.as_object().is_some_and(|o| o.is_empty()))
+            });
+            for child in map.values_mut() {
+                strip_nulls_and_empty(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_nulls_and_empty(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_inner(config: &mut Config, base_dir: &Path, resolve_secrets: bool) -> Result<()> {
     if let Some(mb) = config.tools.stt.chunk_mb
         && (mb == 0 || mb > 25)
     {
@@ -697,14 +784,15 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
                 if src.channel_id.is_none() {
                     return Err(bad("`channel_id` is required"));
                 }
-                let key = match &src.api_key_env {
-                    Some(var) => read_env_secret(var, "api_key_env")
-                        .with_context(|| format!("source {name:?}"))?,
-                    None => {
-                        return Err(bad("`api_key_env` is required (a YouTube Data API v3 key)"));
-                    }
-                };
-                src.api_key = Some(key);
+                if src.api_key_env.is_none() {
+                    return Err(bad("`api_key_env` is required (a YouTube Data API v3 key)"));
+                }
+                if resolve_secrets {
+                    let var = src.api_key_env.as_deref().expect("checked above");
+                    let key = read_env_secret(var, "api_key_env")
+                        .with_context(|| format!("source {name:?}"))?;
+                    src.api_key = Some(key);
+                }
             }
             SourceKind::Imap => {
                 if src.host.is_none() || src.username.is_none() {
@@ -718,15 +806,17 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
                 if src.port.is_none() {
                     src.port = Some(if src.tls.unwrap_or(true) { 993 } else { 143 });
                 }
-                if let Some(pw) = &src.password {
-                    let expanded = expand_env(pw)
-                        .with_context(|| format!("source {name:?}: expand password"))?;
-                    src.password = Some(expanded);
-                }
-                if let Some(var) = &src.password_env {
-                    let pw = read_env_secret(var, "password_env")
-                        .with_context(|| format!("source {name:?}"))?;
-                    src.password = Some(pw);
+                if resolve_secrets {
+                    if let Some(pw) = &src.password {
+                        let expanded = expand_env(pw)
+                            .with_context(|| format!("source {name:?}: expand password"))?;
+                        src.password = Some(expanded);
+                    }
+                    if let Some(var) = &src.password_env {
+                        let pw = read_env_secret(var, "password_env")
+                            .with_context(|| format!("source {name:?}"))?;
+                        src.password = Some(pw);
+                    }
                 }
             }
         }
@@ -743,22 +833,49 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolve `p` against `base` when relative; `~/` expands against `$HOME`.
+/// Resolve `p` against `base` when relative; `~/` (`~\` on Windows)
+/// expands against the user's home directory.
 fn resolve_under(base: &Path, p: &Path) -> PathBuf {
     let p = expand_home(p);
     if p.is_absolute() { p } else { base.join(p) }
 }
 
+/// The user's home directory: `$HOME` on Unix; on Windows the logon
+/// session carries `USERPROFILE` (and `HOMEDRIVE`+`HOMEPATH` as a
+/// fallback), not `HOME`, unless Git Bash/MSYS2 set it.
+pub fn home_dir() -> Option<PathBuf> {
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(v) = std::env::var_os(var)
+            && !v.is_empty()
+        {
+            return Some(PathBuf::from(v));
+        }
+    }
+    let drive = std::env::var_os("HOMEDRIVE")?;
+    let path = std::env::var_os("HOMEPATH")?;
+    if drive.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(format!(
+        "{}{}",
+        drive.to_string_lossy(),
+        path.to_string_lossy()
+    )))
+}
+
 pub fn expand_home(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+    for prefix in ["~/", "~\\"] {
+        if let Some(rest) = s.strip_prefix(prefix)
+            && let Some(home) = home_dir()
+        {
+            return home.join(rest);
         }
-    } else if s == "~"
-        && let Some(home) = std::env::var_os("HOME")
+    }
+    if s == "~"
+        && let Some(home) = home_dir()
     {
-        return PathBuf::from(home);
+        return home;
     }
     p.to_path_buf()
 }
@@ -1074,6 +1191,86 @@ mod tests {
         let err = Config::load(&p).unwrap_err();
         assert!(format!("{err:#}").contains("ocr_mode"), "{err:#}");
         cleanup(&dir);
+    }
+
+    #[test]
+    fn saveable_strips_resolved_secrets() {
+        // SAFETY: tests run in one process; no other thread reads this var.
+        unsafe { std::env::set_var("MEM2_COLLECT_TEST_KEY", "s3cret") }
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let text = format!(
+            "server:\n  url: http://127.0.0.1:8799\n  token_env: MEM2_COLLECT_TEST_KEY\nsources:\n  - type: folder\n    path: {}\n    rules: [{{filename_glob: \"*.md\"}}]\n",
+            dir.join("vault").display()
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        assert_eq!(loaded.config.server.token.as_deref(), Some("s3cret"));
+
+        let yaml = loaded.config.to_yaml().unwrap();
+        assert!(!yaml.contains("s3cret"), "resolved token leaked:\n{yaml}");
+        assert!(yaml.contains("token_env"), "{yaml}");
+        // Round-trip: the saved form parses and edit-validates.
+        let mut reparsed = Config::parse_unresolved(&yaml).unwrap();
+        reparsed.validate_for_edit(&dir).unwrap();
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn saveable_keeps_var_reference_literal() {
+        let mut config = Config::parse_unresolved(
+            "server:\n  token: \"${MEM2_COLLECT_TEST_KEY}\"\nsources: []\n",
+        )
+        .unwrap();
+        config.server.token = Some("resolved-value".into());
+        // A post-load literal is indistinguishable from a resolved
+        // secret, so it is dropped rather than written back.
+        assert_eq!(config.saveable().server.token, None);
+
+        let fresh =
+            Config::parse_unresolved("server:\n  token: \"${MEM2_COLLECT_TEST_KEY}\"\n").unwrap();
+        assert_eq!(
+            fresh.saveable().server.token.as_deref(),
+            Some("${MEM2_COLLECT_TEST_KEY}")
+        );
+    }
+
+    #[test]
+    fn validate_for_edit_does_not_require_secret_envs() {
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let text = format!(
+            "server:\n  token_env: MEM2_COLLECT_UNSET_VAR_XYZ\nsources:\n  - type: folder\n    path: {}\n    rules: [{{filename_glob: \"*.md\"}}]\n  - type: youtube_api\n    channel_id: UCx\n    api_key_env: MEM2_COLLECT_UNSET_VAR_XYZ\n  - type: imap\n    host: imap.example.org\n    username: u\n    password_env: MEM2_COLLECT_UNSET_VAR_XYZ\n",
+            dir.join("vault").display()
+        );
+        let mut config = Config::parse_unresolved(&text).unwrap();
+        config.validate_for_edit(&dir).unwrap();
+        // Resolution (load) still requires the env vars.
+        assert!(Config::load_from_str(&text, &dir.join("collect.yaml")).is_err());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn expand_home_prefers_home_then_userprofile() {
+        let old_home = std::env::var_os("HOME");
+        let old_profile = std::env::var_os("USERPROFILE");
+        // SAFETY: tests run in one process; restored below before asserts
+        // that could panic are avoided by checking first.
+        unsafe {
+            std::env::remove_var("HOME");
+            std::env::set_var("USERPROFILE", r"C:\Users\test");
+            let expanded = expand_home(Path::new("~/vault"));
+            let backslash = expand_home(Path::new("~\\vault"));
+            match old_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match old_profile {
+                Some(v) => std::env::set_var("USERPROFILE", v),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+            assert_eq!(expanded, PathBuf::from(r"C:\Users\test").join("vault"));
+            assert_eq!(backslash, PathBuf::from(r"C:\Users\test").join(r"vault"));
+        }
     }
 
     fn tempfile_dir() -> PathBuf {

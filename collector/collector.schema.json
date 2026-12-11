@@ -542,6 +542,14 @@
         },
         "stt": {
           "$ref": "#/$defs/SttConfig",
+          "default": {
+            "api_key_env": null,
+            "chunk_mb": null,
+            "chunk_secs": null,
+            "language": null,
+            "model": null,
+            "url": null
+          },
           "description": "Speech-to-text API (OpenAI-compatible `POST\n/audio/transcriptions`, multipart upload). Explicit opt-in only —\nnever auto-detected from the environment. When `url` is set, tried\nbefore the local Whisper template; failures fall back to it."
         }
       },
@@ -567,9 +575,15 @@
     },
     "server": {
       "$ref": "#/$defs/ServerConfig",
+      "default": {
+        "token": null,
+        "token_env": null,
+        "url": null
+      },
       "description": "Where captures go. Defaults: `http://127.0.0.1:8799`, token from\n`MEM2_API_KEY`/`MEM2_TOKEN`."
     },
     "sources": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/SourceConfig"
       },
@@ -588,6 +602,19 @@
     },
     "tools": {
       "$ref": "#/$defs/ToolsConfig",
+      "default": {
+        "commands": {},
+        "ocr_below_chars": null,
+        "ocr_mode": null,
+        "stt": {
+          "api_key_env": null,
+          "chunk_mb": null,
+          "chunk_secs": null,
+          "language": null,
+          "model": null,
+          "url": null
+        }
+      },
       "description": "External text-extraction tools. Each is a command template; `{file}`,\n`{dir}` and `{stem}` are substituted per run. Nothing is\nauto-detected: a capability exists only when configured in the\n`commands` map."
     }
   },

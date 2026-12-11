@@ -87,9 +87,24 @@ impl State {
         let json = serde_json::to_string_pretty(self).context("serialize collector state")?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, path)
-            .with_context(|| format!("replace state file {}", path.display()))?;
-        Ok(())
+        // On Windows the destination is momentarily unreplaceable while
+        // an antivirus scanner or indexer holds it open (sharing
+        // violation); retry briefly instead of losing the whole poll's
+        // progress. The tmp file is rewritten by the next save anyway.
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < 5 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(std::time::Duration::from_millis(100 * attempt as u64));
+                }
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("replace state file {}", path.display()));
+                }
+            }
+        }
     }
 
     pub fn source(&mut self, name: &str) -> &mut SourceState {

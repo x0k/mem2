@@ -829,7 +829,9 @@ async fn run_maildir(
             }
         };
         let rctx = RuleContext {
-            relpath: path.to_string_lossy().into_owned(),
+            // Slash-normalized like folder relpaths, so `path_glob`
+            // rules behave the same on Windows.
+            relpath: path.to_string_lossy().replace('\\', "/"),
             filename: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())

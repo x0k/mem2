@@ -15,6 +15,21 @@ use tokio::process::Command;
 
 use crate::config::ToolsConfig;
 
+/// Spawn a configured tool without a console window flashing on Windows
+/// (a GUI-subsystem host has no console; spawned console tools would
+/// otherwise allocate one per call). No-op on other platforms.
+fn tool_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: the tool still inherits stdio pipes, it just
+        // gets no window of its own.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// Upload ceiling of common STT APIs (OpenAI-compatible endpoints: 25 MiB).
 pub const STT_MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
@@ -146,7 +161,7 @@ impl Tools {
                 out
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -239,7 +254,7 @@ impl Tools {
                     .replace("{stem}", &stem)
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -661,7 +676,7 @@ impl Tools {
                     .replace("{stem}", stem)
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -706,7 +721,12 @@ fn find_audio_file(dir: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn temp_dir(name: String) -> Result<PathBuf> {
-    let dir = std::env::temp_dir().join(name);
+    // Unique per call, not just per process: a GUI host may poll sources
+    // concurrently, and pid-named dirs would collide (and leak when an
+    // AV scanner holds a just-written file open on Windows).
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).context("create OCR temp directory")?;
     Ok(dir)
 }
@@ -737,8 +757,12 @@ fn collect_pngs(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Split a command template into argv, honouring single/double quotes and
-/// backslash escapes. Placeholders survive untouched.
+/// backslash escapes. Placeholders survive untouched. On Windows a
+/// backslash is a path separator, not an escape (CommandLineToArgvW
+/// semantics): it stays literal except `\"` inside double quotes, so
+/// `C:\tools\ffmpeg.exe "{dir}\page"` survives intact.
 pub fn split_template(template: &str) -> Vec<String> {
+    const WINDOWS: bool = cfg!(windows);
     let mut argv = Vec::new();
     let mut cur = String::new();
     let mut chars = template.chars().peekable();
@@ -749,6 +773,13 @@ pub fn split_template(template: &str) -> Vec<String> {
             Some(q) => {
                 if c == q {
                     quote = None;
+                } else if c == '\\' && q == '"' && WINDOWS {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        cur.push('\\');
+                    }
                 } else if c == '\\' && q == '"' {
                     if let Some(next) = chars.next() {
                         cur.push(next);
@@ -760,6 +791,10 @@ pub fn split_template(template: &str) -> Vec<String> {
             None => match c {
                 '\'' | '"' => {
                     quote = Some(c);
+                    has_arg = true;
+                }
+                '\\' if WINDOWS => {
+                    cur.push('\\');
                     has_arg = true;
                 }
                 '\\' => {
@@ -812,6 +847,19 @@ mod tests {
         assert_eq!(
             split_template(r"tool a\ b {dir}/x"),
             vec!["tool", "a b", "{dir}/x"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn template_splitting_keeps_windows_backslashes() {
+        assert_eq!(
+            split_template(r"C:\tools\pdftotext.exe -layout {file} -"),
+            vec![r"C:\tools\pdftotext.exe", "-layout", "{file}", "-"]
+        );
+        assert_eq!(
+            split_template(r#"ffmpeg -i "{dir}\in.wav" "{dir}\out.wav""#),
+            vec!["ffmpeg", "-i", r"{dir}\in.wav", r"{dir}\out.wav"]
         );
     }
 
@@ -938,6 +986,9 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    // The fake segmenter is a POSIX shell script; on Windows the STT
+    // chunking path is exercised by the API-level test above instead.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stt_api_chunks_oversized_files() {
         use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};

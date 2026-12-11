@@ -13,6 +13,7 @@ pub mod extract;
 pub mod feeds;
 pub mod imap;
 pub mod mail;
+pub mod service;
 pub mod sources;
 pub mod state;
 pub mod text;

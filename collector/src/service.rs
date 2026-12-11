@@ -1,0 +1,577 @@
+//! `CollectorService`: the library-level lifecycle the CLI binary and a
+//! future GUI both drive — run every source once, poll on schedule until
+//! told to stop, probe connections for `--check`, and one-shot import a
+//! path. Everything that used to live only in `main.rs` (poll loop,
+//! `--check` printing, the `--import` synthetic source) is here so a
+//! front-end only has to translate events, not re-derive behaviour.
+//!
+//! The service owns the loaded config and the capture state for its
+//! lifetime. Polling stays strictly sequential (one source at a time,
+//! state saved after each), exactly as the CLI has always run, so the
+//! non-`Sync` state file is never touched concurrently. Stop is
+//! cooperative: the shutdown watch is honoured between polls and a stop
+//! request never interrupts a single source mid-flight, which keeps the
+//! save-after-each-source guarantee intact.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use serde::Serialize;
+use tokio::sync::mpsc;
+use tokio::sync::watch;
+use tracing::field::Field;
+use tracing_subscriber::Layer;
+use tracing_subscriber::field::Visit;
+use tracing_subscriber::layer::Context;
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::client::{Client, Stats};
+use crate::config::{Config, Loaded, RuleConfig, SourceConfig, SourceKind};
+use crate::sources::{Ctx, run_source};
+use crate::state::State;
+use crate::tools::Tools;
+
+/// Progress notifications from a run, for a front-end log/status view.
+#[derive(Debug, Clone)]
+pub enum ServiceEvent {
+    PollStarted { source: String },
+    PollFinished { source: String, stats: Stats },
+}
+
+/// One source's outcome from [`CollectorService::run_once`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceOutcome {
+    pub source: String,
+    pub stats: Stats,
+}
+
+/// One probe result from [`CollectorService::run_checks`]: `message` is
+/// the human-readable detail (success note or failure chain).
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckResult {
+    pub label: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+pub struct CollectorService {
+    loaded: Loaded,
+    dry_run: bool,
+    state: State,
+}
+
+impl CollectorService {
+    pub fn new(loaded: Loaded, dry_run: bool) -> Result<Self> {
+        let state = State::load(&loaded.state_path)?;
+        Ok(Self {
+            loaded,
+            dry_run,
+            state,
+        })
+    }
+
+    pub fn from_config_path(path: &Path, dry_run: bool) -> Result<Self> {
+        Self::new(Config::load(path)?, dry_run)
+    }
+
+    pub fn loaded(&self) -> &Loaded {
+        &self.loaded
+    }
+
+    fn build_parts(&self) -> Result<(Client, Tools, reqwest::Client)> {
+        let client = if self.dry_run {
+            Client::DryRun
+        } else {
+            Client::new(&self.loaded.server_url, &self.loaded.token)?
+        };
+        let tools = Tools::resolve(&self.loaded.config.tools);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .user_agent("mem2-collect")
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .context("build feed HTTP client")?;
+        Ok((client, tools, http))
+    }
+
+    /// Run every configured source once, saving state after each.
+    /// Equivalent to the CLI's `--once`.
+    pub async fn run_once(
+        &mut self,
+        events: &mut dyn FnMut(ServiceEvent),
+    ) -> Result<Vec<SourceOutcome>> {
+        let (client, tools, http) = self.build_parts()?;
+        let mut outcomes = Vec::new();
+        for i in 0..self.loaded.config.sources.len() {
+            let name = self.loaded.config.sources[i].name(i);
+            events(ServiceEvent::PollStarted {
+                source: name.clone(),
+            });
+            let stats = {
+                let ctx = Ctx {
+                    client: &client,
+                    tools: &tools,
+                    http: &http,
+                    config: &self.loaded.config,
+                };
+                let src = &self.loaded.config.sources[i];
+                run_source(src, i, &ctx, &mut self.state).await
+            };
+            self.state
+                .save(&self.loaded.state_path)
+                .context("save collector state")?;
+            events(ServiceEvent::PollFinished {
+                source: name.clone(),
+                stats,
+            });
+            outcomes.push(SourceOutcome {
+                source: name,
+                stats,
+            });
+        }
+        Ok(outcomes)
+    }
+
+    /// One-shot import of a file or folder: a synthetic folder source
+    /// with a catch-all rule replaces the configured sources for this
+    /// run only (the service's own config is restored afterwards).
+    /// Equivalent to the CLI's `--import <path>`.
+    pub async fn import_once(
+        &mut self,
+        path: &Path,
+        events: &mut dyn FnMut(ServiceEvent),
+    ) -> Result<SourceOutcome> {
+        if !path.is_dir() && !path.is_file() {
+            anyhow::bail!("import path {} does not exist", path.display());
+        }
+        let synthetic = SourceConfig {
+            name: Some("import".into()),
+            kind: SourceKind::Folder,
+            path: Some(path.to_path_buf()),
+            url: None,
+            host: None,
+            port: None,
+            tls: None,
+            username: None,
+            password: None,
+            password_env: None,
+            mailbox: None,
+            recursive: Some(true),
+            interval_secs: None,
+            max_per_poll: None,
+            fetch_article: None,
+            transcribe: None,
+            fetch_transcripts: None,
+            channel_id: None,
+            api_key_env: None,
+            api_key: None,
+            // The explicit path argument is itself the scope
+            // declaration: one catch-all rule matches everything.
+            rules: vec![RuleConfig::default()],
+            pre_extract: None,
+            post_capture: None,
+            id_prefix: None,
+            pdf_passwords: std::collections::BTreeMap::new(),
+        };
+        let saved = std::mem::replace(&mut self.loaded.config.sources, vec![synthetic]);
+        let result = self.run_once(events).await;
+        self.loaded.config.sources = saved;
+        let mut outcomes = result?;
+        outcomes.pop().context("import produced no outcome")
+    }
+
+    /// Poll on schedule until `shutdown` flips true. Honoured between
+    /// sources; state is saved after every poll and once more at exit.
+    pub async fn run_daemon(
+        &mut self,
+        shutdown: &mut watch::Receiver<bool>,
+        events: &mut dyn FnMut(ServiceEvent),
+    ) -> Result<()> {
+        let (client, tools, http) = self.build_parts()?;
+        let mut next_due: Vec<std::time::Instant> = self
+            .loaded
+            .config
+            .sources
+            .iter()
+            .map(|_| std::time::Instant::now())
+            .collect();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        'outer: loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+            let now = std::time::Instant::now();
+            for (i, src) in self.loaded.config.sources.iter().enumerate() {
+                if *shutdown.borrow() {
+                    break 'outer;
+                }
+                if now < next_due[i] {
+                    continue;
+                }
+                let name = src.name(i);
+                events(ServiceEvent::PollStarted {
+                    source: name.clone(),
+                });
+                let stats = {
+                    let ctx = Ctx {
+                        client: &client,
+                        tools: &tools,
+                        http: &http,
+                        config: &self.loaded.config,
+                    };
+                    run_source(src, i, &ctx, &mut self.state).await
+                };
+                if let Err(e) = self.state.save(&self.loaded.state_path) {
+                    tracing::error!(error = %e, "save collector state failed");
+                }
+                events(ServiceEvent::PollFinished {
+                    source: name,
+                    stats,
+                });
+                let interval = src.interval(self.loaded.config.interval_secs);
+                next_due[i] = std::time::Instant::now() + interval;
+            }
+        }
+        self.state
+            .save(&self.loaded.state_path)
+            .context("save collector state")?;
+        Ok(())
+    }
+
+    /// Probe every configured connection (the CLI's `--check`): config
+    /// summary, mem2 server auth, STT endpoint reachability, and
+    /// per-source feed/IMAP/YouTube reachability. Folder/maildir
+    /// existence is already covered by config validation at load.
+    pub async fn run_checks(loaded: &Loaded) -> Vec<CheckResult> {
+        let config = &loaded.config;
+        let mut results: Vec<CheckResult> = Vec::new();
+        macro_rules! report {
+            ($label:expr, $result:expr,) => {
+                match $result {
+                    Ok(message) => results.push(CheckResult {
+                        label: $label,
+                        ok: true,
+                        message,
+                    }),
+                    Err(e) => results.push(CheckResult {
+                        label: $label,
+                        ok: false,
+                        message: format!("{e:#}"),
+                    }),
+                }
+            };
+        }
+
+        let names: Vec<String> = config
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s.name(i))
+            .collect();
+        results.push(CheckResult {
+            label: "config".into(),
+            ok: true,
+            message: format!("{} source(s) [{}]", config.sources.len(), names.join(", ")),
+        });
+
+        report!(
+            format!("mem2 server {}", loaded.server_url),
+            crate::client::check_server(&loaded.server_url, &loaded.token).await,
+        );
+
+        let http = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent("mem2-collect")
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                results.push(CheckResult {
+                    label: "build HTTP client".into(),
+                    ok: false,
+                    message: format!("{e:#}"),
+                });
+                return results;
+            }
+        };
+
+        if let Some(url) = &config.tools.stt.url {
+            let result = async {
+                let resp = http.get(url).send().await.context("GET stt endpoint")?;
+                Ok(format!("reachable (HTTP {})", resp.status()))
+            };
+            report!(
+                "stt api".to_string(),
+                tokio::time::timeout(Duration::from_secs(15), result)
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
+            );
+        }
+
+        for (i, src) in config.sources.iter().enumerate() {
+            let name = src.name(i);
+            match src.kind {
+                SourceKind::Rss => {
+                    let Some(url) = &src.url else { continue };
+                    let result = async {
+                        let resp = http.get(url).send().await.context("GET feed")?;
+                        if resp.status().is_success() {
+                            Ok(format!("HTTP {}", resp.status()))
+                        } else {
+                            anyhow::bail!("HTTP {}", resp.status())
+                        }
+                    };
+                    report!(
+                        format!("feed {name:?} {url}"),
+                        tokio::time::timeout(Duration::from_secs(15), result)
+                            .await
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
+                    );
+                }
+                SourceKind::Imap => {
+                    let result = async {
+                        let host = src.host.clone().unwrap_or_default();
+                        let port = src.port.unwrap_or(993);
+                        let mut client =
+                            crate::imap::ImapClient::connect(&host, port, src.tls.unwrap_or(true))
+                                .await
+                                .context("IMAP connect")?;
+                        client
+                            .login(
+                                src.username.as_deref().unwrap_or(""),
+                                src.password.as_deref().unwrap_or(""),
+                            )
+                            .await
+                            .context("IMAP login")?;
+                        let mailbox = src.mailbox.clone().unwrap_or_else(|| "INBOX".to_string());
+                        client.select(&mailbox).await.context("IMAP select")?;
+                        client.logout().await;
+                        Ok(format!("login + select {mailbox} OK"))
+                    };
+                    report!(
+                        format!("imap {name:?}"),
+                        tokio::time::timeout(Duration::from_secs(20), result)
+                            .await
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 20s"))),
+                    );
+                }
+                SourceKind::YoutubeApi => {
+                    let (Some(channel), Some(key)) = (&src.channel_id, &src.api_key) else {
+                        continue;
+                    };
+                    let result = async {
+                        let resp = http
+                            .get("https://www.googleapis.com/youtube/v3/channels")
+                            .query(&[
+                                ("part", "snippet"),
+                                ("id", channel.as_str()),
+                                ("key", key.as_str()),
+                            ])
+                            .send()
+                            .await
+                            .context("GET YouTube Data API")?;
+                        let status = resp.status();
+                        let text = resp.text().await.unwrap_or_default();
+                        if status.is_success() {
+                            Ok(format!("HTTP {status}"))
+                        } else {
+                            let detail = serde_json::from_str::<serde_json::Value>(&text)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("error")
+                                        .and_then(|e| e.get("message"))
+                                        .and_then(|m| m.as_str())
+                                        .map(str::to_string)
+                                })
+                                .unwrap_or_else(|| text.chars().take(200).collect());
+                            anyhow::bail!("HTTP {status}: {detail}")
+                        }
+                    };
+                    report!(
+                        format!("youtube api {name:?}"),
+                        tokio::time::timeout(Duration::from_secs(15), result)
+                            .await
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        results
+    }
+}
+
+/// A `tracing` layer forwarding formatted events into a channel, for a
+/// front-end log view. Install once at process start instead of the
+/// stdout fmt layer (see [`install_log_layer`]).
+struct ChannelLayer {
+    tx: mpsc::UnboundedSender<String>,
+}
+
+struct MessageVisitor {
+    message: String,
+    fields: String,
+}
+
+impl Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            // The `message` field is recorded via Display by the macros;
+            // Debug of the recorded value carries the rendered text.
+            let rendered = format!("{value:?}");
+            self.message = rendered.trim_matches('"').to_string();
+        } else {
+            self.fields
+                .push_str(&format!(" {}={value:?}", field.name()));
+        }
+    }
+}
+
+impl<S> Layer<S> for ChannelLayer
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut visitor = MessageVisitor {
+            message: String::new(),
+            fields: String::new(),
+        };
+        event.record(&mut visitor);
+        let meta = event.metadata();
+        let line = if visitor.message.is_empty() {
+            format!("[{}] {}:{}", meta.level(), meta.target(), visitor.fields)
+        } else if visitor.fields.is_empty() {
+            format!("[{}] {}: {}", meta.level(), meta.target(), visitor.message)
+        } else {
+            format!(
+                "[{}] {}: {}{}",
+                meta.level(),
+                meta.target(),
+                visitor.message,
+                visitor.fields
+            )
+        };
+        let _ = self.tx.send(line);
+    }
+}
+
+/// Install the forwarding subscriber (with the same env-filter defaults
+/// as the CLI's stdout logger) and return the receiving end's sender
+/// clone target: events arrive on the returned receiver. Returns
+/// `None` if a global subscriber was already installed.
+pub fn install_log_layer() -> Option<mpsc::UnboundedReceiver<String>> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("info,mem2_collect=info,reqwest=warn")
+    });
+    let subscriber = tracing_subscriber::registry()
+        .with(ChannelLayer { tx })
+        .with(filter);
+    tracing::subscriber::set_global_default(subscriber).ok()?;
+    Some(rx)
+}
+
+/// Path a GUI should use for its canonical config: `$MEM2_COLLECT_CONFIG`
+/// if set, else an existing `./mem2-collect.yaml` in the working
+/// directory, else `<home>/.config/mem2-collect/mem2-collect.yaml`
+/// (Windows: `%APPDATA%\mem2-collect\mem2-collect.yaml` via `home_dir`
+/// plus the platform config convention below).
+pub fn default_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("MEM2_COLLECT_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let local = PathBuf::from("mem2-collect.yaml");
+    if local.exists() {
+        return local;
+    }
+    let Some(home) = crate::config::home_dir() else {
+        return local;
+    };
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata)
+                .join("mem2-collect")
+                .join("mem2-collect.yaml");
+        }
+    }
+    home.join(".config")
+        .join("mem2-collect")
+        .join("mem2-collect.yaml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dry_run_once_imports_a_markdown_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        std::fs::write(dir.join("vault/note.md"), "# Title\n\nbody text\n").unwrap();
+        let text = format!(
+            "server:\n  token: test-token-123456\nsources:\n  - name: vault\n    type: folder\n    path: {0}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            dir.join("vault").display()
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, true).unwrap();
+
+        let mut events = Vec::new();
+        let outcomes = service
+            .run_once(&mut |e| events.push(format!("{e:?}")))
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].source, "vault");
+        assert_eq!(outcomes[0].stats.created, 1, "{events:?}");
+        assert_eq!(events.len(), 2, "{events:?}");
+
+        // Second run: the state file makes the unchanged file a skip.
+        let outcomes = service.run_once(&mut |_| {}).await.unwrap();
+        assert_eq!(outcomes[0].stats.skipped, 1, "second run: {outcomes:?}");
+        assert_eq!(outcomes[0].stats.created, 0);
+
+        // One-shot import of a single file outside the configured source.
+        let other = dir.join("other.md");
+        std::fs::write(&other, "# Other\n\nmore body\n").unwrap();
+        let outcome = service.import_once(&other, &mut |_| {}).await.unwrap();
+        assert_eq!(outcome.source, "import");
+        assert_eq!(outcome.stats.created, 1);
+        // Configured sources are restored after the import.
+        assert_eq!(service.loaded().config.sources.len(), 1);
+        assert_eq!(
+            service.loaded().config.sources[0].name,
+            Some("vault".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_config_path_prefers_env() {
+        // SAFETY: restored below; other tests do not read this var.
+        let old = std::env::var_os("MEM2_COLLECT_CONFIG");
+        unsafe { std::env::set_var("MEM2_COLLECT_CONFIG", "/tmp/x.yaml") }
+        let path = default_config_path();
+        match old {
+            Some(v) => unsafe { std::env::set_var("MEM2_COLLECT_CONFIG", v) },
+            None => unsafe { std::env::remove_var("MEM2_COLLECT_CONFIG") },
+        }
+        assert_eq!(path, PathBuf::from("/tmp/x.yaml"));
+    }
+}

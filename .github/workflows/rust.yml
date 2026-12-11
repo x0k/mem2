@@ -44,6 +44,21 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: cargo build --release --locked
 
+  # The collector is a user-hosted daemon with a Windows GUI planned;
+  # keep the crate building and testing on MSVC so Windows-only breakage
+  # (signal handlers, path semantics, template splitting) is caught here
+  # rather than at GUI packaging time.
+  collector-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -p mem2-collect --all-targets -- -D warnings
+      - run: cargo test --locked -p mem2-collect
+
   docker:
     runs-on: ubuntu-latest
     steps:
