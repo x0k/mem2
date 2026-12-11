@@ -597,10 +597,10 @@ fn close_objects(value: &mut serde_json::Value) {
 }
 
 fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
-    if let Some(mb) = config.tools.stt.chunk_mb {
-        if mb == 0 || mb > 25 {
-            bail!("tools.stt.chunk_mb must be between 1 and 25 (the STT upload limit)");
-        }
+    if let Some(mb) = config.tools.stt.chunk_mb
+        && (mb == 0 || mb > 25)
+    {
+        bail!("tools.stt.chunk_mb must be between 1 and 25 (the STT upload limit)");
     }
     if config.tools.stt.chunk_secs == Some(0) {
         bail!("tools.stt.chunk_secs must be at least 1");
@@ -613,18 +613,18 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
             );
         }
     }
-    if let Some(url) = &config.tools.stt.url {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            bail!("tools.stt.url {url:?} must be an http(s) URL");
-        }
+    if let Some(url) = &config.tools.stt.url
+        && !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        bail!("tools.stt.url {url:?} must be an http(s) URL");
     }
-    if let Some(mode) = &config.tools.ocr_mode {
-        if !matches!(
+    if let Some(mode) = &config.tools.ocr_mode
+        && !matches!(
             mode.to_ascii_lowercase().as_str(),
             "auto" | "force" | "skip"
-        ) {
-            bail!("tools.ocr_mode {mode:?} is not one of: auto, force, skip");
-        }
+        )
+    {
+        bail!("tools.ocr_mode {mode:?} is not one of: auto, force, skip");
     }
     let mut names: HashSet<String> = HashSet::new();
     for (i, src) in config.sources.iter_mut().enumerate() {
@@ -634,15 +634,15 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
         }
         let bad = |msg: &str| anyhow::anyhow!("source {name:?}: {msg}");
         for rule in &src.rules {
-            if let Some(st) = &rule.source_type {
-                if !matches!(
+            if let Some(st) = &rule.source_type
+                && !matches!(
                     st.trim().to_ascii_lowercase().as_str(),
                     "note" | "web" | "video" | "document" | "other"
-                ) {
-                    return Err(bad(&format!(
-                        "rule source_type {st:?} is not one of: note, web, video, document, other"
-                    )));
-                }
+                )
+            {
+                return Err(bad(&format!(
+                    "rule source_type {st:?} is not one of: note, web, video, document, other"
+                )));
             }
             if let Some(re) = &rule.content_regex {
                 regex::Regex::new(re)
@@ -755,10 +755,10 @@ pub fn expand_home(p: &Path) -> PathBuf {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(rest);
         }
-    } else if s == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home);
-        }
+    } else if s == "~"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home);
     }
     p.to_path_buf()
 }

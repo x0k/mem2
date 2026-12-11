@@ -75,13 +75,13 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>> {
                         let (url, ty) = (attr(&e, "url"), attr(&e, "type"));
                         assign_enclosure(cur, &url, &ty);
                     }
-                } else if name == "podcast:transcript" {
-                    if let Some(cur) = current.as_mut() {
-                        cur.transcript_url = attr(&e, "url");
-                        cur.transcript_type = attr(&e, "type");
-                        if cur.transcript_url.is_empty() {
-                            cur.transcript_url = attr(&e, "href");
-                        }
+                } else if name == "podcast:transcript"
+                    && let Some(cur) = current.as_mut()
+                {
+                    cur.transcript_url = attr(&e, "url");
+                    cur.transcript_type = attr(&e, "type");
+                    if cur.transcript_url.is_empty() {
+                        cur.transcript_url = attr(&e, "href");
                     }
                 }
             }
@@ -91,10 +91,10 @@ pub fn parse_feed(xml: &[u8]) -> Result<Vec<FeedItem>> {
                 }
             }
             Ok(Event::GeneralRef(e)) => {
-                if let Some((_, acc)) = capture.as_mut() {
-                    if let Some(resolved) = crate::text::resolve_entity_ref(e.as_ref()) {
-                        acc.push_str(&resolved);
-                    }
+                if let Some((_, acc)) = capture.as_mut()
+                    && let Some(resolved) = crate::text::resolve_entity_ref(e.as_ref())
+                {
+                    acc.push_str(&resolved);
                 }
             }
             Ok(Event::CData(e)) => {

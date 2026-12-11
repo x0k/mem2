@@ -323,31 +323,30 @@ async fn process_file(
     state
         .source(name)
         .record_file(external_id, size, mtime, hash);
-    if captured_any {
-        if let Some(template) = src
+    if captured_any
+        && let Some(template) = src
             .post_capture
             .as_deref()
             .or(ctx.tools.command("post_capture"))
+    {
+        let dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Err(e) = ctx
+            .tools
+            .run_template_map(
+                template,
+                &[
+                    ("file", &path.to_string_lossy()),
+                    ("dir", &dir),
+                    ("stem", &stem),
+                    ("external_id", external_id),
+                ],
+            )
+            .await
         {
-            let dir = path
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if let Err(e) = ctx
-                .tools
-                .run_template_map(
-                    template,
-                    &[
-                        ("file", &path.to_string_lossy()),
-                        ("dir", &dir),
-                        ("stem", &stem),
-                        ("external_id", external_id),
-                    ],
-                )
-                .await
-            {
-                tracing::warn!(path = %path.display(), error = %format!("{e:#}"), "post_capture hook failed (capture already stored)");
-            }
+            tracing::warn!(path = %path.display(), error = %format!("{e:#}"), "post_capture hook failed (capture already stored)");
         }
     }
 }
@@ -389,23 +388,23 @@ async fn import_file(
         };
     }
 
-    if ext == "json" {
-        if let Some(entries) = crate::youtube::parse_watch_history_json(bytes) {
-            for entry in &entries {
-                rctx.subject = Some(entry.title.clone());
-                note!(
-                    send_ruled(
-                        ctx,
-                        src,
-                        &rctx,
-                        crate::youtube::entry_doc(entry, None),
-                        stats
-                    )
-                    .await
-                );
-            }
-            return Ok((record_ok, captured));
+    if ext == "json"
+        && let Some(entries) = crate::youtube::parse_watch_history_json(bytes)
+    {
+        for entry in &entries {
+            rctx.subject = Some(entry.title.clone());
+            note!(
+                send_ruled(
+                    ctx,
+                    src,
+                    &rctx,
+                    crate::youtube::entry_doc(entry, None),
+                    stats
+                )
+                .await
+            );
         }
+        return Ok((record_ok, captured));
     }
 
     if ext == "json" {
@@ -698,15 +697,15 @@ pub fn rule_matches(
     doc: &CapturedDoc,
     rctx: &RuleContext,
 ) -> bool {
-    if let Some(glob) = &rule.path_glob {
-        if !glob_match(glob, &rctx.relpath) {
-            return false;
-        }
+    if let Some(glob) = &rule.path_glob
+        && !glob_match(glob, &rctx.relpath)
+    {
+        return false;
     }
-    if let Some(glob) = &rule.filename_glob {
-        if !glob_match(glob, &rctx.filename) {
-            return false;
-        }
+    if let Some(glob) = &rule.filename_glob
+        && !glob_match(glob, &rctx.filename)
+    {
+        return false;
     }
     if !rule.ext.is_empty()
         && !rule.ext.iter().any(|e| {
@@ -735,10 +734,10 @@ pub fn rule_matches(
             _ => return false,
         }
     }
-    if let Some(needle) = &rule.content_contains {
-        if !doc.body.contains(needle.as_str()) {
-            return false;
-        }
+    if let Some(needle) = &rule.content_contains
+        && !doc.body.contains(needle.as_str())
+    {
+        return false;
     }
     if let Some(re) = &rule.content_regex {
         match regex::Regex::new(re) {

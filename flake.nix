@@ -2,7 +2,7 @@
   description = "mem2 — a private, searchable second memory";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.11";
     # Task runner for the `mkfile` in this repository. It brings fenix as its own
     # input, but mem2's dev shell and package still use nixpkgs' rustc/cargo:
     # restoring `mk` must not change the toolchain that builds the service.
@@ -32,6 +32,9 @@
           ./web/tsconfig.json
           ./web/vite.config.ts
           ./web/src
+          ./web/messages
+          ./web/project.inlang/paraglide.config.mjs
+          ./web/project.inlang/settings.json
           ./ui/package.json
           ./ui/svelte.config.js
           ./ui/tsconfig.json
@@ -48,7 +51,7 @@
           inherit (finalAttrs) pname version src;
           pnpm = pkgs.pnpm_12;
           fetcherVersion = 5;
-          hash = "sha256-hN8KT/3sdmfzO9JnI2JiY0oGk+G2gKAYDZkT/LqWNRg=";
+          hash = "sha256-4zIlk5AXQFpaQ/CL0ty1H9nQDtFLlMP/yMFbmpo67HQ=";
         };
 
         nativeBuildInputs = [
@@ -87,7 +90,7 @@
       mem2 = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2";
         version = "0.1.1";
-        # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.95), the same one
+        # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.99), the same one
         # the dev shell uses: no fenix, no rust-overlay, so the two cannot drift.
         src = source;
         postPatch = ''
@@ -95,6 +98,21 @@
           cp -r ${web} web/dist
         '';
         cargoLock.lockFile = ./Cargo.lock;
+        # The nixpkgs cargo hook forces system libraries in configure
+        # (AWS_LC_SYS_USE_SYSTEM=1, ZSTD_SYS_USE_PKG_CONFIG=1,
+        # LIBSQLITE3_SYS_USE_PKG_CONFIG=1), but this workspace builds the
+        # bundled/vendored sources everywhere (rusqlite's `bundled` feature,
+        # zstd-sys's vendored copy, aws-lc-sys's cc builder) and the hook's
+        # system probing fails in the sandbox. Restore the source builds.
+        preBuild = ''
+          unset AWS_LC_SYS_USE_SYSTEM
+          unset ZSTD_SYS_USE_PKG_CONFIG
+          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
+          # reqwest 0.13's rustls backend verifies through the platform
+          # verifier, which finds no CA store in the sandbox; the OIDC
+          # client's construction fails the checkPhase without one.
+          export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+        '';
         # Tests are offline by construction (temporary SQLite files, a fake
         # embedder); tests/e2e.rs only reaches a real endpoint when
         # MEM2_E2E_EMBEDDINGS=1 is set explicitly.
@@ -130,7 +148,7 @@
         packages = [
           # The service: Rust + a C toolchain for the bundled SQLite and the
           # vendored sqlite-vec amalgamation. The toolchain is nixpkgs' own
-          # rustc/cargo (1.95) on purpose — no fenix, no rust-overlay — so the
+          # rustc/cargo (1.99) on purpose — no fenix, no rust-overlay — so the
           # dev shell and buildRustPackage cannot drift apart. Edition 2024 is
           # supported by it.
           pkgs.cargo

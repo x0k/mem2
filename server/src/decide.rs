@@ -235,10 +235,10 @@ impl DecideRequest {
         {
             return Err("title is too long");
         }
-        if let Some(quality) = &self.quality {
-            if quality.link_density.is_some_and(|d| !d.is_finite()) {
-                return Err("link_density must be a finite number");
-            }
+        if let Some(quality) = &self.quality
+            && quality.link_density.is_some_and(|d| !d.is_finite())
+        {
+            return Err("link_density must be a finite number");
         }
         if self
             .prompt

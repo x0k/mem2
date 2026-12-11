@@ -4,7 +4,7 @@
 # server/build.rs. Keeping it in its own stage means pnpm dependencies are cached
 # separately from Cargo's, and the runtime image still contains one process and no
 # assets.
-FROM node:26-bookworm-slim AS web
+FROM node:26-trixie-slim AS web
 
 WORKDIR /src
 RUN npm install -g pnpm@12.9.0
@@ -16,10 +16,10 @@ COPY web ./web
 COPY ui ./ui
 RUN pnpm --filter mem2-web run check && pnpm --filter mem2-web run build
 
-# Build a release binary against Debian bookworm's glibc. The runtime is the
+# Build a release binary against Debian trixie's glibc. The runtime is the
 # matching distroless image: glibc and libgcc_s are present, but there is no
 # shell, package manager or curl.
-FROM rust:1.95-slim-bookworm AS build
+FROM rust:1.99-slim-trixie AS build
 
 WORKDIR /src
 
@@ -56,13 +56,13 @@ RUN cargo build --release --locked --bin mem2 \
     && mkdir -p /data \
     && chown 10001:10001 /data
 
-# cc-debian12 is the Debian 12 variant with glibc and libgcc_s. It already
+# cc-debian13 is the Debian 13 variant with glibc and libgcc_s. It already
 # includes ca-certificates and tzdata, so HTTPS calls work without a package
 # manager. There is no shell: the health check must use the exec form below.
 #
 # The runtime configuration lives in a base stage so the source-built image and
 # the release image cannot drift; they differ only in where mem2 comes from.
-FROM gcr.io/distroless/cc-debian12 AS runtime-base
+FROM gcr.io/distroless/cc-debian13 AS runtime-base
 
 # Numeric uid/gid: distroless has no useradd, and the image does not need a
 # /etc/passwd entry for the service.

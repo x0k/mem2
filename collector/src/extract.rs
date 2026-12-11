@@ -160,13 +160,13 @@ async fn extract_pdf_inner(
     let mut working = path.to_path_buf();
     let mut text = pdf_text_of(&working, tools).await;
 
-    if text.trim().is_empty() {
-        if let Some(prepared) = try_prepare_pdf(path, tools, pdf_passwords, work_dirs).await {
-            let prepared_text = pdf_text_of(&prepared, tools).await;
-            if !prepared_text.trim().is_empty() {
-                text = prepared_text;
-                working = prepared;
-            }
+    if text.trim().is_empty()
+        && let Some(prepared) = try_prepare_pdf(path, tools, pdf_passwords, work_dirs).await
+    {
+        let prepared_text = pdf_text_of(&prepared, tools).await;
+        if !prepared_text.trim().is_empty() {
+            text = prepared_text;
+            working = prepared;
         }
     }
 
@@ -177,17 +177,16 @@ async fn extract_pdf_inner(
             || sparse_pages);
     if needs_ocr {
         if tools.command("ocr_pdf").is_some() {
-            if let Ok(ocr) = tools.ocr_pdf_sidecar(&working).await {
-                if !ocr.trim().is_empty() {
-                    return Ok(clean_pdf_text(&ocr));
-                }
+            if let Ok(ocr) = tools.ocr_pdf_sidecar(&working).await
+                && !ocr.trim().is_empty()
+            {
+                return Ok(clean_pdf_text(&ocr));
             }
-        } else if tools.command("ocr_image").is_some() {
-            if let Ok(ocr) = tools.ocr_pdf(&working).await {
-                if !ocr.trim().is_empty() {
-                    return Ok(clean_pdf_text(&ocr));
-                }
-            }
+        } else if tools.command("ocr_image").is_some()
+            && let Ok(ocr) = tools.ocr_pdf(&working).await
+            && !ocr.trim().is_empty()
+        {
+            return Ok(clean_pdf_text(&ocr));
         }
     }
     if text.trim().is_empty() {
@@ -202,12 +201,11 @@ async fn extract_pdf_inner(
 
 /// pdftotext when available, else lopdf. Empty string on any failure.
 async fn pdf_text_of(path: &Path, tools: &Tools) -> String {
-    if let Some(template) = tools.command("extract_pdf_text") {
-        if let Ok(t) = tools.run_template(template, path).await {
-            if !t.trim().is_empty() {
-                return t;
-            }
-        }
+    if let Some(template) = tools.command("extract_pdf_text")
+        && let Ok(t) = tools.run_template(template, path).await
+        && !t.trim().is_empty()
+    {
+        return t;
     }
     match std::fs::read(path) {
         Ok(bytes) => lopdf_text(&bytes).unwrap_or_default(),
@@ -302,12 +300,11 @@ async fn try_prepare_pdf(
             )
             .await;
         work_dirs.push(dir.clone());
-        if run.is_ok() {
-            if let Some(out) = produced_pdf(&dir, &stem).or_else(|| any_pdf_in(&dir)) {
-                if !pdf_text_of(&out, tools).await.trim().is_empty() {
-                    return Some(out);
-                }
-            }
+        if run.is_ok()
+            && let Some(out) = produced_pdf(&dir, &stem).or_else(|| any_pdf_in(&dir))
+            && !pdf_text_of(&out, tools).await.trim().is_empty()
+        {
+            return Some(out);
         }
     }
     None
@@ -321,13 +318,13 @@ pub fn lopdf_text(bytes: &[u8]) -> Result<String> {
     pages.sort_unstable();
     let mut out = String::new();
     for page in pages {
-        if let Ok(t) = doc.extract_text(&[page]) {
-            if !t.trim().is_empty() {
-                if !out.is_empty() {
-                    out.push('\x0c');
-                }
-                out.push_str(t.trim());
+        if let Ok(t) = doc.extract_text(&[page])
+            && !t.trim().is_empty()
+        {
+            if !out.is_empty() {
+                out.push('\x0c');
             }
+            out.push_str(t.trim());
         }
     }
     Ok(out)
@@ -369,30 +366,30 @@ pub fn extract_epub(bytes: &[u8]) -> Result<String> {
     let opf_path = get("META-INF/container.xml")
         .and_then(|xml| find_attr(&String::from_utf8_lossy(&xml), "full-path"));
     let mut chapters: Vec<String> = Vec::new();
-    if let Some(opf_path) = &opf_path {
-        if let Some(opf_bytes) = get(opf_path) {
-            let opf = String::from_utf8_lossy(&opf_bytes);
-            let base = opf_path
-                .rsplit_once('/')
-                .map(|(d, _)| format!("{d}/"))
-                .unwrap_or_default();
-            let mut manifest: std::collections::HashMap<String, String> =
-                std::collections::HashMap::new();
-            for (id, href) in xml_items(&opf, "item") {
-                if let (Some(id), Some(href)) = (id, href) {
-                    manifest.insert(id, href);
-                }
+    if let Some(opf_path) = &opf_path
+        && let Some(opf_bytes) = get(opf_path)
+    {
+        let opf = String::from_utf8_lossy(&opf_bytes);
+        let base = opf_path
+            .rsplit_once('/')
+            .map(|(d, _)| format!("{d}/"))
+            .unwrap_or_default();
+        let mut manifest: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for (id, href) in xml_items(&opf, "item") {
+            if let (Some(id), Some(href)) = (id, href) {
+                manifest.insert(id, href);
             }
-            for idref in xml_attr_values(&opf, "itemref", "idref") {
-                if let Some(href) = manifest.get(&idref) {
-                    let full = format!("{base}{href}");
-                    let content = get(&full).or_else(|| {
-                        let decoded = percent_decode(&full);
-                        get(&decoded)
-                    });
-                    if let Some(bytes) = content {
-                        chapters.push(html_to_text(&String::from_utf8_lossy(&bytes)));
-                    }
+        }
+        for idref in xml_attr_values(&opf, "itemref", "idref") {
+            if let Some(href) = manifest.get(&idref) {
+                let full = format!("{base}{href}");
+                let content = get(&full).or_else(|| {
+                    let decoded = percent_decode(&full);
+                    get(&decoded)
+                });
+                if let Some(bytes) = content {
+                    chapters.push(html_to_text(&String::from_utf8_lossy(&bytes)));
                 }
             }
         }
@@ -516,12 +513,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

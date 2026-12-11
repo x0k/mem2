@@ -140,13 +140,13 @@ fn walk_part(
         .to_ascii_lowercase();
     let decoded = decode_transfer(part);
 
-    if ctype.starts_with("multipart/") {
-        if let Some(boundary) = ctype_param(&ctype_full, "boundary") {
-            for sub in split_multipart(&decoded_text_bytes(part), &boundary) {
-                walk_part(&split_head_body(&sub), plains, htmls, attachments);
-            }
-            return;
+    if ctype.starts_with("multipart/")
+        && let Some(boundary) = ctype_param(&ctype_full, "boundary")
+    {
+        for sub in split_multipart(&decoded_text_bytes(part), &boundary) {
+            walk_part(&split_head_body(&sub), plains, htmls, attachments);
         }
+        return;
     }
 
     let disposition = part.get("Content-Disposition").unwrap_or_default();
@@ -156,10 +156,10 @@ fn walk_part(
         || !(ctype.starts_with("text/") || ctype == "application/json");
 
     if is_attachment {
-        if let Some(name) = filename {
-            if !decoded.is_empty() {
-                attachments.push((name, ctype.clone(), decoded));
-            }
+        if let Some(name) = filename
+            && !decoded.is_empty()
+        {
+            attachments.push((name, ctype.clone(), decoded));
         }
         return;
     }
@@ -229,10 +229,10 @@ fn split_head_body(raw: &[u8]) -> Part {
 fn ctype_param(header_value: &str, param: &str) -> Option<String> {
     for segment in header_value.split(';').skip(1) {
         let segment = segment.trim();
-        if let Some((k, v)) = segment.split_once('=') {
-            if k.trim().eq_ignore_ascii_case(param) {
-                return Some(v.trim().trim_matches('"').trim().to_string());
-            }
+        if let Some((k, v)) = segment.split_once('=')
+            && k.trim().eq_ignore_ascii_case(param)
+        {
+            return Some(v.trim().trim_matches('"').trim().to_string());
         }
     }
     None

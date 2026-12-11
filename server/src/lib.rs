@@ -51,3 +51,7 @@ pub use sqlite::Shared;
 
 /// Crate version, from `Cargo.toml`, reported by `/health` and the CLI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Version of the API schema (`info.version` in the OpenAPI document),
+/// independent of the crate version: bump only on incompatible schema changes.
+pub const OPENAPI_VERSION: &str = "1";

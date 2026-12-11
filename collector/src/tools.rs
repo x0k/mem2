@@ -200,10 +200,10 @@ impl Tools {
             all.sort();
             candidates.extend(all);
             for c in candidates {
-                if let Ok(t) = std::fs::read_to_string(&c) {
-                    if !t.trim().is_empty() {
-                        return Ok(t);
-                    }
+                if let Ok(t) = std::fs::read_to_string(&c)
+                    && !t.trim().is_empty()
+                {
+                    return Ok(t);
                 }
             }
             anyhow::bail!(
@@ -454,11 +454,11 @@ impl Tools {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         for candidate in [dir.join(format!("{stem}.txt")), file.with_extension("txt")] {
-            if let Ok(text) = std::fs::read_to_string(&candidate) {
-                if !text.trim().is_empty() {
-                    let _ = std::fs::remove_file(&candidate);
-                    return Ok(text);
-                }
+            if let Ok(text) = std::fs::read_to_string(&candidate)
+                && !text.trim().is_empty()
+            {
+                let _ = std::fs::remove_file(&candidate);
+                return Ok(text);
             }
         }
         bail!("whisper produced no transcript for {}", file.display())
@@ -467,12 +467,12 @@ impl Tools {
     /// Video -> transcript: embedded subtitles first (ffmpeg stdout SRT),
     /// else extract the audio track to a temp WAV and transcribe it.
     pub async fn transcribe_video(&self, file: &Path) -> Result<String> {
-        if let Some(template) = self.command("extract_subtitles") {
-            if let Ok(srt) = self.run_template(template, file).await {
-                let text = crate::text::strip_cue_timings(&srt);
-                if !text.trim().is_empty() {
-                    return Ok(text);
-                }
+        if let Some(template) = self.command("extract_subtitles")
+            && let Ok(srt) = self.run_template(template, file).await
+        {
+            let text = crate::text::strip_cue_timings(&srt);
+            if !text.trim().is_empty() {
+                return Ok(text);
             }
         }
         let template = self.command("extract_audio").context(
@@ -614,11 +614,11 @@ impl Tools {
         });
         let mut found = String::new();
         for c in &candidates {
-            if let Ok(t) = std::fs::read_to_string(c) {
-                if !t.trim().is_empty() {
-                    found = t;
-                    break;
-                }
+            if let Ok(t) = std::fs::read_to_string(c)
+                && !t.trim().is_empty()
+            {
+                found = t;
+                break;
             }
         }
         let stripped = crate::text::strip_cue_timings(&found);
@@ -900,10 +900,10 @@ mod tests {
                 if n == 0 || line == "\r\n" || line == "\n" {
                     break;
                 }
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        content_length = v.trim().parse().unwrap_or(0);
-                    }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0);
                 }
                 headers.push_str(&line);
             }
@@ -966,10 +966,10 @@ mod tests {
                     if n == 0 || line == "\r\n" {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            content_length = v.trim().parse().unwrap_or(0);
-                        }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
                     }
                 }
                 let mut body = vec![0u8; content_length];

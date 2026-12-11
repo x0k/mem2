@@ -2,7 +2,7 @@
 name = "urlcanon"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 description = "URL canonicalisation shared by the mem2 server and its browser clients"
 license = "MIT"
 

@@ -60,8 +60,8 @@ export type CaptureInput = {
    * At most 200 characters. A header of the same name takes precedence.
    */
   idempotency_key?: string | null;
-  processing?: null | Processing;
-  quality?: null | CaptureQuality;
+  processing?: Processing | null;
+  quality?: CaptureQuality | null;
   /**
    * One of `note` (default), `web`, `video`, `document`, `other`.
    * Case-insensitive; anything else is a 400.
@@ -199,7 +199,7 @@ export type DecideRequest = {
    * Extra guidance from the pipeline's Decision model node.
    */
   prompt?: string | null;
-  quality?: null | DecideQuality;
+  quality?: DecideQuality | null;
   source_type?: string | null;
   title?: string | null;
   /**
@@ -385,7 +385,7 @@ export type HealthResponse = {
    * `static`, `oidc` or `forward-auth`.
    */
   auth_mode: string;
-  counts?: null | Counts;
+  counts?: Counts | null;
   db_backend: string;
   embedding_dim: number;
   embedding_model: string;
