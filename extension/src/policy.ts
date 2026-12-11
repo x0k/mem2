@@ -167,7 +167,7 @@ export function parseRegistry(
   return { name: registryName, patterns: normalizePatterns(raw) };
 }
 
-/// Validates a registry object from `chrome.storage.local`. Stored registries
+/// Validates a registry object from `browser.storage.local`. Stored registries
 /// already have a name and a flat pattern list; they are not in file format.
 export function parseStoredRegistry(value: unknown): {
   name: string;
@@ -208,7 +208,7 @@ export function registryFromFile(value: unknown, fileName: string): Registry {
 /// breaking automatic capture on every page.
 export async function readRegistries(): Promise<Registry[]> {
   try {
-    const stored = await chrome.storage.local.get(REGISTRIES_KEY);
+    const stored = await browser.storage.local.get(REGISTRIES_KEY);
     const raw = stored[REGISTRIES_KEY];
     if (!Array.isArray(raw)) return [];
     return raw
@@ -232,14 +232,14 @@ export async function readRegistries(): Promise<Registry[]> {
 }
 
 export async function saveRegistries(registries: Registry[]): Promise<void> {
-  await chrome.storage.local.set({ [REGISTRIES_KEY]: registries });
+  await browser.storage.local.set({ [REGISTRIES_KEY]: registries });
   invalidateRegistries();
 }
 
 let compiledCache: CompiledRegistry[] | null = null;
 
 /// Compiled patterns for the current worker. The cache is invalidated by
-/// `chrome.storage.onChanged` in background.ts, so an upload applies without a
+/// `browser.storage.onChanged` in background.ts, so an upload applies without a
 /// restart.
 export async function getCompiledRegistries(): Promise<CompiledRegistry[]> {
   if (compiledCache) return compiledCache;

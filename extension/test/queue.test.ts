@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store: Record<string, unknown> = {};
 
-vi.stubGlobal("chrome", {
+vi.stubGlobal("browser", {
   storage: {
     local: {
       get: async (key: string) => ({ [key]: store[key] }),

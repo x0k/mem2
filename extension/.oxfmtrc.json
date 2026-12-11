@@ -3,5 +3,11 @@
   "printWidth": 100,
   "svelte": true,
   "sortImports": true,
-  "ignorePatterns": ["dist/**", "node_modules/**", "src/paraglide/**", "project.inlang/**"]
+  "ignorePatterns": [
+    "dist/**",
+    "dist-firefox/**",
+    "node_modules/**",
+    "src/paraglide/**",
+    "project.inlang/**"
+  ]
 }

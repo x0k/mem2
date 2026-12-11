@@ -1,10 +1,12 @@
 # mem2 Capture
 
-A browser extension for Chromium browsers (Chrome, Edge, Brave, Vivaldi)
-that saves pages, selections, highlights, and YouTube transcripts to your
-[mem2 server](https://github.com/x0k/mem2) as you read. Pages are read in
-your browser; only what you (or the automatic rules) choose to save is sent
-to the server.
+A browser extension for Chromium browsers (Chrome, Edge, Brave, Vivaldi) and
+Firefox that saves pages, selections, highlights, and YouTube transcripts to
+your [mem2 server](https://github.com/x0k/mem2) as you read. Pages are read
+in your browser; only what you (or the automatic rules) choose to save is
+sent to the server. One source tree builds both packages — the bundles are
+identical, only the manifest differs (`dist/` for Chromium,
+`dist-firefox/` for Firefox).
 
 For the full guide to captures, rules, and troubleshooting, see the mem2
 documentation's [Capturing pages](https://x0k.github.io/mem2/capturing/)
@@ -19,14 +21,26 @@ Download `mem2-extension-<version>.zip` from the
 2. Enable **Developer mode**.
 3. Choose **Load unpacked** and select the unzipped folder.
 
+For Firefox, download `mem2-extension-<version>-firefox.zip` instead, unzip
+it, then:
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Choose **Load Temporary Add-on…** and select the unzipped folder's
+   `manifest.json`.
+
+A temporary add-on disappears when Firefox restarts; a permanent install
+needs the package signed by Mozilla (AMO), which the release zip is shaped
+for but signing is not part of the release flow.
+
 To build from a checkout instead:
 
 ```sh
 pnpm install
-pnpm --filter mem2-extension run build
+pnpm --filter mem2-extension run build          # Chromium + Firefox
+# …or just one: build:chrome / build:firefox
 ```
 
-then load `extension/dist/` the same way.
+then load `extension/dist/` (or `extension/dist-firefox/`) the same way.
 
 ## Connect
 
@@ -68,8 +82,10 @@ server outside your own machine.
 ## For contributors
 
 `pnpm --filter mem2-extension run verify` formats, type-checks, lints,
-builds, and tests the extension. `… run dev` watch-builds into
-`extension/dist/` (marked `[dev]`); after changing background code, click
-the extension's reload icon on `chrome://extensions`. The build needs the
-Rust toolchain with the `wasm32-unknown-unknown` target and `lld` (the Nix
-dev shell provides them).
+builds (both targets), and tests the extension. `… run dev` watch-builds
+into `extension/dist/` (marked `[dev]`; `… run dev:firefox` watches
+`extension/dist-firefox/`); after changing background code, click the
+extension's reload icon on `chrome://extensions` (or Reload on
+`about:debugging` in Firefox). The build needs the Rust toolchain with the
+`wasm32-unknown-unknown` target and `lld` (the Nix dev shell provides
+them).

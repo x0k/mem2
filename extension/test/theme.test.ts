@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const store: Record<string, unknown> = {};
 const listeners = new Set<(changes: Record<string, unknown>, area: string) => void>();
 
-function stubChrome(): void {
-  vi.stubGlobal("chrome", {
+function stubBrowser(): void {
+  vi.stubGlobal("browser", {
     storage: {
       local: {
         get: async (key: string) => ({ [key]: store[key] }),
@@ -30,13 +30,13 @@ function stubChrome(): void {
   });
 }
 
-stubChrome();
+stubBrowser();
 const { THEME_KEY, extensionThemeAdapter } = await import("../src/theme");
 
 beforeEach(() => {
   for (const key of Object.keys(store)) delete store[key];
   listeners.clear();
-  stubChrome();
+  stubBrowser();
 });
 
 describe("extensionThemeAdapter", () => {

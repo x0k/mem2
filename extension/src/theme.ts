@@ -1,6 +1,6 @@
 // Extension persistence for the shared theme manager (mem2-ui).
 //
-// chrome.storage.local is per browser profile and asynchronous, so the
+// browser.storage.local is per browser profile and asynchronous, so the
 // popup/options entries await themeManager.init() before mounting. The
 // preference is its own key rather than part of Settings: it is a
 // per-profile display choice like autoSync (deliberately local-only, never
@@ -14,7 +14,7 @@ export const THEME_KEY = "mem2.theme";
 export const extensionThemeAdapter: ThemeAdapter = {
   async load(): Promise<ThemePreference> {
     try {
-      const stored = await chrome.storage.local.get(THEME_KEY);
+      const stored = await browser.storage.local.get(THEME_KEY);
       const value = stored[THEME_KEY];
       return isThemePreference(value) ? value : "system";
     } catch {
@@ -23,7 +23,7 @@ export const extensionThemeAdapter: ThemeAdapter = {
   },
   async save(preference: ThemePreference): Promise<void> {
     try {
-      await chrome.storage.local.set({ [THEME_KEY]: preference });
+      await browser.storage.local.set({ [THEME_KEY]: preference });
     } catch {
       // A failed write leaves the applied theme session-only.
     }
@@ -35,8 +35,8 @@ export const extensionThemeAdapter: ThemeAdapter = {
       if (isThemePreference(value)) onPreference(value);
     };
     try {
-      chrome.storage.onChanged.addListener(handler);
-      return () => chrome.storage.onChanged.removeListener(handler);
+      browser.storage.onChanged.addListener(handler);
+      return () => browser.storage.onChanged.removeListener(handler);
     } catch {
       return () => {};
     }

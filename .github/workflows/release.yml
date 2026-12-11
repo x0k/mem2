@@ -154,6 +154,9 @@ jobs:
           name="mem2-extension-${version}"
           mkdir -p dist-staging
           (cd extension/dist && zip -qr "../../dist-staging/${name}.zip" .)
+          # Same bundles, Firefox manifest: an unsigned zip for
+          # about:debugging today; a permanent install needs AMO signing.
+          (cd extension/dist-firefox && zip -qr "../../dist-staging/${name}-firefox.zip" .)
           node extension/scripts/crx.mjs pack \
             --key "$RUNNER_TEMP/mem2-crx.pem" \
             --zip "dist-staging/${name}.zip" \

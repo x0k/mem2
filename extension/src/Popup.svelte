@@ -112,21 +112,20 @@
     return items;
   });
 
-  function send<K extends keyof ResponseMap>(message: MessageOf<K>): Promise<ResponseMap[K]> {
-    return new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage(message as any, (response: any) => {
-        const error = chrome.runtime.lastError;
-        if (error) {
-          reject(new Error(error.message));
-        } else if (!response) {
-          reject(new Error(m.popup_worker_no_answer()));
-        } else if (!response.ok) {
-          reject(new Error(response.error || m.popup_request_failed()));
-        } else {
-          resolve(response as ResponseMap[K]);
-        }
-      });
-    });
+  async function send<K extends keyof ResponseMap>(message: MessageOf<K>): Promise<ResponseMap[K]> {
+    let response: any;
+    try {
+      response = await browser.runtime.sendMessage(message as any);
+    } catch (error) {
+      throw new Error((error as Error).message || m.popup_worker_no_answer(), { cause: error });
+    }
+    if (!response) {
+      throw new Error(m.popup_worker_no_answer());
+    }
+    if (!response.ok) {
+      throw new Error(response.error || m.popup_request_failed());
+    }
+    return response as ResponseMap[K];
   }
 
   function setResult(text: string, kind = ""): void {
@@ -322,15 +321,15 @@
   }
 
   function openSettings(): void {
-    chrome.runtime.openOptionsPage();
+    void browser.runtime.openOptionsPage().catch(() => {});
   }
 
   function openMem2(): void {
-    if (serverUrl) chrome.tabs.create({ url: serverUrl });
+    if (serverUrl) void browser.tabs.create({ url: serverUrl }).catch(() => {});
   }
 
   function openWebSettings(): void {
-    if (serverUrl) chrome.tabs.create({ url: `${serverUrl}/account` });
+    if (serverUrl) void browser.tabs.create({ url: `${serverUrl}/account` }).catch(() => {});
   }
 
   async function run(mode: CaptureMode): Promise<void> {
@@ -449,7 +448,7 @@
   }
 
   async function init(): Promise<void> {
-    const [tab] = await chrome.tabs.query({
+    const [tab] = await browser.tabs.query({
       active: true,
       currentWindow: true,
     });

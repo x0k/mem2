@@ -58,7 +58,7 @@ export function decisionUrl(page: { url?: string } | null | undefined): string {
 
 async function readCache(): Promise<Record<string, CacheEntry>> {
   try {
-    const stored = await chrome.storage.session.get(CACHE_KEY);
+    const stored = await browser.storage.session.get(CACHE_KEY);
     const value = stored[CACHE_KEY];
     if (value && typeof value === "object") {
       return value as Record<string, CacheEntry>;
@@ -71,7 +71,7 @@ async function readCache(): Promise<Record<string, CacheEntry>> {
 
 async function writeCache(cache: Record<string, CacheEntry>): Promise<void> {
   try {
-    await chrome.storage.session.set({ [CACHE_KEY]: cache });
+    await browser.storage.session.set({ [CACHE_KEY]: cache });
   } catch (_) {
     // Fall through to memory.
   }

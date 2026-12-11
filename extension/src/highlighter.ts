@@ -9,7 +9,10 @@
 // self-contained: no imports, no module constants. Localized toolbar text
 // therefore arrives as an argument (resolved by the worker from the shared
 // ui dictionary for the stored locale) — everything the function needs is
-// either in that argument or defined in its own body.
+// either in that argument or defined in its own body. That includes the
+// toolbar's Save call below: it uses the callback-style `chrome.runtime`
+// global both browsers expose to isolated-world injected funcs, rather than
+// the promise-style `browser` namespace the extension contexts use.
 
 export interface HighlighterStrings {
   locale: string;

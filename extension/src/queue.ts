@@ -6,7 +6,7 @@
 // server may already have accepted. The worker drains the queue on an alarm and
 // on startup; the popup can drain it on demand.
 //
-// Items live in chrome.storage.local, not session storage: a queued page must
+// Items live in browser.storage.local, not session storage: a queued page must
 // survive a browser restart. The queue is capped so a broken server cannot grow
 // storage forever.
 
@@ -21,7 +21,7 @@ export const MAX_ATTEMPTS = 12;
 
 const BASE_DELAY_MS = 30_000;
 const MAX_DELAY_MS = 6 * 60 * 60 * 1000;
-// A long outage should not turn chrome.storage.local into a page archive. The
+// A long outage should not turn browser.storage.local into a page archive. The
 // newest items win; older ones are dropped.
 const MAX_BYTES = 32 * 1024 * 1024;
 
@@ -68,7 +68,7 @@ function isItem(value: unknown): value is QueueItem {
 /// extension on every load.
 export async function readQueue(): Promise<QueueItem[]> {
   try {
-    const stored = await chrome.storage.local.get(QUEUE_KEY);
+    const stored = await browser.storage.local.get(QUEUE_KEY);
     const items = stored[QUEUE_KEY];
     return Array.isArray(items) ? items.filter(isItem) : [];
   } catch (_) {
@@ -77,7 +77,7 @@ export async function readQueue(): Promise<QueueItem[]> {
 }
 
 async function writeQueue(items: QueueItem[]): Promise<void> {
-  await chrome.storage.local.set({ [QUEUE_KEY]: fit(items) });
+  await browser.storage.local.set({ [QUEUE_KEY]: fit(items) });
 }
 
 /// A page capture is identified by its canonical URL (sent as `external_id`), a
@@ -189,12 +189,12 @@ export async function queueInfo(): Promise<QueueInfo> {
 /// One alarm for the next due item, not a permanent once-a-minute wakeup. On a
 /// low-end machine an idle extension should cost nothing.
 export async function scheduleAlarm(items: QueueItem[]): Promise<void> {
-  if (!chrome.alarms) return;
+  if (!browser.alarms) return;
   // A rejected key pauses the outbox. Clearing the alarm here is what stops the
   // next retry from waking the worker in a loop.
   if (await readAuthBlock()) {
     try {
-      await chrome.alarms.clear(QUEUE_ALARM);
+      await browser.alarms.clear(QUEUE_ALARM);
     } catch (_) {
       // Best effort; the drain still refuses to run while the block is set.
     }
@@ -205,10 +205,10 @@ export async function scheduleAlarm(items: QueueItem[]): Promise<void> {
     : Infinity;
   try {
     if (!Number.isFinite(nextAt)) {
-      await chrome.alarms.clear(QUEUE_ALARM);
+      await browser.alarms.clear(QUEUE_ALARM);
       return;
     }
-    await chrome.alarms.create(QUEUE_ALARM, {
+    await browser.alarms.create(QUEUE_ALARM, {
       when: Math.max(Date.now() + 1_000, nextAt),
     });
   } catch (_) {

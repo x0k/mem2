@@ -18,7 +18,7 @@
   <h2>{m.about_permissions_heading()}</h2>
   <p>
     {m.about_privacy_before_capture()}<strong>Capture</strong
-    >{m.about_privacy_between_capture_code()}<code>chrome.storage.local</code
+    >{m.about_privacy_between_capture_code()}<code>browser.storage.local</code
     >{m.about_privacy_after_code()}
   </p>
 

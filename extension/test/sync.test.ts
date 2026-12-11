@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store: Record<string, unknown> = {};
 
-vi.stubGlobal("chrome", {
+vi.stubGlobal("browser", {
   storage: {
     local: {
       get: async (key: string) => ({ [key]: store[key] }),
@@ -44,7 +44,7 @@ function settings() {
 beforeEach(() => {
   for (const key of Object.keys(store)) delete store[key];
   vi.unstubAllGlobals();
-  vi.stubGlobal("chrome", {
+  vi.stubGlobal("browser", {
     storage: {
       local: {
         get: async (key: string) => ({ [key]: store[key] }),

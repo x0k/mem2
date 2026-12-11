@@ -31,7 +31,7 @@ export async function readDocument(
   let url = String(knownUrl || "");
   if (!url) {
     try {
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await browser.tabs.get(tabId);
       url = (tab && tab.url) || "";
     } catch (_) {
       // The adapter falls back to the page's own location.

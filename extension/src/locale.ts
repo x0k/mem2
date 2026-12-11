@@ -1,7 +1,7 @@
 // Extension persistence for the shared locale manager (mem2-ui).
 //
 // The locale is a per-profile display choice, like the theme: its own
-// chrome.storage.local key ("mem2.lang"), deliberately NOT part of
+// browser.storage.local key ("mem2.lang"), deliberately NOT part of
 // Settings (it is never in the server backup), so popup and options share
 // it and read it without pulling the whole settings module (and its wasm)
 // into the popup.
@@ -10,7 +10,7 @@
 // reactively driven, per the Paraglide "stay on the current document"
 // guidance for fully client-rendered extension pages:
 //   1. load() first resolves the locale the normal way — the stored
-//      chrome.storage value wins, otherwise Paraglide's strategies
+//      browser.storage value wins, otherwise Paraglide's strategies
 //      (its localStorage mirror from a previous session, then the
 //      browser's preferred language) detect it.
 //   2. load() then installs overwriteGetLocale() reading the shared
@@ -41,7 +41,7 @@ function installReactiveGetLocale(): void {
 
 async function storedLocale(): Promise<AppLocale | null> {
   try {
-    const stored = await chrome.storage.local.get(LOCALE_KEY);
+    const stored = await browser.storage.local.get(LOCALE_KEY);
     const value = stored[LOCALE_KEY];
     return isAppLocale(value) ? value : null;
   } catch {
@@ -62,7 +62,7 @@ export const extensionLocaleAdapter: LocaleAdapter = {
   },
   async save(locale: AppLocale): Promise<void> {
     try {
-      await chrome.storage.local.set({ [LOCALE_KEY]: locale });
+      await browser.storage.local.set({ [LOCALE_KEY]: locale });
     } catch {
       // A failed write leaves the applied locale session-only (mirrored
       // into Paraglide's localStorage below either way).
@@ -76,8 +76,8 @@ export const extensionLocaleAdapter: LocaleAdapter = {
       if (isAppLocale(value)) onLocale(value);
     };
     try {
-      chrome.storage.onChanged.addListener(handler);
-      return () => chrome.storage.onChanged.removeListener(handler);
+      browser.storage.onChanged.addListener(handler);
+      return () => browser.storage.onChanged.removeListener(handler);
     } catch {
       return () => {};
     }

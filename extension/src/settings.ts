@@ -858,7 +858,7 @@ export function pipelineQuality(pipeline: Pipeline): {
 }
 
 export async function getSettings(): Promise<Settings> {
-  const stored = await chrome.storage.local.get(SETTINGS_KEY);
+  const stored = await browser.storage.local.get(SETTINGS_KEY);
   const raw = (stored[SETTINGS_KEY] || {}) as Record<string, unknown>;
   const serverUrl = String(raw.serverUrl || DEFAULT_SETTINGS.serverUrl)
     .trim()
@@ -888,7 +888,7 @@ export async function getSettings(): Promise<Settings> {
 }
 
 export async function saveSettings(settings: Settings): Promise<void> {
-  await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+  await browser.storage.local.set({ [SETTINGS_KEY]: settings });
 }
 
 /// A stable, non-reversible fingerprint of a server and API key. It remembers
@@ -912,7 +912,7 @@ export async function keyFingerprint(key: string, serverUrl: string): Promise<st
 
 export async function readAuthBlock(): Promise<AuthBlock | null> {
   try {
-    const stored = await chrome.storage.local.get(AUTH_BLOCK_KEY);
+    const stored = await browser.storage.local.get(AUTH_BLOCK_KEY);
     const block = stored[AUTH_BLOCK_KEY];
     if (!block || typeof block !== "object") return null;
     const value = block as Record<string, unknown>;
@@ -930,7 +930,7 @@ export async function readAuthBlock(): Promise<AuthBlock | null> {
 /// stops retrying until the key changes, so a revoked key cannot spin.
 export async function blockAuth(key: string, serverUrl: string, message: string): Promise<void> {
   try {
-    await chrome.storage.local.set({
+    await browser.storage.local.set({
       [AUTH_BLOCK_KEY]: {
         fingerprint: await keyFingerprint(key, serverUrl),
         message: String(message || "").slice(0, 240),
@@ -944,7 +944,7 @@ export async function blockAuth(key: string, serverUrl: string, message: string)
 
 export async function clearAuthBlock(): Promise<void> {
   try {
-    await chrome.storage.local.remove(AUTH_BLOCK_KEY);
+    await browser.storage.local.remove(AUTH_BLOCK_KEY);
   } catch (_) {
     // Best effort: a stale block clears on the next key change.
   }
@@ -1047,7 +1047,7 @@ export function matchingPattern(list: string[], url: string): string | null {
   return null;
 }
 
-// chrome.storage.session clears when the browser closes, which is exactly the
+// browser.storage.session clears when the browser closes, which is exactly the
 // lifetime we want for "already captured in this session".
 const memorySeen = new Map<string, number>();
 
@@ -1068,7 +1068,7 @@ function serializeSeenWrite<T>(task: () => Promise<T>): Promise<T> {
 
 async function readSeen(): Promise<Record<string, number>> {
   try {
-    const stored = await chrome.storage.session.get(SEEN_KEY);
+    const stored = await browser.storage.session.get(SEEN_KEY);
     const value = stored[SEEN_KEY];
     if (value && typeof value === "object") {
       return value as Record<string, number>;
@@ -1081,7 +1081,7 @@ async function readSeen(): Promise<Record<string, number>> {
 
 async function writeSeen(seen: Record<string, number>): Promise<void> {
   try {
-    await chrome.storage.session.set({ [SEEN_KEY]: seen });
+    await browser.storage.session.set({ [SEEN_KEY]: seen });
   } catch (_) {
     // Fall through to memory.
   }
@@ -1157,7 +1157,7 @@ function serializeSkipWrite<T>(task: () => Promise<T>): Promise<T> {
 
 async function readSkips(): Promise<Record<string, SkipEntry>> {
   try {
-    const stored = await chrome.storage.session.get(SKIP_KEY);
+    const stored = await browser.storage.session.get(SKIP_KEY);
     const value = stored[SKIP_KEY];
     if (value && typeof value === "object") {
       return value as Record<string, SkipEntry>;
@@ -1170,7 +1170,7 @@ async function readSkips(): Promise<Record<string, SkipEntry>> {
 
 async function writeSkips(skips: Record<string, SkipEntry>): Promise<void> {
   try {
-    await chrome.storage.session.set({ [SKIP_KEY]: skips });
+    await browser.storage.session.set({ [SKIP_KEY]: skips });
   } catch (_) {
     // Fall through to memory.
   }
@@ -1215,7 +1215,7 @@ export async function clearSkipped(url: string): Promise<void> {
 
 export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> {
   try {
-    await chrome.storage.local.set({
+    await browser.storage.local.set({
       [LAST_KEY]: { ...entry, at: Date.now() },
     });
   } catch (_) {
@@ -1225,7 +1225,7 @@ export async function recordLast(entry: Omit<LastCapture, "at">): Promise<void> 
 
 export async function readLast(): Promise<LastCapture | null> {
   try {
-    const stored = await chrome.storage.local.get(LAST_KEY);
+    const stored = await browser.storage.local.get(LAST_KEY);
     const last = stored[LAST_KEY];
     return last && typeof last === "object" ? (last as LastCapture) : null;
   } catch (_) {
