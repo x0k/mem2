@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import { Button, LanguageToggle, ThemeToggle, Toast } from "mem2-ui";
+  import { Button, LanguageToggle, Tabs, ThemeToggle, Toast } from "mem2-ui";
   import { onMount } from "svelte";
 
   import { icons, type UiIcon } from "./icons";
@@ -186,15 +186,6 @@
     if (typeof history !== "undefined") {
       history.replaceState(null, "", `#${next}`);
     }
-  }
-
-  function onTabKey(event: KeyboardEvent, index: number): void {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    event.preventDefault();
-    const direction = event.key === "ArrowRight" ? 1 : -1;
-    const next = tabs[(index + direction + tabs.length) % tabs.length];
-    selectTab(next.id);
-    document.getElementById(`tab-${next.id}`)?.focus();
   }
 
   function markConnectionDirty(): void {
@@ -708,31 +699,18 @@
 </header>
 
 <div class="options-shell">
-  <div class="tabs" role="tablist" aria-label={m.options_settings_sections_aria()}>
-    {#each tabs as entry, index (entry.id)}
-      {const TabIcon = $derived(entry.icon)}
-      <button
-        id={`tab-${entry.id}`}
-        class:active={tab === entry.id}
-        type="button"
-        role="tab"
-        aria-selected={tab === entry.id}
-        aria-controls={`panel-${entry.id}`}
-        tabindex={tab === entry.id ? 0 : -1}
-        onclick={() => selectTab(entry.id)}
-        onkeydown={(event) => onTabKey(event, index)}
-      >
-        <TabIcon class="icon-sm" aria-hidden="true" />
-        <span>{entry.label}</span>
-      </button>
-    {/each}
-  </div>
+  <Tabs
+    id="options"
+    ariaLabel={m.options_settings_sections_aria()}
+    options={tabs.map((entry) => ({ value: entry.id, label: entry.label, icon: entry.icon }))}
+    bind:value={() => tab, (next) => selectTab(next)}
+  />
 
   <main class="panels">
     <div
-      id="panel-connection"
+      id="options-panel-connection"
       role="tabpanel"
-      aria-labelledby="tab-connection"
+      aria-labelledby="options-tab-connection"
       class="panel"
       hidden={tab !== "connection"}
     >
@@ -749,9 +727,9 @@
       />
     </div>
     <div
-      id="panel-capture"
+      id="options-panel-capture"
       role="tabpanel"
-      aria-labelledby="tab-capture"
+      aria-labelledby="options-tab-capture"
       class="panel"
       hidden={tab !== "capture"}
     >
@@ -771,9 +749,9 @@
       />
     </div>
     <div
-      id="panel-backup"
+      id="options-panel-backup"
       role="tabpanel"
-      aria-labelledby="tab-backup"
+      aria-labelledby="options-tab-backup"
       class="panel"
       hidden={tab !== "backup"}
     >
@@ -788,9 +766,9 @@
       />
     </div>
     <div
-      id="panel-about"
+      id="options-panel-about"
       role="tabpanel"
-      aria-labelledby="tab-about"
+      aria-labelledby="options-tab-about"
       class="panel"
       hidden={tab !== "about"}
     >
@@ -860,40 +838,6 @@
     padding: 0 24px 56px;
   }
 
-  .tabs {
-    display: flex;
-    gap: 2px;
-    margin-bottom: 22px;
-    border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-  }
-
-  .tabs button {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 12px 14px;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
-    background: transparent;
-    color: var(--dim);
-    font-size: 13px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-
-  .tabs button:hover {
-    background: color-mix(in srgb, var(--accent) 9%, transparent);
-    color: var(--fg);
-    filter: none;
-  }
-
-  .tabs button.active {
-    border-bottom-color: var(--accent);
-    color: var(--fg);
-  }
-
   .panels {
     display: block;
     padding: 0;
@@ -925,16 +869,6 @@
     .options-shell {
       padding-left: 16px;
       padding-right: 16px;
-    }
-  }
-
-  @media (max-width: 560px) {
-    .tabs button span {
-      display: none;
-    }
-
-    .tabs button {
-      padding: 12px 16px;
     }
   }
 </style>
