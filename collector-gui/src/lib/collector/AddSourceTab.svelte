@@ -16,7 +16,7 @@
   import Youtube from "~icons/lucide/youtube";
 
   import { getApp } from "../store.svelte";
-  import type { SourceConfig } from "../tauri";
+  import type { SourceConfig, SourceKind } from "../tauri";
   import BusyLabel from "./BusyLabel.svelte";
   import CheckResultsList from "./CheckResultsList.svelte";
   import DisclosureButton from "./DisclosureButton.svelte";
@@ -40,7 +40,7 @@
     icon: UiIcon;
     title: string;
     description: string;
-    type: string;
+    type: SourceKind;
     name: string;
     interval: number;
   }

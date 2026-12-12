@@ -19,15 +19,15 @@
     clientCreateDocument,
     pickDirectory,
     pickFile,
+    SOURCE_TYPES,
     type CaptureInput,
     type CaptureResult,
     type SourceOutcome,
+    type SourceType,
   } from "../../lib/tauri";
 
   const app = getApp();
 
-  const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
-  type SourceTypeOption = (typeof SOURCE_TYPES)[number];
   type CaptureMode = "text" | "file";
   type FileCaptureResult =
     | { path: string; ok: true; outcome: SourceOutcome }
@@ -41,7 +41,7 @@
   let mode = $state<CaptureMode>(page.url.searchParams.get("mode") === "file" ? "file" : "text");
   let title = $state("");
   let url = $state("");
-  let sourceType = $state<SourceTypeOption>("note");
+  let sourceType = $state<SourceType>("note");
   let externalId = $state("");
   let body = $state("");
   // Generated once per form session; kept stable across retries so resubmitting
@@ -298,8 +298,8 @@
               </Field>
               <Field label="Source type" hint="What kind of memory this is.">
                 <select bind:value={sourceType} aria-label="Source type">
-                  {#each SOURCE_TYPES as source (source)}
-                    <option value={source}>{source}</option>
+                  {#each SOURCE_TYPES as source (source.value)}
+                    <option value={source.value}>{source.label}</option>
                   {/each}
                 </select>
               </Field>

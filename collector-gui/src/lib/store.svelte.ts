@@ -202,6 +202,10 @@ export function createAppStore() {
     const [cfgRes, text] = await Promise.all([fetchConfig(), fetchConfigText()]);
     config = normalizeConfig(cfgRes.config ?? {});
     yamlText = text;
+    // Keep setup state in sync like the initial load does, so a reload
+    // that changes the server URL updates the wizard/check state too.
+    needsConnectionSetup = !connectionConfigured(config);
+    seedServerDraft();
     markClean();
   }
 
@@ -260,15 +264,24 @@ export function createAppStore() {
     onFailure: (failure) => recordFailure(failure),
   });
 
+  // Adopt a freshly saved config: normalize, refresh the YAML text
+  // from disk, reset the clean snapshot. Shared by every save path.
+  async function adoptSavedConfig(
+    saved: CollectorConfig | null | undefined,
+    fallback: CollectorConfig | null,
+  ): Promise<void> {
+    config = normalizeConfig(saved ?? fallback ?? ({} as CollectorConfig));
+    yamlText = await fetchConfigText();
+    markClean();
+  }
+
   const saveSettingsTask = createTask({
     timeoutMs: 120_000,
     execute: async (_signal: AbortSignal) => {
       const current = config;
       if (!current) return;
       const res = await saveConfig(current);
-      config = normalizeConfig(res.config ?? current);
-      yamlText = await fetchConfigText();
-      markClean();
+      await adoptSavedConfig(res.config, current);
     },
     onSuccess: () => {
       if (connectionConfigured(config)) needsConnectionSetup = false;
@@ -281,9 +294,7 @@ export function createAppStore() {
     timeoutMs: 120_000,
     execute: async (_signal: AbortSignal) => {
       const res = await saveConfigText(yamlText);
-      config = normalizeConfig(res.config ?? {});
-      yamlText = await fetchConfigText();
-      markClean();
+      await adoptSavedConfig(res.config, config);
     },
     onSuccess: () => {
       if (connectionConfigured(config)) needsConnectionSetup = false;
@@ -404,9 +415,7 @@ export function createAppStore() {
       cfg.sources ??= [];
       cfg.sources.push(source);
       const res = await saveConfig(cfg);
-      config = normalizeConfig(res.config ?? cfg);
-      yamlText = await fetchConfigText();
-      markClean();
+      await adoptSavedConfig(res.config, cfg);
       return true;
     },
     onSuccess: (_result, _source, mode) => {
@@ -491,6 +500,10 @@ export function createAppStore() {
           appendLog(`poll-started: ${message.source}`);
         } else {
           appendLog(`poll-finished: ${message.source}: ${statsSummary(message.stats)}`);
+          // A daemon poll finished: its outcome supersedes any earlier
+          // manual run for that source (the stats were just upserted),
+          // so drop the manual-run result instead of shadowing polls.
+          runQuery.clear();
           upsertPollOutcome({ source: message.source, stats: message.stats });
           lastCollectionAt[message.source] = Date.now();
         }
@@ -515,24 +528,42 @@ export function createAppStore() {
 
   // ---------------------------------------------------------------------------
   // Busy derivation: the label of the first processing action in
-  // priority order (see BUSY_LABELS below). Background queries (initial
+  // priority order (see busyEntries below). Background queries (initial
   // load, daemon polling) are deliberately absent — they never count
   // as busy. `autostartTask` is scanned too but has no label (its
   // checkbox stays enabled while toggling). `finishWizardTask` is
   // included so the wizard's save/start spinner keeps working.
   // ---------------------------------------------------------------------------
 
-  const busyTasks = [
-    checkQuery,
-    runQuery,
-    saveSettingsTask,
-    saveYamlTask,
-    reloadTask,
-    startTask,
-    stopTask,
-    autostartTask,
-    finishWizardTask,
-    browseTask,
+  // Each entry pairs a task with its label (or a label function of its
+  // typed run args via `matches()` narrowing) at registration — no
+  // identity maps or state casts. Order is priority order.
+  const busyEntries: {
+    task: { readonly isProcessing: boolean };
+    label: () => string | null;
+  }[] = [
+    { task: checkQuery, label: () => "Checking connection" },
+    {
+      task: runQuery,
+      label: () =>
+        runQuery.matches("processing") && runQuery.state.args[0] === "dry-run"
+          ? "Previewing"
+          : "Collecting now",
+    },
+    { task: saveSettingsTask, label: () => "Saving settings" },
+    { task: saveYamlTask, label: () => "Saving YAML" },
+    { task: reloadTask, label: () => "Reloading config" },
+    { task: startTask, label: () => "Turning on collecting" },
+    { task: stopTask, label: () => "Pausing collecting" },
+    { task: autostartTask, label: () => null },
+    {
+      task: finishWizardTask,
+      label: () =>
+        finishWizardTask.matches("processing") && finishWizardTask.state.args[1] === "start"
+          ? "Turning on collecting"
+          : "Saving source",
+    },
+    { task: browseTask, label: () => "Browsing" },
   ];
 
   const lastCheckOk = $derived(
@@ -549,36 +580,10 @@ export function createAppStore() {
   // so nothing fires before config load or behind the first-run modal.
   const connectionReady = $derived(config !== null && !needsConnectionSetup);
 
-  // Busy label per action task, derived from task identity (and, for
-  // the multi-mode run/finish tasks, from their mode argument).
-  // `autostartTask` is deliberately absent: it never had a busy label.
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- constant lookup, never mutated
-  const BUSY_LABELS = new Map<object, string>([
-    [checkQuery, "Checking connection"],
-    [saveSettingsTask, "Saving settings"],
-    [saveYamlTask, "Saving YAML"],
-    [reloadTask, "Reloading config"],
-    [startTask, "Turning on collecting"],
-    [stopTask, "Pausing collecting"],
-    [browseTask, "Browsing"],
-  ]);
-
-  function busyLabel(task: (typeof busyTasks)[number]): string | null {
-    if (task === runQuery) {
-      const mode = (task.state as unknown as { args?: unknown[] }).args?.[0];
-      return mode === "dry-run" ? "Previewing" : "Collecting now";
-    }
-    if (task === finishWizardTask) {
-      const mode = (task.state as unknown as { args?: unknown[] }).args?.[1];
-      return mode === "start" ? "Turning on collecting" : "Saving source";
-    }
-    return BUSY_LABELS.get(task) ?? null;
-  }
-
   function activeBusyLabel(): string | null {
-    for (const task of busyTasks) {
-      if (!task.isProcessing) continue;
-      const label = busyLabel(task);
+    for (const entry of busyEntries) {
+      if (!entry.task.isProcessing) continue;
+      const label = entry.label();
       if (label) return label;
     }
     return null;

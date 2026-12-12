@@ -22,7 +22,7 @@
   import Shapes from "~icons/lucide/shapes";
   import Tags from "~icons/lucide/tags";
 
-  import DocumentCard, { type DocumentCardData } from "../../../lib/DocumentCard.svelte";
+  import DocumentCard, { hitToCard } from "../../../lib/DocumentCard.svelte";
   import { failureMessage, getApp } from "../../../lib/store.svelte";
   import {
     clientDeleteDocument,
@@ -68,22 +68,6 @@
     durability: Hourglass,
     language: Languages,
   };
-  function hitToCard(hit: Hit): DocumentCardData {
-    return {
-      id: hit.document_id,
-      title: hit.title,
-      snippet: hit.snippet,
-      summary: hit.summary,
-      sourceType: hit.source_type,
-      domain: hit.domain,
-      url: hit.url,
-      capturedAt: hit.captured_at,
-      categories: hit.categories ?? [],
-      matched: hit.matched,
-      score: hit.score,
-      distance: hit.distance,
-    };
-  }
 
   interface DocResult {
     documentId: string;

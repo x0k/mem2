@@ -64,9 +64,11 @@ export interface RuleConfig {
   source_type?: string | null;
 }
 
+export type SourceKind = "folder" | "maildir" | "rss" | "imap" | "youtube_takeout" | "youtube_api";
+
 export interface SourceConfig {
   name?: string | null;
-  type: string;
+  type: SourceKind;
   path?: string | null;
   url?: string | null;
   host?: string | null;
@@ -266,6 +268,14 @@ export interface CategoriesResponse {
 
 export type SourceType = "note" | "web" | "video" | "document" | "other";
 
+export const SOURCE_TYPES: { value: SourceType; label: string }[] = [
+  { value: "note", label: "Note" },
+  { value: "web", label: "Web" },
+  { value: "video", label: "Video" },
+  { value: "document", label: "Document" },
+  { value: "other", label: "Other" },
+];
+
 export interface DocumentSummary {
   id: string;
   seq: number;
@@ -335,6 +345,13 @@ export interface DeletedResponse {
   deleted: number;
 }
 
+export interface CaptureQuality {
+  chars?: number | null;
+  link_density?: number | null;
+  paragraphs?: number | null;
+  root?: string | null;
+}
+
 export interface CaptureInput {
   body: string;
   title?: string | null;
@@ -342,6 +359,8 @@ export interface CaptureInput {
   external_id?: string | null;
   idempotency_key?: string | null;
   source_type?: string | null;
+  processing?: "prose" | "verbatim" | null;
+  quality?: CaptureQuality | null;
 }
 
 export interface CaptureResult {
@@ -361,6 +380,8 @@ export interface DocumentFilters {
   domain?: string;
   since?: string;
   until?: string;
+  external_id?: string;
+  url?: string;
   /** Required `kind:label` categories (repeatable). */
   category?: string[];
 }

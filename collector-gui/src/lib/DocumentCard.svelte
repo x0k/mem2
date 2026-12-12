@@ -4,6 +4,24 @@
   /** Unified view-model for a document row, whether from a document list
    * summary or a search/related hit. Field names are camelCase; parents
    * build one of these per row and spread it as props. */
+  /** Build a card view-model from a search/related hit. */
+  export function hitToCard(hit: Hit): DocumentCardData {
+    return {
+      id: hit.document_id,
+      title: hit.title,
+      snippet: hit.snippet,
+      summary: hit.summary,
+      sourceType: hit.source_type,
+      domain: hit.domain,
+      url: hit.url,
+      capturedAt: hit.captured_at,
+      categories: hit.categories ?? [],
+      matched: hit.matched,
+      score: hit.score,
+      distance: hit.distance,
+    };
+  }
+
   export interface DocumentCardData {
     id: string;
     title: string | null;
@@ -28,6 +46,7 @@
 
   import Highlight from "./Highlight.svelte";
   import { sourceIcon } from "./source-icons";
+  import { SOURCE_TYPES } from "./tauri";
 
   interface Props extends DocumentCardData {
     /** Terms to mark in the title and snippet (search results). */
@@ -81,6 +100,9 @@
           : null,
   );
   let SourceIcon = $derived(sourceIcon(sourceType));
+  const sourceLabel = $derived(
+    SOURCE_TYPES.find((t) => t.value === sourceType)?.label ?? sourceType,
+  );
 
   function categorySelected(category: Category): boolean {
     return selectedCategories.some(
@@ -94,8 +116,8 @@
 >
   <span
     role="img"
-    aria-label={sourceType}
-    title={sourceType}
+    aria-label={sourceLabel}
+    title={sourceLabel}
     class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
   >
     <SourceIcon class="size-4" />
@@ -126,7 +148,7 @@
     <div
       class="border-line/60 relative z-10 mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs"
     >
-      <Badge>{sourceType}</Badge>
+      <Badge>{sourceLabel}</Badge>
       {#if matchedLabel}
         <Badge
           variant="accent"

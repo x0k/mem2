@@ -17,23 +17,21 @@
   import X from "~icons/lucide/x";
 
   import { gotoAddSource } from "../lib/collector/tab";
-  import DocumentCard, { type DocumentCardData } from "../lib/DocumentCard.svelte";
+  import DocumentCard, { hitToCard, type DocumentCardData } from "../lib/DocumentCard.svelte";
   import { failureMessage, getApp } from "../lib/store.svelte";
   import {
     clientListCategories,
     clientListDocuments,
     clientSearch,
+    SOURCE_TYPES,
     type Category,
     type CategoryKind,
     type DocumentFilters,
     type DocumentSummary,
-    type Hit,
   } from "../lib/tauri";
 
   const app = getApp();
   const PAGE_SIZE = 20;
-
-  const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
 
   type SearchMode = "hybrid" | "text" | "semantic";
   const SEARCH_MODES: { value: SearchMode; label: string }[] = [
@@ -131,22 +129,6 @@
   });
   const requestKey = $derived(request.key);
 
-  function hitToCard(hit: Hit): DocumentCardData {
-    return {
-      id: hit.document_id,
-      title: hit.title,
-      snippet: hit.snippet,
-      summary: hit.summary,
-      sourceType: hit.source_type,
-      domain: hit.domain,
-      url: hit.url,
-      capturedAt: hit.captured_at,
-      categories: hit.categories ?? [],
-      matched: hit.matched,
-      score: hit.score,
-      distance: hit.distance,
-    };
-  }
   function documentToCard(doc: DocumentSummary): DocumentCardData {
     return {
       id: doc.id,
@@ -395,8 +377,8 @@
           <Field label="Type">
             <select bind:value={sourceType} aria-label="Type">
               <option value="">Any</option>
-              {#each SOURCE_TYPES as source (source)}
-                <option value={source}>{source}</option>
+              {#each SOURCE_TYPES as source (source.value)}
+                <option value={source.value}>{source.label}</option>
               {/each}
             </select>
           </Field>
