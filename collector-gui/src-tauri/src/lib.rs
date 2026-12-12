@@ -161,6 +161,10 @@ fn redacted_config_value(config: &Config) -> Value {
     let mut value = serde_json::to_value(config).expect("config serializes");
     if let Some(server) = value.get_mut("server").and_then(Value::as_object_mut) {
         redact_literal(server, "token", "__tokenLiteralSet");
+        server.insert(
+            "__keyringTokenSet".to_string(),
+            Value::Bool(mem2_collect::config::keyring_has_token()),
+        );
     }
     if let Some(sources) = value.get_mut("sources").and_then(Value::as_array_mut) {
         for source in sources.iter_mut().filter_map(Value::as_object_mut) {
@@ -341,17 +345,69 @@ async fn save_config_text(
     get_config(state).await
 }
 
+/// Resolve a form draft into a fully loaded config for checking, without
+/// writing it to disk: flags stripped and secrets the form never saw
+/// restored from the file on disk (mirroring `save_config`), then the
+/// saveable YAML is re-loaded so `*_env` references resolve again. This
+/// lets test buttons check the values on screen — including before a
+/// config file exists at all (first-run wizard) — without persisting edits.
+fn loaded_from_draft(value: Value, config_path: &Path) -> CmdResult<mem2_collect::config::Loaded> {
+    let mut value = value;
+    let had_token_flag = value
+        .get("server")
+        .and_then(|s| s.get("__tokenLiteralSet"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    strip_dunder_flags(&mut value);
+    let mut incoming: Config =
+        serde_json::from_value(value).map_err(|e| format!("invalid config from form: {e}"))?;
+    if let Ok(text) = std::fs::read_to_string(config_path)
+        && let Ok(existing) = Config::parse_unresolved(&text)
+    {
+        if had_token_flag && incoming.server.token.is_none() {
+            incoming.server.token = existing.server.token.clone();
+        }
+        restore_redacted_secrets(&mut incoming, &existing);
+    }
+    let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
+    Config::load_from_str(&yaml, config_path).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn run_check(
     state: tauri::State<'_, AppState>,
+    config: Option<Value>,
 ) -> CmdResult<Vec<mem2_collect::service::CheckResult>> {
-    require_config_file(state.inner.as_ref())?;
+    if config.is_none() {
+        require_config_file(state.inner.as_ref())?;
+    }
     let path = state.config_path.clone();
-    let loaded = tauri::async_runtime::spawn_blocking(move || Config::load(&path))
-        .await
-        .map_err(|e| format!("{e:#}"))?
-        .map_err(|e| format!("{e:#}"))?;
+    let loaded = tauri::async_runtime::spawn_blocking(move || match config {
+        Some(value) => loaded_from_draft(value, &path),
+        None => Config::load(&path).map_err(|e| format!("{e:#}")),
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     Ok(CollectorService::run_checks(&loaded).await)
+}
+
+/// Store (or, with an empty key, delete) the server API key in the OS
+/// keyring. The value never touches the config file; config loads fall
+/// back to the keyring entry (see `load_from_str`), so it takes effect
+/// on the next check/run without restarting the app or the daemon.
+#[tauri::command]
+async fn set_server_api_key(key: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = key.trim();
+        if key.is_empty() {
+            mem2_collect::config::keyring_delete_token()
+        } else {
+            mem2_collect::config::keyring_set_token(key)
+        }
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))?
 }
 
 #[tauri::command]
@@ -874,6 +930,7 @@ pub fn run() {
             get_config_text,
             save_config_text,
             run_check,
+            set_server_api_key,
             run_once,
             capture_path,
             source_previews,

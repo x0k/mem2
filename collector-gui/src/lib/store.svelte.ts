@@ -35,6 +35,7 @@ import {
   saveConfig,
   saveConfigText,
   setAutostart,
+  setServerApiKey,
   startDaemon,
   stopDaemon,
   subscribeLogs,
@@ -74,6 +75,10 @@ function normalizeConfig(cfg: CollectorConfig): CollectorConfig {
   if (!root.tools.commands || typeof root.tools.commands !== "object") root.tools.commands = {};
   if (!root.tools.stt || typeof root.tools.stt !== "object") root.tools.stt = {};
   if (!Array.isArray(root.sources)) root.sources = [];
+  // Canonicalize the backend default (collector `unwrap_or(300)`) so the
+  // form state has one representation of "5 minutes" — otherwise an unset
+  // field (null) and an explicit 300 compare dirty against each other.
+  root.interval_secs ??= 300;
   for (const src of root.sources) {
     if (!src || typeof src !== "object") continue;
     src.type ??= "folder";
@@ -94,7 +99,7 @@ export function createAppStore() {
   // and the backend validates it again on save.
   let config = $state<CollectorConfig | null>(null);
   let yamlText = $state("");
-  let serverDraft = $state({ url: "", token_env: "" });
+  let serverDraft = $state({ url: "", api_key: "" });
   // Success/failure presentation derives from settlement recency:
   // onSuccess/onFailure stamp a monotonic sequence number into these
   // two records and the `notice`/`error` getters compare them.
@@ -180,7 +185,7 @@ export function createAppStore() {
     if (!config) return;
     serverDraft = {
       url: connectionConfigured(config) ? (config.server?.url ?? "") : "http://127.0.0.1:8799",
-      token_env: config.server?.token_env ?? "MEM2_API_KEY",
+      api_key: "",
     };
     checkQuery.clear();
     checkQuery.current = undefined;
@@ -190,7 +195,10 @@ export function createAppStore() {
     if (!config) return;
     config.server ??= {};
     config.server.url = serverDraft.url;
-    config.server.token_env = serverDraft.token_env;
+    // A typed key is persisted to the keyring by the async actions; clear
+    // token_env so loads fall through to it instead of hard-failing on a
+    // possibly-unset env var. Blank keeps the config's existing setting.
+    if (serverDraft.api_key.trim()) config.server.token_env = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -207,24 +215,15 @@ export function createAppStore() {
   // status) and exposed through the returned getters.
   // ---------------------------------------------------------------------------
 
-  // One query for both connection checks: "plain" is the overview check,
-  // "save-first" is the wizard test (the caller has already applied the
-  // server draft, as before). Both modes share the same success strings.
+  // One query for both connection checks: "plain" re-reads the saved
+  // file (overview check); "draft" checks the in-memory edits without
+  // saving — Settings edits bind `config` directly, and the wizard
+  // applies its server draft first. Both modes share the success strings.
   const checkQuery = createQuery({
     timeoutMs: 120_000,
     combinator: waitPrevious,
-    execute: async (_signal: AbortSignal, mode: "plain" | "save-first") => {
-      if (mode === "save-first") {
-        const current = config;
-        if (!current) return runCheck();
-        const res = await saveConfig(current);
-        configExists = true;
-        config = normalizeConfig(res.config ?? current);
-        yamlText = await fetchConfigText();
-        markClean();
-        // Deliberately do not clear needsConnectionSetup here: in the
-        // first-run modal it stays up until the user explicitly continues.
-      }
+    execute: async (_signal: AbortSignal, mode: "plain" | "draft") => {
+      if (mode === "draft" && config) return runCheck(config);
       return runCheck();
     },
     onSuccess: (result) => {
@@ -573,11 +572,11 @@ export function createAppStore() {
     checkQuery.run("plain");
   }
 
-  // Settings edits bind cfg.server directly, so save-first persists the
-  // current edits and then checks — unlike wizardTestConnection, there
-  // is no server draft to apply first.
-  function checkConnectionSaved(): void {
-    checkQuery.run("save-first");
+  // Settings edits bind cfg.server directly, so the draft check sends
+  // the current edits to the backend without persisting them — unlike
+  // wizardTestConnection, there is no server draft to apply first.
+  function checkConnectionDraft(): void {
+    checkQuery.run("draft");
   }
 
   function doRunOnce(dry: boolean): void {
@@ -657,6 +656,7 @@ export function createAppStore() {
   async function completeConnectionSetup(): Promise<boolean> {
     if (!config || !serverDraft.url.trim()) return false;
     applyServerDraft();
+    if (!(await persistDraftApiKey())) return false;
     try {
       await saveSettingsTask.runAsync();
     } catch {
@@ -670,9 +670,45 @@ export function createAppStore() {
     checkQuery.current = undefined;
   }
 
-  function wizardTestConnection(): void {
+  // Store a typed wizard key in the OS keyring and clear the draft field;
+  // blank keeps whatever the config/env already resolves to.
+  async function persistDraftApiKey(): Promise<boolean> {
+    const key = serverDraft.api_key.trim();
+    if (!key) return true;
+    try {
+      await setServerApiKey(key);
+      serverDraft.api_key = "";
+      return true;
+    } catch {
+      recordLocalError(
+        "Could not store the API key in the OS keyring. It was not saved or tested.",
+      );
+      return false;
+    }
+  }
+
+  // Settings counterpart: store a typed key, then clear token_env in the
+  // in-memory config so the following save persists the switch to keyring
+  // resolution. Returns false when the keyring write failed (already
+  // reported); the caller should not save then.
+  async function setServerApiKeyValue(key: string): Promise<boolean> {
+    try {
+      await setServerApiKey(key);
+    } catch {
+      recordLocalError("Could not store the API key in the OS keyring. It was not saved.");
+      return false;
+    }
+    if (config) {
+      config.server ??= {};
+      config.server.token_env = null;
+    }
+    return true;
+  }
+
+  async function wizardTestConnection(): Promise<void> {
     applyServerDraft();
-    checkQuery.run("save-first");
+    if (!(await persistDraftApiKey())) return;
+    checkQuery.run("draft");
   }
 
   function finishWizard(
@@ -772,7 +808,8 @@ export function createAppStore() {
       return captureDrop;
     },
     doCheck,
-    checkConnectionSaved,
+    checkConnectionDraft,
+    setServerApiKeyValue,
     doSaveSettings,
     doSaveYaml,
     doReload,

@@ -98,6 +98,7 @@ export interface ServerConfig {
   token?: string | null;
   token_env?: string | null;
   __tokenLiteralSet?: boolean;
+  __keyringTokenSet?: boolean;
 }
 
 export interface SttConfig {
@@ -144,8 +145,12 @@ export async function saveConfigText(text: string): Promise<{ config: CollectorC
   return invoke<{ config: CollectorConfig }>("save_config_text", { text });
 }
 
-export async function runCheck(): Promise<CheckResult[]> {
-  return invoke<CheckResult[]>("run_check");
+export async function runCheck(config?: CollectorConfig | null): Promise<CheckResult[]> {
+  return invoke<CheckResult[]>("run_check", { config: config ?? null });
+}
+
+export async function setServerApiKey(key: string): Promise<void> {
+  return invoke("set_server_api_key", { key });
 }
 
 export async function runOnce(dryRun: boolean): Promise<SourceOutcome[]> {

@@ -30,6 +30,16 @@ const MOCK_AUTOSTART_KEY = "mem2-collect-autostart";
 
 let mockDaemonRunning = false;
 
+// In-memory stand-in for the OS keyring entry (see setServerApiKey).
+let mockKeyringKey: string | null = null;
+
+function mockConfigView(): CollectorConfig {
+  const cfg = clone(mockConfig);
+  cfg.server ??= {};
+  cfg.server.__keyringTokenSet = mockKeyringKey !== null;
+  return cfg;
+}
+
 // `?fresh=1` simulates a fresh install (no config file on disk yet) so the
 // blocking first-run connection-setup modal appears under `dev:browser`.
 const mockFresh = typeof window !== "undefined" && window.location.search.includes("fresh=1");
@@ -108,14 +118,14 @@ export async function appInfo(): Promise<AppInfo> {
 }
 
 export async function getConfig(): Promise<{ config: CollectorConfig }> {
-  return { config: clone(mockConfig) };
+  return { config: mockConfigView() };
 }
 
 export async function saveConfig(config: CollectorConfig): Promise<{ config: CollectorConfig }> {
   mockConfigExists = true;
   mockConfig = clone(config);
   mockConfigText = JSON.stringify(mockConfig, null, 2);
-  return { config: clone(mockConfig) };
+  return { config: mockConfigView() };
 }
 
 export async function getConfigText(): Promise<string> {
@@ -135,7 +145,11 @@ export async function saveConfigText(text: string): Promise<{ config: CollectorC
   return { config: clone(mockConfig) };
 }
 
-export async function runCheck(): Promise<CheckResult[]> {
+export async function setServerApiKey(key: string): Promise<void> {
+  mockKeyringKey = key.trim() ? key : null;
+}
+
+export async function runCheck(_config?: CollectorConfig | null): Promise<CheckResult[]> {
   return [
     { label: "config", ok: true, message: "mock config parsed" },
     {

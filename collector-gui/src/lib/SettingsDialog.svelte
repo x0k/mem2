@@ -2,18 +2,37 @@
   import { Alert, Badge, Button, Field, Panel, Spinner } from "mem2-ui";
   import { tick } from "svelte";
   import type { Attachment } from "svelte/attachments";
-  import Check from "~icons/lucide/check";
+  import PlugZap from "~icons/lucide/plug-zap";
   import Server from "~icons/lucide/server";
   import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
   import Wrench from "~icons/lucide/wrench";
   import X from "~icons/lucide/x";
 
+  import { INTERVAL_PRESETS, isPresetInterval } from "./collector/interval";
   import { gotoCollectorTab } from "./collector/tab";
   import { getApp } from "./store.svelte";
 
   const app = getApp();
 
   const OCR_MODES = ["", "auto", "force", "skip"];
+
+  // Explicit custom-mode state: deriving "custom" from the value alone
+  // strands the select on "Custom…" with no input when the current value
+  // happens to be a preset (choosing Custom… changes no value).
+  let intervalCustom = $state(false);
+
+  function setIntervalPreset(raw: string): void {
+    if (!app.config) return;
+    if (raw === "custom") {
+      // Mode only: entering custom editing must not change the value
+      // (interval_secs is canonicalized to a number at load).
+      intervalCustom = true;
+      return;
+    }
+    intervalCustom = false;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) app.config.interval_secs = parsed;
+  }
   const COMMAND_CAPABILITIES = [
     "extract_pdf_text",
     "ocr_image",
@@ -32,10 +51,49 @@
 
   let toolsAdvanced = $state(false);
 
+  // Typed replacement API key for the OS keyring; blank keeps the current
+  // key (keyring, literal, or env). Stored via the backend on Save and
+  // cleared here, so it never sits in the form config (whose view is
+  // redacted anyway).
+  let apiKeyInput = $state("");
+
+  const apiKeyHint = $derived.by(() => {
+    const server = app.config?.server;
+    if (server?.__keyringTokenSet)
+      return "A key is stored in your OS keyring. Type a new one to replace it — it takes effect on the next check or run, no restart needed. Leave blank to keep it.";
+    if (server?.__tokenLiteralSet)
+      return "A key is saved in the config file. Type a new one to move it into your OS keyring, or leave blank to keep it.";
+    return "Type your server API key to store it in your OS keyring (this device only, never in the config file). Or leave blank to keep using the MEM2_API_KEY environment variable.";
+  });
+
+  async function saveSettings(): Promise<void> {
+    const key = apiKeyInput.trim();
+    if (key) {
+      if (!(await app.setServerApiKeyValue(key))) return;
+      apiKeyInput = "";
+    }
+    app.doSaveSettings();
+  }
+
+  // Same keyring store first, so testing right after typing a new key
+  // checks that key (the draft check itself does not save the config).
+  async function testConnection(): Promise<void> {
+    const key = apiKeyInput.trim();
+    if (key) {
+      if (!(await app.setServerApiKeyValue(key))) return;
+      apiKeyInput = "";
+    }
+    app.checkConnectionDraft();
+  }
+
   // Deep-link focus: when Settings is opened aimed at one program
   // command, expand the Program commands section and focus its input
   // once the DOM has updated. Clearing the pending focus makes this
   // effect re-run as a no-op, so it cannot loop.
+  $effect(() => {
+    if (app.settingsOpen) intervalCustom = false;
+  });
+
   $effect(() => {
     if (!app.settingsOpen || !app.settingsFocusCommand) return;
     const name = app.settingsFocusCommand;
@@ -142,19 +200,23 @@
                 <Field label="URL" hint="Base URL of your mem2 server.">
                   <input bind:value={cfg.server.url} placeholder="http://127.0.0.1:8799" />
                 </Field>
-                <Field
-                  label="API key env var"
-                  hint="Name of the env var holding your mem2 API key, e.g. MEM2_API_KEY — the value never enters the config file."
-                >
-                  <input bind:value={cfg.server.token_env} placeholder="MEM2_API_KEY" />
+                <Field label="API key" hint={apiKeyHint}>
+                  <input
+                    type="password"
+                    autocomplete="off"
+                    bind:value={apiKeyInput}
+                    placeholder={cfg.server.__keyringTokenSet
+                      ? "Stored in keyring"
+                      : "Paste API key"}
+                  />
                 </Field>
               </div>
               <div>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   disabled={app.busy !== null}
-                  onclick={() => app.checkConnectionSaved()}
-                  ><Check class="size-4 shrink-0" aria-hidden="true" />Save and test connection</Button
+                  onclick={() => void testConnection()}
+                  ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test connection</Button
                 >
               </div>
               {#if app.checkResults.length > 0}
@@ -177,9 +239,33 @@
             <div class="grid gap-3 sm:grid-cols-2">
               <Field
                 label="Default check interval"
-                hint="How often sources without their own interval are checked. 300 means every 5 minutes — type seconds here."
+                hint="How often sources without their own interval are checked."
               >
-                <input type="number" min="1" bind:value={cfg.interval_secs} />
+                <div class="flex items-center gap-2">
+                  <select
+                    class="field w-auto shrink-0"
+                    aria-label="Default check interval"
+                    value={intervalCustom || !isPresetInterval(cfg.interval_secs)
+                      ? "custom"
+                      : String(cfg.interval_secs)}
+                    onchange={(event) => setIntervalPreset(event.currentTarget.value)}
+                  >
+                    {#each INTERVAL_PRESETS as preset (preset.value)}
+                      <option value={String(preset.value)}>{preset.label}</option>
+                    {/each}
+                    <option value="custom">Custom…</option>
+                  </select>
+                  {#if intervalCustom || !isPresetInterval(cfg.interval_secs)}
+                    <input
+                      type="number"
+                      min="1"
+                      class="field w-24"
+                      aria-label="Custom interval in seconds"
+                      bind:value={cfg.interval_secs}
+                    />
+                    <span class="text-muted text-sm">seconds</span>
+                  {/if}
+                </div>
               </Field>
             </div>
           </Panel>
@@ -274,15 +360,15 @@
       {/if}
     </div>
     <div class="border-line flex flex-wrap items-center gap-2 border-t px-6 py-4">
-      {#if app.dirty}
+      {#if app.dirty || apiKeyInput.trim()}
         <span class="text-warn text-sm font-medium">Unsaved changes</span>
       {/if}
       <span class="flex-1"></span>
       <Button variant="ghost" onclick={() => app.closeSettings()}>Close</Button>
       <Button
         variant="primary"
-        disabled={!app.dirty || app.busy !== null}
-        onclick={() => app.doSaveSettings()}>Save changes</Button
+        disabled={(!app.dirty && !apiKeyInput.trim()) || app.busy !== null}
+        onclick={() => void saveSettings()}>Save changes</Button
       >
     </div>
   </dialog>

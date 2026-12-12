@@ -78,12 +78,14 @@
           />
         </Field>
         <Field
-          label="Sign-in key name"
-          hint="mem2-collect looks up your API key by this name on this computer. Usually MEM2_API_KEY — only change it if you stored the key under a different name. (You type the name here, never the key itself.)"
+          label="API key"
+          hint="Stored in your OS keyring on this device and used immediately — no restart or environment setup needed. Or leave blank to use a MEM2_API_KEY environment variable if one is already set."
         >
           <input
-            bind:value={draft.token_env}
-            placeholder="MEM2_API_KEY"
+            type="password"
+            autocomplete="off"
+            bind:value={draft.api_key}
+            placeholder="Paste your server API key"
             oninput={() => app.invalidateCheck()}
           />
         </Field>

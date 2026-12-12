@@ -489,11 +489,16 @@ impl Config {
         let token = match raw_token {
             Some(t) => expand_env(&t)
                 .with_context(|| "expand server.token (${VAR} from the environment)")?,
-            None => env_nonempty("MEM2_API_KEY")
+            // Keyring before the env fallbacks: a key stored at runtime
+            // (GUI Settings) applies to the next load — every check/run
+            // re-loads — with no restart and no exported variable.
+            None => keyring_token()
+                .or_else(|| env_nonempty("MEM2_API_KEY"))
                 .or_else(|| env_nonempty("MEM2_TOKEN"))
                 .context(
                     "no mem2 API key: set server.token / server.token_env in the config, \
-                     or MEM2_API_KEY in the environment",
+                     store one in the OS keyring (GUI Settings), or set MEM2_API_KEY \
+                     in the environment",
                 )?,
         };
         if token.trim().is_empty() {
@@ -892,6 +897,39 @@ fn read_env_secret(var: &str, field: &str) -> Result<String> {
         bail!("{field} names ${var}, which is set but empty");
     }
     Ok(v)
+}
+
+/// OS-keyring location of the GUI-stored server API key. One entry per
+/// machine: the GUI and the standalone daemon share a single server
+/// config per installation, so a fixed account is enough.
+pub const KEYRING_SERVICE: &str = "mem2-collect";
+pub const KEYRING_ACCOUNT: &str = "server-api-key";
+
+/// The keyring-stored API key, if any. Best-effort: `None` when no entry
+/// exists or no secret service is reachable (headless/CI), so loads keep
+/// working via `token_env`/literal/env exactly as before.
+pub fn keyring_token() -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()?;
+    entry.get_password().ok().filter(|v| !v.trim().is_empty())
+}
+
+pub fn keyring_has_token() -> bool {
+    keyring_token().is_some()
+}
+
+pub fn keyring_set_token(value: &str) -> Result<()> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
+    entry.set_password(value)?;
+    Ok(())
+}
+
+pub fn keyring_delete_token() -> Result<()> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Expand `${VAR}` references. An unset variable is an error rather than an
