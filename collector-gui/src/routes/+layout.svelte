@@ -3,6 +3,9 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Button, Toast } from "mem2-ui";
+  import FolderOpenIcon from "~icons/lucide/folder-open";
+  import PlusIcon from "~icons/lucide/plus";
+  import SearchIcon from "~icons/lucide/search";
   import Settings from "~icons/lucide/settings";
 
   import "../app.css";
@@ -14,9 +17,9 @@
   const app = setApp(createAppStore());
 
   const NAV_LINKS = [
-    { href: "/", label: "Search" },
-    { href: "/capture", label: "Capture" },
-    { href: "/collector", label: "Collect" },
+    { href: "/", label: "Search", icon: SearchIcon },
+    { href: "/capture", label: "Capture", icon: PlusIcon },
+    { href: "/collector", label: "Collect", icon: FolderOpenIcon },
   ] as const;
 
   let { children } = $props();
@@ -88,8 +91,10 @@
   Skip to content
 </a>
 
-<div class="shell mx-auto flex h-dvh flex-col px-4 pt-6 pb-6 sm:px-6">
-  <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
+<div class="shell mx-auto flex h-dvh flex-col px-4 pt-6 pb-6 sm:px-6 lg:flex-row lg:gap-6">
+  <header
+    class="mb-6 flex flex-wrap items-center justify-between gap-3 lg:mb-0 lg:w-52 lg:shrink-0 lg:flex-col lg:items-stretch"
+  >
     <a href={resolve("/")} class="text-ink flex items-center gap-2.5 hover:no-underline">
       <span
         aria-hidden="true"
@@ -100,19 +105,19 @@
       <h1 class="text-xl font-semibold tracking-tight">mem2</h1>
     </a>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <nav aria-label="Main" class="flex flex-wrap gap-1">
+    <div class="flex flex-wrap items-center gap-2 lg:flex-1 lg:flex-col lg:items-stretch">
+      <nav aria-label="Main" class="flex flex-wrap gap-1 lg:flex-col lg:items-stretch lg:gap-2">
         {#each NAV_LINKS as link (link.href)}
+          {@const LinkIcon = link.icon}
           <a
             href={resolve(link.href)}
             aria-current={isActive(link.href) ? "page" : undefined}
             class={[
-              "rounded-md px-2.5 py-1 text-sm transition-colors",
-              isActive(link.href)
-                ? "bg-panel text-ink"
-                : "text-muted hover:bg-panel hover:text-ink",
+              "text-ink inline-flex items-center gap-2 rounded-md px-2.5 py-1 text-sm transition-colors lg:px-3 lg:py-2.5",
+              isActive(link.href) ? "bg-panel" : "hover:bg-panel",
             ]}
           >
+            <LinkIcon class="hidden size-4 shrink-0 lg:inline-block" aria-hidden="true" />
             {link.label}
           </a>
         {/each}
@@ -121,16 +126,18 @@
       <Button
         variant="ghost"
         size="sm"
+        class="lg:mt-auto lg:justify-start lg:px-3 lg:py-2.5 lg:text-sm"
         aria-label="Settings"
         title="Settings"
         onclick={() => app.openSettings()}
       >
         <Settings class="size-4 shrink-0" aria-hidden="true" />
+        <span class="hidden lg:inline">Settings</span>
       </Button>
     </div>
   </header>
 
-  <main id="main" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+  <main id="main" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">{@render children()}</div>
   </main>
 </div>
