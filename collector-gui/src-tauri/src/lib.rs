@@ -31,6 +31,10 @@ struct AppInner {
     log_replay: Mutex<std::collections::VecDeque<String>>,
     /// Serializes one-shot runs against the daemon's lifetime.
     run_lock: Arc<Mutex<()>>,
+    /// Shared HTTP client for client-proxy calls (connection/TLS reuse);
+    /// config (URL/token) is still re-loaded per call so runtime key
+    /// changes take effect immediately.
+    http_client: reqwest::Client,
     daemon: Mutex<DaemonShared>,
     /// The tray menu's Start/Stop toggle item, once the tray is built;
     /// its label is kept in sync with the actual daemon state.
@@ -163,8 +167,12 @@ async fn stop_daemon_inner(inner: &AppInner) -> CmdResult<()> {
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Err(e) = window.show() {
+            tracing::warn!(error = %e, "failed to show main window");
+        }
+        if let Err(e) = window.set_focus() {
+            tracing::warn!(error = %e, "failed to focus main window");
+        }
     }
 }
 
@@ -409,20 +417,29 @@ struct ConfigView {
 
 #[tauri::command]
 async fn get_config(state: tauri::State<'_, AppState>) -> CmdResult<ConfigView> {
-    let config = load_or_default_config(&state.config_path).map_err(|e| format!("{e:#}"))?;
-    Ok(ConfigView {
-        config: redacted_config_value(&config)?,
+    let path = state.config_path.clone();
+    let value = tauri::async_runtime::spawn_blocking(move || {
+        let config = load_or_default_config(&path).map_err(|e| format!("{e:#}"))?;
+        redacted_config_value(&config)
     })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
+    Ok(ConfigView { config: value })
 }
 
 #[tauri::command]
 async fn save_config(state: tauri::State<'_, AppState>, config: Value) -> CmdResult<ConfigView> {
-    let mut incoming = config_from_form_value(config, &state.config_path)?;
-    incoming
-        .validate_for_edit(&config_base_dir(&state.config_path))
-        .map_err(|e| format!("{e:#}"))?;
-    let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
-    persist_config_text(&state.config_path, &yaml)?;
+    let path = state.config_path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let mut incoming = config_from_form_value(config, &path)?;
+        incoming
+            .validate_for_edit(&config_base_dir(&path))
+            .map_err(|e| format!("{e:#}"))?;
+        let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
+        persist_config_text(&path, &yaml)
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     get_config(state).await
 }
 
@@ -440,11 +457,16 @@ async fn save_config_text(
     state: tauri::State<'_, AppState>,
     text: String,
 ) -> CmdResult<ConfigView> {
-    let mut config = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
-    config
-        .validate_for_edit(&config_base_dir(&state.config_path))
-        .map_err(|e| format!("{e:#}"))?;
-    persist_config_text(&state.config_path, &text)?;
+    let path = state.config_path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let mut config = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
+        config
+            .validate_for_edit(&config_base_dir(&path))
+            .map_err(|e| format!("{e:#}"))?;
+        persist_config_text(&path, &text)
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     get_config(state).await
 }
 
@@ -511,8 +533,12 @@ async fn run_once(
         .clone()
         .try_lock_owned()
         .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
-    let mut service = CollectorService::from_config_path(&state.config_path, dry_run)
-        .map_err(|e| format!("{e:#}"))?;
+    let config_path = state.config_path.clone();
+    let mut service = tauri::async_runtime::spawn_blocking(move || {
+        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     let mut sink = event_sink(state.log_tx.clone());
     service
         .run_once(&mut sink)
@@ -532,8 +558,12 @@ async fn capture_path(
         .clone()
         .try_lock_owned()
         .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
-    let mut service = CollectorService::from_config_path(&state.config_path, dry_run)
-        .map_err(|e| format!("{e:#}"))?;
+    let config_path = state.config_path.clone();
+    let mut service = tauri::async_runtime::spawn_blocking(move || {
+        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     let mut sink = event_sink(state.log_tx.clone());
     service
         .capture_once(Path::new(&path), &mut sink)
@@ -550,19 +580,22 @@ struct SourcePreview {
     samples: Vec<String>,
 }
 
-/// Per-source preview data from the collector state file (item counts,
-/// latest item mtimes, a few sample external ids), for display on the
-/// Sources cards. The state path is resolved from the *unresolved*
-/// config, so this works even when secret env vars are unset or a
-/// source folder is temporarily missing.
 /// The collector config JSON Schema (same document
 /// `mem2-collect --print-schema` emits), for the Raw config reference
 /// panel. Static per binary build — no config file involved.
 #[tauri::command]
 async fn config_schema() -> CmdResult<String> {
-    mem2_collect::config::json_schema().map_err(|e| format!("{e:#}"))
+    static CACHE: std::sync::OnceLock<CmdResult<String>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| mem2_collect::config::json_schema().map_err(|e| format!("{e:#}")))
+        .clone()
 }
 
+/// Per-source preview data from the collector state file (item counts,
+/// latest item mtimes, a few sample external ids), for display on the
+/// Sources cards. The state path is resolved from the *unresolved*
+/// config, so this works even when secret env vars are unset or a
+/// source folder is temporarily missing.
 #[tauri::command]
 async fn source_previews(state: tauri::State<'_, AppState>) -> CmdResult<Vec<SourcePreview>> {
     require_config_file(state.inner.as_ref())?;
@@ -713,12 +746,7 @@ async fn loaded_client(state: &AppState) -> CmdResult<(String, String, reqwest::
             "sending the API key over plaintext HTTP to a non-loopback host"
         );
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .user_agent("mem2-collect-gui")
-        .build()
-        .map_err(|e| format!("{e:#}"))?;
-    Ok((loaded.server_url, loaded.token, client))
+    Ok((loaded.server_url, loaded.token, state.http_client.clone()))
 }
 
 fn client_url(base: &str, segments: &[&str]) -> CmdResult<reqwest::Url> {
@@ -730,10 +758,10 @@ fn client_url(base: &str, segments: &[&str]) -> CmdResult<reqwest::Url> {
     Ok(url)
 }
 
-fn query_pairs(query: &Value) -> Vec<(String, String)> {
+fn query_pairs(query: &Value) -> CmdResult<Vec<(String, String)>> {
     let mut pairs = Vec::new();
     let Some(obj) = query.as_object() else {
-        return pairs;
+        return Err("query parameters must be a JSON object".into());
     };
     for (key, value) in obj {
         match value {
@@ -743,15 +771,24 @@ fn query_pairs(query: &Value) -> Vec<(String, String)> {
             Value::Bool(b) => pairs.push((key.clone(), b.to_string())),
             Value::Array(items) => {
                 for item in items {
-                    if let Some(s) = item.as_str() {
-                        pairs.push((key.clone(), s.to_string()));
+                    match item.as_str() {
+                        Some(s) => pairs.push((key.clone(), s.to_string())),
+                        None => {
+                            return Err(format!(
+                                "query parameter {key:?} must be a string or array of strings"
+                            ));
+                        }
                     }
                 }
             }
-            _ => {}
+            _ => {
+                return Err(format!(
+                    "query parameter {key:?} must be a string, number, boolean, or array of strings"
+                ));
+            }
         }
     }
-    pairs
+    Ok(pairs)
 }
 
 async fn client_request(
@@ -771,9 +808,21 @@ async fn client_request(
     if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
         req = req.header("idempotency-key", key);
     }
-    let resp = req.send().await.map_err(|e| format!("{e:#}"))?;
+    let mut resp = req.send().await.map_err(|e| format!("{e:#}"))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| format!("{e:#}"))?;
+    // Cap the buffered body: a broken/malicious server must not be able
+    // to OOM the GUI process with an unbounded response.
+    const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{e:#}"))? {
+        if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "server response exceeds {MAX_RESPONSE_BYTES} bytes"
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     if !status.is_success() {
         let detail = serde_json::from_str::<Value>(&text)
             .ok()
@@ -805,7 +854,7 @@ async fn client_list_documents(
     state: tauri::State<'_, AppState>,
     query: Value,
 ) -> CmdResult<Value> {
-    let pairs = query_pairs(&query);
+    let pairs = query_pairs(&query)?;
     client_request(
         &state,
         reqwest::Method::GET,
@@ -832,6 +881,9 @@ async fn client_list_categories(state: tauri::State<'_, AppState>) -> CmdResult<
 
 #[tauri::command]
 async fn client_get_document(state: tauri::State<'_, AppState>, id: String) -> CmdResult<Value> {
+    if id.trim().is_empty() {
+        return Err("document id is required".into());
+    }
     client_request(
         &state,
         reqwest::Method::GET,
@@ -849,6 +901,9 @@ async fn client_get_related(
     id: String,
     limit: Option<u32>,
 ) -> CmdResult<Value> {
+    if id.trim().is_empty() {
+        return Err("document id is required".into());
+    }
     let query = match limit {
         Some(limit) => vec![("limit".to_string(), limit.to_string())],
         None => Vec::new(),
@@ -898,14 +953,15 @@ async fn client_create_document(
 
 /// Relabel the tray Start/Stop toggle to match the daemon's state.
 fn set_tray_toggle_label(inner: &AppInner, running: bool) {
-    if let Ok(slot) = inner.tray_toggle.lock()
-        && let Some(item) = &*slot
-    {
-        let _ = item.set_text(if running {
+    let slot = inner.tray_toggle.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(item) = &*slot
+        && let Err(e) = item.set_text(if running {
             "Stop polling"
         } else {
             "Start polling"
-        });
+        })
+    {
+        tracing::warn!(error = %e, "failed to update tray toggle label");
     }
 }
 
@@ -919,9 +975,10 @@ fn setup_tray(handle: &tauri::AppHandle, tray_state: AppState) -> tauri::Result<
     // always showing both Start and Stop.
     let toggle_item =
         tauri::menu::MenuItemBuilder::with_id("toggle", "Start polling").build(handle)?;
-    if let Ok(mut slot) = tray_state.tray_toggle.lock() {
-        *slot = Some(toggle_item.clone());
-    }
+    *tray_state
+        .tray_toggle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(toggle_item.clone());
     let quit_item = tauri::menu::MenuItemBuilder::with_id("quit", "Quit").build(handle)?;
     let menu = tauri::menu::Menu::with_items(handle, &[&open_item, &toggle_item, &quit_item])?;
 
@@ -986,6 +1043,11 @@ pub fn run() {
             log_tx,
             log_replay: Mutex::new(std::collections::VecDeque::new()),
             run_lock: Arc::new(Mutex::new(())),
+            http_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .user_agent("mem2-collect-gui")
+                .build()
+                .expect("build HTTP client"),
             daemon: Mutex::new(DaemonShared::default()),
             tray_toggle: std::sync::Mutex::new(None),
         }),
@@ -1048,7 +1110,9 @@ pub fn run() {
             // quit from the tray menu.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if let Err(e) = window.hide() {
+                    tracing::warn!(error = %e, "failed to hide window on close-to-tray");
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
