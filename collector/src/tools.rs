@@ -563,10 +563,23 @@ impl Tools {
             .to_string();
         if let Some(pages_template) = self.command("render_pdf_pages") {
             let dir = temp_dir(format!("mem2-ocr-{}", std::process::id()))?;
+            // {dir} is the temp folder the rendered pages are collected
+            // from — run_template would substitute the PDF's own folder.
+            let stem = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let result = async {
-                self.run_template(pages_template, file)
-                    .await
-                    .context("render PDF pages for OCR")?;
+                self.run_template_map(
+                    pages_template,
+                    &[
+                        ("file", &file.to_string_lossy()),
+                        ("dir", &dir.to_string_lossy()),
+                        ("stem", &stem),
+                    ],
+                )
+                .await
+                .context("render PDF pages for OCR")?;
                 let mut pages: Vec<PathBuf> = Vec::new();
                 collect_pngs(&dir, &mut pages);
                 pages.sort();
@@ -1075,5 +1088,40 @@ mod tests {
         let text = tools.transcribe(&file).await.unwrap();
         assert_eq!(text.trim(), "local transcript bytes");
         let _ = std::fs::remove_file(&file);
+    }
+
+    // The fake renderer is a POSIX shell script; the {dir} substitution it
+    // relies on is platform-independent logic.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ocr_pdf_renders_pages_into_the_temp_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Renderer script: writes two "page images" into its {dir} argument.
+        let script = std::env::temp_dir().join(format!("mem2-ocr-render-{}", std::process::id()));
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'page one text' > \"$2/page-001.png\"\nprintf 'page two text' > \"$2/page-002.png\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools::resolve(&crate::config::ToolsConfig {
+            commands: [
+                (
+                    "render_pdf_pages".to_string(),
+                    format!("{} {{file}} {{dir}}", script.to_string_lossy()),
+                ),
+                ("ocr_image".to_string(), "cat {file}".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        let file = audio_file("doc.pdf", b"%PDF fake");
+        let text = tools.ocr_pdf(&file).await.unwrap();
+        assert_eq!(text, "page one text\npage two text");
+        // Pages went to the collector's temp dir, not beside the PDF.
+        assert!(!file.parent().unwrap().join("page-001.png").exists());
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&script);
     }
 }

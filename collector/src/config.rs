@@ -349,6 +349,47 @@ impl SourceConfig {
         self.recursive.unwrap_or(true)
     }
 
+    /// The local-path problem validation would reject this source for —
+    /// a missing required `path`, or one that does not exist / is not a
+    /// directory or file as the kind requires — or `None` when its local
+    /// paths are fine. Remote kinds (IMAP, YouTube API) have no local
+    /// path to check. Shared by full validation (`validate_inner`, which
+    /// also rewrites the path absolute on success) and tolerant previews
+    /// (the GUI Sources cards, which report the error without failing).
+    pub fn local_path_error(&self, base_dir: &Path) -> Option<String> {
+        let resolve = |p: &Path| resolve_under(base_dir, &expand_home(p));
+        match self.kind {
+            SourceKind::Folder | SourceKind::Maildir => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.is_dir())
+                        .then(|| format!("`path` {} is not a directory", resolved.display()))
+                }
+                None => Some("`path` is required".to_string()),
+            },
+            SourceKind::Rss => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.is_file())
+                        .then(|| format!("`path` {} is not a file", resolved.display()))
+                }
+                None if self.url.is_none() => {
+                    Some("one of `url` or `path` (a local feed file) is required".to_string())
+                }
+                None => None,
+            },
+            SourceKind::YoutubeTakeout => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.exists())
+                        .then(|| format!("`path` {} does not exist", resolved.display()))
+                }
+                None => Some("`path` is required (a watch-history file or its folder)".to_string()),
+            },
+            SourceKind::YoutubeApi | SourceKind::Imap => None,
+        }
+    }
+
     /// Passwords whose glob matches `path`, in key order.
     pub fn pdf_passwords_for(&self, path: &str) -> Vec<String> {
         self.pdf_passwords
@@ -478,13 +519,14 @@ impl Config {
         config.resolve(&base_dir)
     }
 
-    /// Fully resolve a parsed config: server URL + API token (env name,
-    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), then validate
-    /// with secrets required. `load_from_str` is parse + this; the GUI
-    /// draft check calls this directly on the already-parsed draft so
-    /// restored literal secrets survive (a saveable-YAML round-trip
-    /// would strip them).
-    pub fn resolve(mut self, base_dir: &Path) -> Result<Loaded> {
+    /// Resolve only the server connection (URL + bearer token: env name,
+    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), without
+    /// validating sources. For read-only clients of the server (the GUI
+    /// search/document proxy) that must keep working when a collector
+    /// source is temporarily invalid — e.g. its folder was moved. The
+    /// resolved token is also stored back into `server.token`, as
+    /// [`Config::resolve`] has always done.
+    pub fn resolve_server_connection(&mut self) -> Result<(String, String)> {
         let server_url = env_nonempty("MEM2_URL")
             .or_else(|| self.server.url.clone().filter(|u| !u.trim().is_empty()))
             .unwrap_or_else(|| "http://127.0.0.1:8799".to_string())
@@ -531,6 +573,17 @@ impl Config {
             bail!("mem2 API key is empty (server.token / token_env resolved to nothing)");
         }
         self.server.token = Some(token.clone());
+        Ok((server_url, token))
+    }
+
+    /// Fully resolve a parsed config: server URL + API token (env name,
+    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), then validate
+    /// with secrets required. `load_from_str` is parse + this; the GUI
+    /// draft check calls this directly on the already-parsed draft so
+    /// restored literal secrets survive (a saveable-YAML round-trip
+    /// would strip them).
+    pub fn resolve(mut self, base_dir: &Path) -> Result<Loaded> {
+        let (server_url, token) = self.resolve_server_connection()?;
 
         validate_inner(&mut self, base_dir, true)?;
 
@@ -774,42 +827,26 @@ fn validate_inner(config: &mut Config, base_dir: &Path, resolve_secrets: bool) -
         }
         match src.kind {
             SourceKind::Folder | SourceKind::Maildir => {
-                let path = src.path.as_ref().ok_or_else(|| bad("`path` is required"))?;
-                let resolved = resolve_under(base_dir, &expand_home(path));
-                if !resolved.is_dir() {
-                    return Err(bad(&format!(
-                        "`path` {} is not a directory",
-                        resolved.display()
-                    )));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
-                src.path = Some(resolved);
+                let path = src.path.as_ref().expect("checked by local_path_error");
+                src.path = Some(resolve_under(base_dir, &expand_home(path)));
             }
             SourceKind::Rss => {
-                if src.url.is_none() && src.path.is_none() {
-                    return Err(bad(
-                        "one of `url` or `path` (a local feed file) is required",
-                    ));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
                 if let Some(p) = &src.path {
-                    let resolved = resolve_under(base_dir, &expand_home(p));
-                    if !resolved.is_file() {
-                        return Err(bad(&format!("`path` {} is not a file", resolved.display())));
-                    }
-                    src.path = Some(resolved);
+                    src.path = Some(resolve_under(base_dir, &expand_home(p)));
                 }
             }
             SourceKind::YoutubeTakeout => {
-                let path = src.path.as_ref().ok_or_else(|| {
-                    bad("`path` is required (a watch-history file or its folder)")
-                })?;
-                let resolved = resolve_under(base_dir, &expand_home(path));
-                if !resolved.exists() {
-                    return Err(bad(&format!(
-                        "`path` {} does not exist",
-                        resolved.display()
-                    )));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
-                src.path = Some(resolved);
+                let path = src.path.as_ref().expect("checked by local_path_error");
+                src.path = Some(resolve_under(base_dir, &expand_home(path)));
             }
             SourceKind::YoutubeApi => {
                 if src.channel_id.is_none() {
@@ -862,6 +899,37 @@ fn validate_inner(config: &mut Config, base_dir: &Path, resolve_secrets: bool) -
         }
     }
     Ok(())
+}
+
+/// This machine's name as the first `external_id` segment for collected
+/// files (`{machine}:{prefix}:{source}:{relpath}`), so two machines
+/// collecting same-named sources never collide on the server. Sanitized
+/// to `[a-z0-9-]` (lowercase, other runs collapsed to `-`, trimmed);
+/// "unknown" when the hostname cannot be read.
+pub fn local_machine_name() -> String {
+    sanitize_machine_name(
+        &hostname::get()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+fn sanitize_machine_name(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    for c in lowered.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "unknown".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Resolve `p` against `base` when relative; `~/` (`~\` on Windows)
@@ -1275,6 +1343,65 @@ mod tests {
         let err = Config::load(&p).unwrap_err();
         assert!(format!("{err:#}").contains("ocr_mode"), "{err:#}");
         cleanup(&dir);
+    }
+
+    #[test]
+    fn server_connection_resolves_despite_missing_source_folder() {
+        let dir = tempfile_dir();
+        let missing = dir.join("moved-away");
+        let text = format!(
+            "server:\n  url: http://127.0.0.1:8799\n  token: test-token-123456\nsources:\n  - type: folder\n    path: {}\n    rules: [{{path_glob: \"*\"}}]\n",
+            missing.display()
+        );
+        // Connection-only resolution (the GUI client proxy) ignores the
+        // missing source folder…
+        let mut config = Config::parse_unresolved(&text).unwrap();
+        let (url, token) = config.resolve_server_connection().unwrap();
+        assert_eq!(url, "http://127.0.0.1:8799");
+        assert_eq!(token, "test-token-123456");
+        assert_eq!(config.server.token.as_deref(), Some("test-token-123456"));
+        // …while a full load (the collector) still rejects it.
+        let err = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap_err();
+        assert!(format!("{err:#}").contains("is not a directory"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn local_path_error_flags_missing_local_paths() {
+        let dir = tempfile_dir();
+        let existing = dir.join("here");
+        std::fs::create_dir_all(&existing).unwrap();
+        let missing = dir.join("moved-away");
+        let yaml = format!(
+            "sources:\n  - type: folder\n    path: {0}\n  - type: folder\n    path: {1}\n  - type: rss\n    path: {0}\n  - type: youtube_takeout\n    path: {0}\n  - type: imap\n    host: imap.example.org\n",
+            missing.display(),
+            existing.display()
+        );
+        let config = Config::parse_unresolved(&yaml).unwrap();
+        let folder_err = config.sources[0].local_path_error(&dir).unwrap();
+        assert!(folder_err.contains("is not a directory"), "{folder_err}");
+        assert!(folder_err.contains("moved-away"), "{folder_err}");
+        assert_eq!(config.sources[1].local_path_error(&dir), None);
+        let rss_err = config.sources[2].local_path_error(&dir).unwrap();
+        assert!(rss_err.contains("is not a file"), "{rss_err}");
+        let takeout_err = config.sources[3].local_path_error(&dir).unwrap();
+        assert!(takeout_err.contains("does not exist"), "{takeout_err}");
+        // Remote sources have no local path to check.
+        assert_eq!(config.sources[4].local_path_error(&dir), None);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn sanitize_machine_name_cases() {
+        assert_eq!(
+            sanitize_machine_name("ThinkPad_X1.local"),
+            "thinkpad-x1-local"
+        );
+        assert_eq!(sanitize_machine_name("  My PC!! "), "my-pc");
+        assert_eq!(sanitize_machine_name("--a--b--"), "a--b");
+        assert_eq!(sanitize_machine_name(""), "unknown");
+        assert_eq!(sanitize_machine_name("!!!"), "unknown");
+        assert!(!local_machine_name().is_empty());
     }
 
     #[test]

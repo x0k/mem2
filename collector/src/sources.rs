@@ -138,6 +138,7 @@ async fn run_folder(
 ) -> Result<Stats> {
     let root = src.path.clone().context("folder source without path")?;
     let mut stats = Stats::default();
+    let machine = crate::config::local_machine_name();
     let prefix = folder_prefix(src);
     tracing::debug!(
         source = %name,
@@ -151,7 +152,7 @@ async fn run_folder(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let external_id = format!("{prefix}:{name}:{rel}");
+        let external_id = format!("{machine}:{prefix}:{name}:{rel}");
         pass_single_file(src, &fake_src, &external_id, name, ctx, state, &mut stats).await;
         return Ok(stats);
     }
@@ -193,7 +194,7 @@ async fn run_folder(
 
     for path in files {
         let rel = rel_slashes(&root, &path);
-        let external_id = format!("{prefix}:{name}:{rel}");
+        let external_id = format!("{machine}:{prefix}:{name}:{rel}");
         process_file(src, &path, &rel, &external_id, name, ctx, state, &mut stats).await;
     }
     Ok(stats)
@@ -1331,9 +1332,9 @@ async fn run_youtube_takeout(
             }
         };
         let Some(entries) = crate::youtube::parse_watch_history_json(&bytes) else {
-            let is_html = path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
+            let is_html = path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+            });
             if is_html {
                 tracing::warn!(
                     path = %path.display(),
