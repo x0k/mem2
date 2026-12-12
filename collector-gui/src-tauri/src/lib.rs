@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use tauri::Manager;
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
-use tokio::sync::{Mutex, OwnedMutexGuard, broadcast, watch};
+use tokio::sync::{Mutex, broadcast, watch};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -25,6 +25,10 @@ struct AppInner {
     /// JSON stream messages (`log` / `poll-started` / `poll-finished`)
     /// fanned out to subscribed log views.
     log_tx: broadcast::Sender<String>,
+    /// Bounded replay of recent broadcast lines, delivered to a log
+    /// view when it subscribes so lines emitted before subscription
+    /// (or while it was gone) are not silently lost.
+    log_replay: Mutex<std::collections::VecDeque<String>>,
     /// Serializes one-shot runs against the daemon's lifetime.
     run_lock: Arc<Mutex<()>>,
     daemon: Mutex<DaemonShared>,
@@ -50,13 +54,17 @@ impl std::ops::Deref for AppState {
 struct DaemonShared {
     shutdown: Option<watch::Sender<bool>>,
     handle: Option<JoinHandle<anyhow::Result<()>>>,
-    // Held for the daemon's lifetime so run_once/capture_path block
-    // (and report the daemon as busy) instead of racing its state file.
-    _run_guard: Option<OwnedMutexGuard<()>>,
 }
 
 fn broadcast(state: &AppInner, value: &Value) {
-    let _ = state.log_tx.send(value.to_string());
+    let message = value.to_string();
+    if let Ok(mut replay) = state.log_replay.try_lock() {
+        if replay.len() >= 512 {
+            replay.pop_front();
+        }
+        replay.push_back(message.clone());
+    }
+    let _ = state.log_tx.send(message);
 }
 
 fn event_sink(tx: broadcast::Sender<String>) -> impl FnMut(ServiceEvent) {
@@ -83,11 +91,23 @@ async fn daemon_is_running(inner: &AppInner) -> bool {
 
 async fn start_daemon_inner(inner: &AppInner, dry_run: bool) -> CmdResult<()> {
     require_config_file(inner)?;
+    // The guard moves into the daemon task below, so the lock is held
+    // exactly for the daemon's lifetime and released when it ends.
+    // Keeping it in shared state leaks it past a stopped daemon: every
+    // later start fails busy and run_once blocks forever.
     let guard = inner
         .run_lock
         .clone()
         .try_lock_owned()
         .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
+    // Build the service (sync config load incl. keyring lookup) off the
+    // async runtime and before taking the daemon lock.
+    let config_path = inner.config_path.clone();
+    let service = tauri::async_runtime::spawn_blocking(move || {
+        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("{e:#}"))??;
     let mut daemon = inner.daemon.lock().await;
     if daemon
         .handle
@@ -96,24 +116,47 @@ async fn start_daemon_inner(inner: &AppInner, dry_run: bool) -> CmdResult<()> {
     {
         return Err("collector daemon is already running".into());
     }
-    let service = CollectorService::from_config_path(&inner.config_path, dry_run)
-        .map_err(|e| format!("{e:#}"))?;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let mut sink = event_sink(inner.log_tx.clone());
+    let log_tx = inner.log_tx.clone();
     let handle = tauri::async_runtime::spawn(async move {
+        let _guard = guard;
         let mut service = service;
-        service.run_daemon(&mut shutdown_rx, &mut sink).await
+        let result = service.run_daemon(&mut shutdown_rx, &mut sink).await;
+        match &result {
+            Ok(()) => tracing::info!("collector daemon stopped"),
+            Err(e) => {
+                tracing::error!(error = %e, "collector daemon stopped with an error");
+                let _ = log_tx.send(
+                    json!({"kind": "log", "line": format!("[daemon] stopped with an error: {e:#}")})
+                        .to_string(),
+                );
+            }
+        }
+        result
     });
     daemon.shutdown = Some(shutdown_tx);
     daemon.handle = Some(handle);
-    daemon._run_guard = Some(guard);
     Ok(())
 }
 
 async fn stop_daemon_inner(inner: &AppInner) -> CmdResult<()> {
-    let daemon = inner.daemon.lock().await;
-    if let Some(tx) = &daemon.shutdown {
+    let (shutdown, handle) = {
+        let mut daemon = inner.daemon.lock().await;
+        (daemon.shutdown.take(), daemon.handle.take())
+    };
+    if let Some(tx) = shutdown {
         let _ = tx.send(true);
+    }
+    if let Some(handle) = handle {
+        // Wait for the daemon to actually finish (its run-lock guard
+        // drops with the task) so a following start/run cannot race
+        // its state file.
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "collector daemon stopped with an error"),
+            Err(e) => tracing::error!(error = %e, "collector daemon task failed to join"),
+        }
     }
     Ok(())
 }
@@ -157,8 +200,9 @@ fn require_config_file(inner: &AppInner) -> CmdResult<()> {
 /// secrets: a literal server token / IMAP password becomes null plus a
 /// `__…LiteralSet` flag (so save can restore it from the file), and
 /// `pdf_passwords` values become "" (blank = keep on save).
-fn redacted_config_value(config: &Config) -> Value {
-    let mut value = serde_json::to_value(config).expect("config serializes");
+fn redacted_config_value(config: &Config) -> CmdResult<Value> {
+    let mut value =
+        serde_json::to_value(config).map_err(|e| format!("serialize config for form: {e}"))?;
     if let Some(server) = value.get_mut("server").and_then(Value::as_object_mut) {
         redact_literal(server, "token", "__tokenLiteralSet");
         server.insert(
@@ -179,14 +223,23 @@ fn redacted_config_value(config: &Config) -> Value {
             }
         }
     }
-    value
+    Ok(value)
 }
 
 fn redact_literal(obj: &mut Map<String, Value>, key: &str, flag: &str) {
+    // Only a whole-string `${VAR}` is an env reference (kept, it carries
+    // no secret); anything else containing `${` is a literal secret and
+    // must be redacted like any other.
+    let is_env_ref = |v: &str| {
+        let v = v.trim();
+        v.starts_with("${")
+            && v.ends_with('}')
+            && !v[2..v.len().saturating_sub(1)].contains(['{', '}'])
+    };
     let is_literal = obj
         .get(key)
         .and_then(Value::as_str)
-        .is_some_and(|v| !v.contains("${"));
+        .is_some_and(|v| !is_env_ref(v));
     if is_literal {
         obj.insert(key.to_string(), Value::Null);
         obj.insert(flag.to_string(), Value::Bool(true));
@@ -210,18 +263,12 @@ fn strip_dunder_flags(value: &mut Value) {
     }
 }
 
-/// Reattach secrets that the form view redacted: literal token /
-/// passwords flagged `__…LiteralSet` and blanked `pdf_passwords`
-/// entries are restored from the existing (unresolved) file config,
-/// matched by source index, then by name.
-fn restore_redacted_secrets(incoming: &mut Config, existing: &Config) {
-    if incoming.server.token_env.is_some() {
-        // token_env wins at load; a literal is only restored when the
-        // form has no env spelling (mirrors Config::load precedence).
-        if incoming.server.token.is_none() && existing.server.token_env.is_none() {
-            incoming.server.token.clone_from(&existing.server.token);
-        }
-    }
+/// Reattach secrets that the form view redacted: per-source passwords
+/// flagged `__passwordLiteralSet` (captured by index by the caller —
+/// the server token flag is handled there too) and blanked
+/// `pdf_passwords` entries are restored from the existing (unresolved)
+/// file config, matched by name, then by index.
+fn restore_redacted_secrets(incoming: &mut Config, existing: &Config, password_flags: &[bool]) {
     for (i, src) in incoming.sources.iter_mut().enumerate() {
         let prior = existing
             .sources
@@ -229,7 +276,10 @@ fn restore_redacted_secrets(incoming: &mut Config, existing: &Config) {
             .find(|p| p.name == src.name && src.name.is_some())
             .or_else(|| existing.sources.get(i));
         let Some(prior) = prior else { continue };
-        if src.password_env.is_some() && src.password.is_none() && prior.password_env.is_none() {
+        let flagged = password_flags.get(i).copied().unwrap_or(false);
+        if src.password.is_none()
+            && (flagged || (src.password_env.is_some() && prior.password_env.is_none()))
+        {
             src.password.clone_from(&prior.password);
         }
         for (glob, value) in src.pdf_passwords.iter_mut() {
@@ -240,6 +290,94 @@ fn restore_redacted_secrets(incoming: &mut Config, existing: &Config) {
             }
         }
     }
+}
+
+/// Parse a form-submitted config value into a `Config` with redacted
+/// secrets restored from the file on disk. Single implementation behind
+/// both `save_config` (persist) and `loaded_from_draft` (test without
+/// saving) so the two paths cannot drift.
+///
+/// The `__…LiteralSet` flags are captured before stripping. If a config
+/// file exists but cannot be read or parsed, the error propagates:
+/// proceeding would silently overwrite the disk secrets with the
+/// redacted (null/blank) form values. Only a missing file (first run)
+/// skips restoration.
+fn config_from_form_value(value: Value, config_path: &Path) -> CmdResult<Config> {
+    let mut value = value;
+    let had_token_flag = value
+        .get("server")
+        .and_then(|s| s.get("__tokenLiteralSet"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let password_flags: Vec<bool> = value
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|s| {
+                    s.get("__passwordLiteralSet")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    strip_dunder_flags(&mut value);
+    let mut incoming: Config =
+        serde_json::from_value(value).map_err(|e| format!("invalid config from form: {e}"))?;
+    if config_path.exists() {
+        let text = std::fs::read_to_string(config_path)
+            .map_err(|e| format!("read {}: {e:#}", config_path.display()))?;
+        let existing = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
+        if had_token_flag && incoming.server.token.is_none() {
+            incoming.server.token = existing.server.token.clone();
+        }
+        restore_redacted_secrets(&mut incoming, &existing, &password_flags);
+    }
+    Ok(incoming)
+}
+
+fn config_base_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Write the config file atomically (sibling temp file, fsync, rename)
+/// with owner-only permissions on Unix — the file can hold literal
+/// secrets, and a crash mid-write must not truncate it.
+fn persist_config_text(config_path: &Path, text: &str) -> CmdResult<()> {
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e:#}", parent.display()))?;
+    }
+    let tmp_path = config_path.with_extension("yaml.tmp");
+    let write_result = (|| {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp_path)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp_path, text)?;
+        }
+        std::fs::rename(&tmp_path, config_path)?;
+        Ok::<(), std::io::Error>(())
+    })();
+    write_result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("write {}: {e:#}", config_path.display())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -273,45 +411,18 @@ struct ConfigView {
 async fn get_config(state: tauri::State<'_, AppState>) -> CmdResult<ConfigView> {
     let config = load_or_default_config(&state.config_path).map_err(|e| format!("{e:#}"))?;
     Ok(ConfigView {
-        config: redacted_config_value(&config),
+        config: redacted_config_value(&config)?,
     })
 }
 
 #[tauri::command]
 async fn save_config(state: tauri::State<'_, AppState>, config: Value) -> CmdResult<ConfigView> {
-    let mut value = config;
-    let had_token_flag = value
-        .get("server")
-        .and_then(|s| s.get("__tokenLiteralSet"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    strip_dunder_flags(&mut value);
-    let mut incoming: Config =
-        serde_json::from_value(value).map_err(|e| format!("invalid config from form: {e}"))?;
-
-    // Secrets the form never saw must survive a form save.
-    if let Ok(text) = std::fs::read_to_string(&state.config_path)
-        && let Ok(existing) = Config::parse_unresolved(&text)
-    {
-        if had_token_flag && incoming.server.token.is_none() {
-            incoming.server.token = existing.server.token.clone();
-        }
-        restore_redacted_secrets(&mut incoming, &existing);
-    }
-
-    let base_dir = state
-        .config_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let mut incoming = config_from_form_value(config, &state.config_path)?;
     incoming
-        .validate_for_edit(&base_dir)
+        .validate_for_edit(&config_base_dir(&state.config_path))
         .map_err(|e| format!("{e:#}"))?;
     let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
-    if let Some(parent) = state.config_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{e:#}"))?;
-    }
-    std::fs::write(&state.config_path, yaml).map_err(|e| format!("{e:#}"))?;
+    persist_config_text(&state.config_path, &yaml)?;
     get_config(state).await
 }
 
@@ -329,48 +440,27 @@ async fn save_config_text(
     state: tauri::State<'_, AppState>,
     text: String,
 ) -> CmdResult<ConfigView> {
-    let base_dir = state
-        .config_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
     let mut config = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
     config
-        .validate_for_edit(&base_dir)
+        .validate_for_edit(&config_base_dir(&state.config_path))
         .map_err(|e| format!("{e:#}"))?;
-    if let Some(parent) = state.config_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{e:#}"))?;
-    }
-    std::fs::write(&state.config_path, text).map_err(|e| format!("{e:#}"))?;
+    persist_config_text(&state.config_path, &text)?;
     get_config(state).await
 }
 
 /// Resolve a form draft into a fully loaded config for checking, without
-/// writing it to disk: flags stripped and secrets the form never saw
-/// restored from the file on disk (mirroring `save_config`), then the
-/// saveable YAML is re-loaded so `*_env` references resolve again. This
-/// lets test buttons check the values on screen — including before a
-/// config file exists at all (first-run wizard) — without persisting edits.
+/// writing it to disk: `config_from_form_value` restores redacted
+/// secrets, then the draft is resolved in memory (env refs expanded,
+/// validated). This lets test buttons check the values on screen —
+/// including before a config file exists at all (first-run wizard) —
+/// without persisting edits.
 fn loaded_from_draft(value: Value, config_path: &Path) -> CmdResult<mem2_collect::config::Loaded> {
-    let mut value = value;
-    let had_token_flag = value
-        .get("server")
-        .and_then(|s| s.get("__tokenLiteralSet"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    strip_dunder_flags(&mut value);
-    let mut incoming: Config =
-        serde_json::from_value(value).map_err(|e| format!("invalid config from form: {e}"))?;
-    if let Ok(text) = std::fs::read_to_string(config_path)
-        && let Ok(existing) = Config::parse_unresolved(&text)
-    {
-        if had_token_flag && incoming.server.token.is_none() {
-            incoming.server.token = existing.server.token.clone();
-        }
-        restore_redacted_secrets(&mut incoming, &existing);
-    }
-    let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
-    Config::load_from_str(&yaml, config_path).map_err(|e| format!("{e:#}"))
+    let incoming = config_from_form_value(value, config_path)?;
+    // Resolve in memory — no saveable-YAML round-trip, which would
+    // strip the literal secrets just restored above.
+    incoming
+        .resolve(&config_base_dir(config_path))
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -416,7 +506,11 @@ async fn run_once(
     dry_run: bool,
 ) -> CmdResult<Vec<mem2_collect::service::SourceOutcome>> {
     require_config_file(state.inner.as_ref())?;
-    let _guard = state.run_lock.clone().lock_owned().await;
+    let _guard = state
+        .run_lock
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
     let mut service = CollectorService::from_config_path(&state.config_path, dry_run)
         .map_err(|e| format!("{e:#}"))?;
     let mut sink = event_sink(state.log_tx.clone());
@@ -433,7 +527,11 @@ async fn capture_path(
     dry_run: bool,
 ) -> CmdResult<mem2_collect::service::SourceOutcome> {
     require_config_file(state.inner.as_ref())?;
-    let _guard = state.run_lock.clone().lock_owned().await;
+    let _guard = state
+        .run_lock
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
     let mut service = CollectorService::from_config_path(&state.config_path, dry_run)
         .map_err(|e| format!("{e:#}"))?;
     let mut sink = event_sink(state.log_tx.clone());
@@ -547,7 +645,13 @@ async fn subscribe_logs(
     on_message: Channel<String>,
 ) -> CmdResult<()> {
     let mut rx = state.log_tx.subscribe();
+    let replay: Vec<String> = state.log_replay.lock().await.drain(..).collect();
     tauri::async_runtime::spawn(async move {
+        for message in replay {
+            if on_message.send(message).is_err() {
+                return;
+            }
+        }
         loop {
             match rx.recv().await {
                 Ok(message) => {
@@ -555,9 +659,14 @@ async fn subscribe_logs(
                         break;
                     }
                 }
-                // Fell behind during a verbose poll: skip ahead instead
-                // of losing the log view.
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // Fell behind during a verbose poll: surface the gap
+                // instead of silently skipping lines.
+                Err(broadcast::error::RecvError::Lagged(dropped)) => {
+                    let notice = json!({"kind": "log", "line": format!("... {dropped} messages dropped ...")});
+                    if on_message.send(notice.to_string()).is_err() {
+                        break;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -842,7 +951,16 @@ fn setup_tray(handle: &tauri::AppHandle, tray_state: AppState) -> tauri::Result<
                     set_tray_toggle_label(&inner, daemon_is_running(&inner).await);
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                let inner = tray_state.inner.clone();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    // Drain the daemon first so an in-flight poll's final
+                    // state save is not lost to process exit.
+                    let _ = stop_daemon_inner(&inner).await;
+                    app.exit(0);
+                });
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -870,6 +988,7 @@ pub fn run() {
         inner: Arc::new(AppInner {
             config_path,
             log_tx,
+            log_replay: Mutex::new(std::collections::VecDeque::new()),
             run_lock: Arc::new(Mutex::new(())),
             daemon: Mutex::new(DaemonShared::default()),
             tray_toggle: std::sync::Mutex::new(None),
@@ -950,4 +1069,124 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running mem2-collect GUI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_config_path(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("mem2-gui-test-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("collector.yaml")
+    }
+
+    fn write_existing(path: &Path, yaml: &str) {
+        std::fs::write(path, yaml).unwrap();
+    }
+
+    fn redacted_form(yaml: &str) -> Value {
+        let config = Config::parse_unresolved(yaml).unwrap();
+        redacted_config_value(&config).unwrap()
+    }
+
+    const TOKEN_YAML: &str =
+        "server:\n  url: http://127.0.0.1:8799\n  token: secret-token\nsources: []\n";
+
+    #[test]
+    fn literal_token_survives_form_round_trip() {
+        let path = temp_config_path("token");
+        write_existing(&path, TOKEN_YAML);
+        let form = redacted_form(TOKEN_YAML);
+        assert_eq!(form["server"]["token"], Value::Null);
+        assert_eq!(form["server"]["__tokenLiteralSet"], Value::Bool(true));
+        let restored = config_from_form_value(form, &path).unwrap();
+        assert_eq!(restored.server.token.as_deref(), Some("secret-token"));
+    }
+
+    #[test]
+    fn unreadable_existing_config_errors_instead_of_dropping_secrets() {
+        let path = temp_config_path("garbage");
+        write_existing(&path, "::: not yaml: [\n");
+        let form = redacted_config_value(&Config::default()).unwrap();
+        assert!(config_from_form_value(form, &path).is_err());
+    }
+
+    #[test]
+    fn missing_existing_config_skips_restore() {
+        let path = temp_config_path("missing");
+        let form = redacted_config_value(&Config::default()).unwrap();
+        let restored = config_from_form_value(form, &path).unwrap();
+        assert_eq!(restored.server.token, None);
+    }
+
+    #[test]
+    fn imap_literal_password_restored_via_flag() {
+        let yaml = "server:\n  url: http://127.0.0.1:8799\n  token: secret-token\nsources:\n  - name: mail\n    type: imap\n    host: imap.example.com\n    username: me@example.com\n    password: literal-pw\n";
+        let path = temp_config_path("imap");
+        write_existing(&path, yaml);
+        let form = redacted_form(yaml);
+        assert_eq!(form["sources"][0]["password"], Value::Null);
+        assert_eq!(
+            form["sources"][0]["__passwordLiteralSet"],
+            Value::Bool(true)
+        );
+        let restored = config_from_form_value(form, &path).unwrap();
+        assert_eq!(restored.sources[0].password.as_deref(), Some("literal-pw"));
+    }
+
+    #[test]
+    fn pdf_passwords_blank_restored() {
+        let yaml = "server:\n  url: http://127.0.0.1:8799\n  token: secret-token\nsources:\n  - name: inbox\n    type: folder\n    path: ~/Documents\n    pdf_passwords:\n      \"*.pdf\": pdfpw\n";
+        let path = temp_config_path("pdfpw");
+        write_existing(&path, yaml);
+        let form = redacted_form(yaml);
+        assert_eq!(
+            form["sources"][0]["pdf_passwords"]["*.pdf"],
+            Value::String(String::new())
+        );
+        let restored = config_from_form_value(form, &path).unwrap();
+        assert_eq!(
+            restored.sources[0]
+                .pdf_passwords
+                .get("*.pdf")
+                .map(String::as_str),
+            Some("pdfpw")
+        );
+    }
+
+    #[test]
+    fn redact_keeps_full_env_ref_but_redacts_embedded_dollar_brace() {
+        let mut config = Config::default();
+        config.server.token = Some("${MY_TOKEN}".to_string());
+        let value = redacted_config_value(&config).unwrap();
+        assert_eq!(
+            value["server"]["token"],
+            Value::String("${MY_TOKEN}".to_string())
+        );
+        assert!(value["server"].get("__tokenLiteralSet").is_none());
+
+        config.server.token = Some("abc${DEF".to_string());
+        let value = redacted_config_value(&config).unwrap();
+        assert_eq!(value["server"]["token"], Value::Null);
+        assert_eq!(value["server"]["__tokenLiteralSet"], Value::Bool(true));
+    }
+
+    #[test]
+    fn loaded_from_draft_resolves_restored_token_and_new_url() {
+        let path = temp_config_path("draft");
+        write_existing(&path, TOKEN_YAML);
+        let mut form = redacted_form(TOKEN_YAML);
+        form["server"].as_object_mut().unwrap().insert(
+            "url".to_string(),
+            Value::String("http://127.0.0.1:9999".to_string()),
+        );
+        let loaded = loaded_from_draft(form, &path).unwrap();
+        assert_eq!(loaded.token, "secret-token");
+        assert_eq!(loaded.server_url, "http://127.0.0.1:9999");
+    }
 }

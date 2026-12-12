@@ -468,23 +468,32 @@ impl Config {
     /// Load and fully resolve (secrets included) from config text;
     /// `path` is used only to resolve relative paths and name errors.
     pub fn load_from_str(text: &str, path: &Path) -> Result<Loaded> {
-        let mut config: Config = serde_yaml_ng::from_str(text)
+        let config: Config = serde_yaml_ng::from_str(text)
             .with_context(|| format!("parse {} as YAML", path.display()))?;
         let base_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
+        config.resolve(&base_dir)
+    }
 
+    /// Fully resolve a parsed config: server URL + API token (env name,
+    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), then validate
+    /// with secrets required. `load_from_str` is parse + this; the GUI
+    /// draft check calls this directly on the already-parsed draft so
+    /// restored literal secrets survive (a saveable-YAML round-trip
+    /// would strip them).
+    pub fn resolve(mut self, base_dir: &Path) -> Result<Loaded> {
         let server_url = env_nonempty("MEM2_URL")
-            .or_else(|| config.server.url.clone().filter(|u| !u.trim().is_empty()))
+            .or_else(|| self.server.url.clone().filter(|u| !u.trim().is_empty()))
             .unwrap_or_else(|| "http://127.0.0.1:8799".to_string())
             .trim_end_matches('/')
             .to_string();
 
-        let raw_token = match &config.server.token_env {
+        let raw_token = match &self.server.token_env {
             Some(var) => Some(read_env_secret(var, "server.token_env")?),
-            None => config.server.token.clone(),
+            None => self.server.token.clone(),
         };
         let token = match raw_token {
             Some(t) => expand_env(&t)
@@ -504,20 +513,20 @@ impl Config {
         if token.trim().is_empty() {
             bail!("mem2 API key is empty (server.token / token_env resolved to nothing)");
         }
-        config.server.token = Some(token.clone());
+        self.server.token = Some(token.clone());
 
-        validate_inner(&mut config, &base_dir, true)?;
+        validate_inner(&mut self, base_dir, true)?;
 
-        let state_path = match &config.state_file {
-            Some(p) => resolve_under(&base_dir, p),
+        let state_path = match &self.state_file {
+            Some(p) => resolve_under(base_dir, p),
             None => base_dir.join("mem2-collect.state.json"),
         };
 
         Ok(Loaded {
-            config,
+            config: self,
             server_url,
             token,
-            base_dir,
+            base_dir: base_dir.to_path_buf(),
             state_path,
         })
     }
