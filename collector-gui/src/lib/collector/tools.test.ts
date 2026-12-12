@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+
+import type { ToolsConfig } from "#lib/tauri";
+
+import { envVarNameError, toolReadiness, videoSetupCommand } from "./tools";
+
+function tools(partial: Partial<ToolsConfig> = {}): ToolsConfig {
+  return { stt: {}, commands: {}, ...partial };
+}
+
+describe("toolReadiness", () => {
+  it("reports nothing ready with no tools configured", () => {
+    expect(toolReadiness(tools())).toEqual({
+      ocrImage: false,
+      ocrPdf: false,
+      audio: false,
+      video: false,
+    });
+    expect(toolReadiness(null)).toEqual({
+      ocrImage: false,
+      ocrPdf: false,
+      audio: false,
+      video: false,
+    });
+  });
+
+  it("ocr_image enables images and scanned PDFs", () => {
+    const readiness = toolReadiness(tools({ commands: { ocr_image: "tesseract" } }));
+    expect(readiness.ocrImage).toBe(true);
+    expect(readiness.ocrPdf).toBe(true);
+    expect(readiness.audio).toBe(false);
+  });
+
+  it("ocr_mode skip disables scanned-PDF readiness", () => {
+    const readiness = toolReadiness(tools({ ocr_mode: "skip", commands: { ocr_pdf: "ocrmypdf" } }));
+    expect(readiness.ocrPdf).toBe(false);
+  });
+
+  it("audio needs a transcribe command or an STT URL", () => {
+    expect(toolReadiness(tools({ commands: { transcribe: "whisper" } })).audio).toBe(true);
+    expect(toolReadiness(tools({ stt: { url: "https://api.example.com/stt" } })).audio).toBe(true);
+    expect(toolReadiness(tools({ stt: { url: "  " } })).audio).toBe(false);
+  });
+
+  it("video needs subtitle extraction, or ffmpeg plus transcription", () => {
+    expect(toolReadiness(tools({ commands: { extract_subtitles: "yt-dlp" } })).video).toBe(true);
+    expect(toolReadiness(tools({ commands: { extract_audio: "ffmpeg" } })).video).toBe(false);
+    expect(
+      toolReadiness(tools({ commands: { extract_audio: "ffmpeg", transcribe: "whisper" } })).video,
+    ).toBe(true);
+  });
+});
+
+describe("videoSetupCommand", () => {
+  it("points at extract_audio until it is configured, then transcribe", () => {
+    expect(videoSetupCommand(tools())).toBe("extract_audio");
+    expect(videoSetupCommand(tools({ commands: { extract_audio: "ffmpeg" } }))).toBe("transcribe");
+  });
+});
+
+describe("envVarNameError", () => {
+  it("accepts blank and well-formed names", () => {
+    expect(envVarNameError(undefined)).toBeUndefined();
+    expect(envVarNameError(null)).toBeUndefined();
+    expect(envVarNameError("")).toBeUndefined();
+    expect(envVarNameError("MEM2_API_KEY")).toBeUndefined();
+    expect(envVarNameError("_PRIVATE1")).toBeUndefined();
+  });
+
+  it("rejects malformed names", () => {
+    expect(envVarNameError("bad-name")).toBeDefined();
+    expect(envVarNameError("9LIVES")).toBeDefined();
+    expect(envVarNameError("has space")).toBeDefined();
+  });
+});

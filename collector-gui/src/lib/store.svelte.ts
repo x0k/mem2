@@ -51,7 +51,13 @@ import {
 // ---------------------------------------------------------------------------
 
 export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) return err.message;
+  // Tauri command rejections arrive as serialized error objects.
+  if (err && typeof err === "object" && "message" in err) {
+    const message = (err as { message: unknown }).message;
+    if (typeof message === "string") return message;
+  }
+  return String(err);
 }
 
 export function failureMessage(failure: FailedTask<unknown>): string {
@@ -77,11 +83,11 @@ export function plainStats(stats: Stats): string {
   return parts.length > 0 ? parts.join(" · ") : "Nothing new";
 }
 
-function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
+export function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
   return typeof cfg?.server?.url === "string" && cfg.server.url.trim() !== "";
 }
 
-function normalizeConfig(cfg: CollectorConfig): CollectorConfig {
+export function normalizeConfig(cfg: CollectorConfig): CollectorConfig {
   const root: CollectorConfig = cfg && typeof cfg === "object" ? cfg : defaultConfig();
   if (!root.server || typeof root.server !== "object") root.server = {};
   if (!root.tools || typeof root.tools !== "object") root.tools = { stt: {}, commands: {} };

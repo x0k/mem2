@@ -10,12 +10,13 @@
     "dev": "pnpm --filter mem2-ui run package && vite dev",
     "dev:browser": "pnpm --filter mem2-ui run package && VITE_BROWSER_MOCK=1 vite dev",
     "build": "pnpm --filter mem2-ui run package && vite build",
+    "test": "pnpm --filter mem2-ui run package && vitest run",
     "preview": "vite preview",
     "check": "pnpm --filter mem2-ui run package && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "eslint . --max-warnings=0",
-    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run build",
+    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run test && pnpm run build",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -34,12 +35,14 @@
     "@iconify-json/lucide": "catalog:",
     "@sveltejs/adapter-static": "catalog:",
     "@sveltejs/kit": "catalog:",
+    "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tauri-apps/cli": "^2",
     "@xyflow/svelte": "catalog:",
     "svelte": "catalog:",
     "tailwindcss": "catalog:",
-    "unplugin-icons": "catalog:"
+    "unplugin-icons": "catalog:",
+    "vitest": "catalog:"
   },
   "engines": {
     "node": ">=26"
