@@ -72,6 +72,26 @@ pnpm --filter mem2-collector-gui run tauri build
 This produces the platform bundle (NSIS/MSI exe on Windows, `.deb` /
 AppImage bundles on Linux, `.app` on macOS unsigned).
 
+### Code signing
+
+Bundles are currently **unsigned**, and no CI job builds them at all
+(`rust.yml` only `cargo check`s the GUI). To ship signed builds:
+
+- **Windows:** Authenticode via `bundle.windows.certificateThumbprint`
+  (OV/EV certificate in the CI runner) or a custom `signCommand`;
+  without it, SmartScreen shows an "unknown publisher" warning.
+  Azure Trusted Signing is the cheaper hosted alternative.
+- **macOS:** Developer ID Application certificate + notarization
+  (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+  `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`,
+  `APPLE_TEAM_ID` secrets for `tauri-action`); without it, Gatekeeper
+  blocks the app. `icon.icns` was generated from the 256px PNG —
+  regenerate from a 1024px master for crisp icons.
+- **Linux:** no signing convention for deb/rpm/AppImage.
+
+Updater signing (`TAURI_SIGNING_PRIVATE_KEY`) is not needed — the app
+has no updater plugin.
+
 ## Config and secrets
 
 The GUI uses the canonical config path from
@@ -82,25 +102,30 @@ The GUI uses the canonical config path from
 
 On first launch — no config file at that path yet, or a config whose
 server URL is blank — the app shows a blocking connection-setup dialog
-(server URL + API key env var name, prefilled with
-`http://127.0.0.1:8799` / `MEM2_API_KEY`) and the rest of the UI stays
+(server URL + API key, prefilled with `http://127.0.0.1:8799`) and the
+rest of the UI stays
 inaccessible until the settings are saved there; only then is the
 config file created. The dialog can test the connection before
 continuing, but a passing check is not required to proceed.
 
-Secrets follow the collector's existing model: the form edits env-var
-_names_ (`token_env`, `password_env`, `api_key_env`), never values.
-Resolved secrets are stripped before anything is written back to YAML.
-Literal tokens/passwords already in the file are masked in the form
-(blank = keep) and round-trip only between the file and the Rust side.
-`pdf_passwords` values are likewise masked in the form view. The raw
-YAML tab edits the file verbatim (comments preserved) — it is your
-file, on your machine, shown in your own app.
+Secrets follow the collector's existing model with one GUI addition:
+the server API key typed into Settings or the setup wizard is stored
+in the OS keyring (`mem2-collect` / `server-api-key`), never in the
+config file, and takes effect on the next check/run with no restart.
+Loads resolve `token_env`/literal first, then the keyring entry, then
+`MEM2_API_KEY`/`MEM2_TOKEN`. Other secrets still follow the env-name
+model (`password_env`, `api_key_env` fields name the variable, never
+hold the value). Resolved secrets are stripped before anything is
+written back to YAML. Literal tokens/passwords already in the file
+are masked in the form (blank = keep) and round-trip only between the
+file and the Rust side. `pdf_passwords` values are likewise masked in
+the form view. The raw YAML tab edits the file verbatim (comments
+preserved) — it is your file, on your machine, shown in your own app.
 
-The GUI process inherits the launch environment, so set
-`MEM2_API_KEY` (or the env var named in the config) before starting
-the app, e.g. from the shell you launch it from, or via Windows
-user environment variables.
+The GUI process inherits the launch environment, so a `token_env` /
+`MEM2_API_KEY` fallback only sees variables set before the app
+started, e.g. from the shell you launch it from, or via Windows user
+environment variables. A key typed into the GUI needs no such setup.
 
 ## Troubleshooting
 
