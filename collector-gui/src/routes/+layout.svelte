@@ -6,10 +6,10 @@
   import Settings from "~icons/lucide/settings";
 
   import "../app.css";
-  import ConnectionSetupDialog from "../lib/ConnectionSetupDialog.svelte";
-  import SettingsDialog from "../lib/SettingsDialog.svelte";
-  import { createAppStore, setApp } from "../lib/store.svelte";
-  import { onPathDrop } from "../lib/tauri";
+  import ConnectionSetupDialog from "#lib/ConnectionSetupDialog.svelte";
+  import SettingsDialog from "#lib/SettingsDialog.svelte";
+  import { createAppStore, setApp } from "#lib/store.svelte";
+  import { onPathDrop } from "#lib/tauri";
 
   const app = setApp(createAppStore());
 
@@ -59,7 +59,7 @@
   // fresh countdown.
   $effect(() => {
     if (!app.notice) return;
-    const timer = setTimeout(() => app.dismissNotice(), 5000);
+    const timer = setTimeout(() => app.dismissSettlement(), 5000);
     return () => clearTimeout(timer);
   });
 
@@ -137,8 +137,8 @@
 <ConnectionSetupDialog />
 <SettingsDialog />
 {#if app.error}
-  <Toast text={app.error} kind="err" ondismiss={() => app.dismissError()} />
+  <Toast text={app.error} kind="err" ondismiss={() => app.dismissSettlement()} />
 {/if}
 {#if app.notice}
-  <Toast text={app.notice} kind="ok" ondismiss={() => app.dismissNotice()} />
+  <Toast text={app.notice} kind="ok" ondismiss={() => app.dismissSettlement()} />
 {/if}

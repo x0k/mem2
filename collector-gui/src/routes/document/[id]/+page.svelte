@@ -22,15 +22,15 @@
   import Shapes from "~icons/lucide/shapes";
   import Tags from "~icons/lucide/tags";
 
-  import DocumentCard, { hitToCard } from "../../../lib/DocumentCard.svelte";
-  import { failureMessage, getApp } from "../../../lib/store.svelte";
+  import DocumentCard, { hitToCard } from "#lib/DocumentCard.svelte";
+  import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientDeleteDocument,
     clientGetDocument,
     clientGetRelated,
     type DocumentBody,
     type Hit,
-  } from "../../../lib/tauri";
+  } from "#lib/tauri";
 
   const app = getApp();
   const id = $derived(page.params.id ?? "");

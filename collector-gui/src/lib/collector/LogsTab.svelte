@@ -2,7 +2,7 @@
   import { Button, Panel } from "mem2-ui";
   import { tick } from "svelte";
 
-  import { getApp } from "../store.svelte";
+  import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
 

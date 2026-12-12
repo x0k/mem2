@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { Category, Hit } from "./tauri";
+  import type { Category, Hit } from "#lib/tauri";
 
   /** Unified view-model for a document row, whether from a document list
    * summary or a search/related hit. Field names are camelCase; parents
@@ -44,9 +44,9 @@
   import ExternalLink from "~icons/lucide/external-link";
   import Globe from "~icons/lucide/globe";
 
-  import Highlight from "./Highlight.svelte";
-  import { sourceIcon } from "./source-icons";
-  import { SOURCE_TYPES } from "./tauri";
+  import Highlight from "#lib/Highlight.svelte";
+  import { sourceIcon } from "#lib/source-icons";
+  import { SOURCE_TYPES } from "#lib/tauri";
 
   interface Props extends DocumentCardData {
     /** Terms to mark in the title and snippet (search results). */

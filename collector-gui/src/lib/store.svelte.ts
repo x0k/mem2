@@ -26,6 +26,7 @@ import {
   appInfo as fetchAppInfo,
   autostartEnabled,
   daemonStatus,
+  defaultConfig,
   getConfig as fetchConfig,
   getConfigText as fetchConfigText,
   pickDirectory,
@@ -43,7 +44,7 @@ import {
   type SourceConfig,
   type SourceOutcome,
   type Stats,
-} from "./tauri";
+} from "#lib/tauri";
 
 // ---------------------------------------------------------------------------
 // Pure stateless helpers at module level (no factory state captured).
@@ -81,7 +82,7 @@ function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean 
 }
 
 function normalizeConfig(cfg: CollectorConfig): CollectorConfig {
-  const root: CollectorConfig = cfg && typeof cfg === "object" ? cfg : ({} as CollectorConfig);
+  const root: CollectorConfig = cfg && typeof cfg === "object" ? cfg : defaultConfig();
   if (!root.server || typeof root.server !== "object") root.server = {};
   if (!root.tools || typeof root.tools !== "object") root.tools = { stt: {}, commands: {} };
   if (!root.tools.commands || typeof root.tools.commands !== "object") root.tools.commands = {};
@@ -215,8 +216,7 @@ export function createAppStore() {
       url: connectionConfigured(config) ? (config.server?.url ?? "") : "http://127.0.0.1:8799",
       api_key: "",
     };
-    checkQuery.clear();
-    checkQuery.current = undefined;
+    invalidateCheck();
   }
 
   function applyServerDraft(): void {
@@ -270,7 +270,7 @@ export function createAppStore() {
     saved: CollectorConfig | null | undefined,
     fallback: CollectorConfig | null,
   ): Promise<void> {
-    config = normalizeConfig(saved ?? fallback ?? ({} as CollectorConfig));
+    config = normalizeConfig(saved ?? fallback ?? defaultConfig());
     yamlText = await fetchConfigText();
     markClean();
   }
@@ -388,6 +388,12 @@ export function createAppStore() {
     onFailure: (failure) => recordFailure(failure),
   });
 
+  const keyringTask = createTask({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal, key: string) => setServerApiKey(key),
+    onFailure: (failure) => recordFailure(failure),
+  });
+
   // Save-only task: the follow-up (start polling / run once) is kicked
   // off from onSuccess, so a failure here always means the save itself
   // failed and the appended source rolls back unconditionally.
@@ -422,8 +428,7 @@ export function createAppStore() {
       if (connectionConfigured(config)) needsConnectionSetup = false;
       if (config) expandSourceIndex = config.sources.length - 1;
       recordSuccess("Source saved.");
-      checkQuery.clear();
-      checkQuery.current = undefined;
+      invalidateCheck();
       if (mode === "start") startTask.run();
     },
     onFailure: (_failure, source) => {
@@ -542,6 +547,7 @@ export function createAppStore() {
     task: { readonly isProcessing: boolean };
     label: () => string | null;
   }[] = [
+    { task: keyringTask, label: () => "Storing API key" },
     { task: checkQuery, label: () => "Checking connection" },
     {
       task: runQuery,
@@ -620,8 +626,13 @@ export function createAppStore() {
     saveSettingsTask.run();
   }
 
-  function doSaveYaml(): void {
-    saveYamlTask.run();
+  async function doSaveYaml(): Promise<boolean> {
+    try {
+      await saveYamlTask.runAsync();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function doReload(): void {
@@ -670,14 +681,6 @@ export function createAppStore() {
     if (settlement) dismissedSeq = settlement.at;
   }
 
-  function dismissError(): void {
-    dismissSettlement();
-  }
-
-  function dismissNotice(): void {
-    dismissSettlement();
-  }
-
   // Restore the in-memory config from the last clean snapshot (load or
   // successful save), discarding unsaved form edits.
   function discardChanges(): void {
@@ -718,13 +721,10 @@ export function createAppStore() {
     const key = serverDraft.api_key.trim();
     if (!key) return true;
     try {
-      await setServerApiKey(key);
+      await keyringTask.runAsync(key);
       serverDraft.api_key = "";
       return true;
     } catch {
-      recordLocalError(
-        "Could not store the API key in the OS keyring. It was not saved or tested.",
-      );
       return false;
     }
   }
@@ -735,9 +735,8 @@ export function createAppStore() {
   // reported); the caller should not save then.
   async function setServerApiKeyValue(key: string): Promise<boolean> {
     try {
-      await setServerApiKey(key);
+      await keyringTask.runAsync(key);
     } catch {
-      recordLocalError("Could not store the API key in the OS keyring. It was not saved.");
       return false;
     }
     if (config) {
@@ -861,8 +860,7 @@ export function createAppStore() {
     clearSettingsFocus,
     queueCaptureDrop,
     clearCaptureDrop,
-    dismissError,
-    dismissNotice,
+    dismissSettlement,
     discardChanges,
     retryLoad,
     clearLogs,

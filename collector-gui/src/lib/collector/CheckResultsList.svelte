@@ -1,8 +1,8 @@
 <script lang="ts">
   import { Badge } from "mem2-ui";
 
-  import type { CheckResult } from "../tauri";
-  import { plainCheckLabel } from "./checks";
+  import { plainCheckLabel } from "#lib/collector/checks";
+  import type { CheckResult } from "#lib/tauri";
 
   let { results }: { results: CheckResult[] } = $props();
 </script>

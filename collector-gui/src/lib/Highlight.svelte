@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { registerHighlight } from "./highlight";
+  import { registerHighlight } from "#lib/highlight";
 
   interface Props {
     text: string;

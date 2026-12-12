@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
+  import { INTERVAL_PRESETS, isPresetInterval } from "#lib/collector/interval";
 
   // Preset-or-custom interval editor shared by Settings (default
   // interval) and the per-source selects. Explicit custom-mode state:

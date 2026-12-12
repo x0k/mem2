@@ -5,16 +5,16 @@
   import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
   import { EditorState } from "@codemirror/state";
   import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
-  import { Button, Panel, Spinner } from "mem2-ui";
+  import { Button, createQuery, Panel, Spinner } from "mem2-ui";
   import { untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import Check from "~icons/lucide/check";
   import Copy from "~icons/lucide/copy";
   import Download from "~icons/lucide/download";
 
-  import { getApp } from "../store.svelte";
-  import { configSchema } from "../tauri";
-  import BusyLabel from "./BusyLabel.svelte";
+  import BusyLabel from "#lib/collector/BusyLabel.svelte";
+  import { getApp } from "#lib/store.svelte";
+  import { configSchema } from "#lib/tauri";
 
   const app = getApp();
 
@@ -24,35 +24,19 @@
   // it defensively with small type guards below.
   type SchemaNode = Record<string, unknown>;
 
-  let schema = $state<unknown>(null);
-  let schemaLoading = $state(true);
-  let schemaFailed = $state(false);
   let schemaAttempt = $state(0);
-
-  async function loadSchema(attempt: number): Promise<void> {
-    schemaLoading = true;
-    schemaFailed = false;
-    try {
-      const result = await configSchema();
-      if (attempt !== schemaAttempt) return;
-      schema = result;
-      schemaLoading = false;
-    } catch {
-      if (attempt !== schemaAttempt) return;
-      schemaFailed = true;
-      schemaLoading = false;
-    }
-  }
-
-  $effect(() => {
-    void loadSchema(schemaAttempt);
+  const schemaQuery = createQuery({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal, _attempt: number) => configSchema(),
+    deps: (): [number] => [schemaAttempt],
   });
+  const schemaLoading = $derived(schemaQuery.isProcessing);
+  const schemaFailed = $derived(schemaQuery.isFailed);
+  const schemaRoot = $derived(isSchemaNode(schemaQuery.current) ? schemaQuery.current : null);
 
   function retrySchema(): void {
     schemaAttempt++;
   }
-
-  const schemaRoot = $derived(isSchemaNode(schema) ? schema : null);
 
   function isSchemaNode(value: unknown): value is SchemaNode {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -160,9 +144,9 @@
     return entries;
   });
 
-  let schemaQuery = $state("");
+  let schemaFilter = $state("");
   const filteredSchemaEntries = $derived.by(() => {
-    const needle = schemaQuery.trim().toLowerCase();
+    const needle = schemaFilter.trim().toLowerCase();
     if (!needle) return schemaEntries;
     return schemaEntries.filter(
       (entry) =>
@@ -195,12 +179,10 @@
 
   // --- Editor dirty tracking --------------------------------------------
   // savedText is seeded once from app.yamlText when it first becomes
-  // non-empty. A save click snapshots the text into pendingSaveText; the
-  // effect below settles it once the store is idle again (adopting the
-  // snapshot as saved only when no error was recorded).
+  // non-empty; handleSave adopts the saved snapshot from the save
+  // task's own settlement (doSaveYaml resolves true/false).
   let savedText = $state("");
   let savedInitialized = false;
-  let pendingSaveText = $state<string | null>(null);
   let confirmReload = $state(false);
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -210,12 +192,15 @@
       savedInitialized = true;
       savedText = app.yamlText;
     }
-    if (pendingSaveText !== null && app.busy === null) {
-      if (!app.error) savedText = pendingSaveText;
-      pendingSaveText = null;
+  });
+
+  async function handleSave(): Promise<void> {
+    const text = app.yamlText;
+    if (await app.doSaveYaml()) {
+      savedText = text;
       confirmReload = false;
     }
-  });
+  }
 
   $effect(() => {
     return () => {
@@ -396,14 +381,7 @@
           class="field min-h-0 flex-1 overflow-hidden p-0 font-mono text-xs"
         ></div>
         <div class="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            disabled={app.busy !== null}
-            onclick={() => {
-              pendingSaveText = app.yamlText;
-              app.doSaveYaml();
-            }}
-          >
+          <Button variant="primary" disabled={app.busy !== null} onclick={() => void handleSave()}>
             Save file
           </Button>
           {#if confirmReload && isYamlDirty()}
@@ -464,7 +442,7 @@
             class="field mb-2 w-full shrink-0"
             placeholder="Find a setting…"
             aria-label="Find a setting"
-            bind:value={schemaQuery}
+            bind:value={schemaFilter}
           />
           <div class="min-h-0 flex-1 overflow-y-auto">
             {#if filteredSchemaEntries.length === 0}

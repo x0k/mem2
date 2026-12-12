@@ -1,8 +1,8 @@
 <script lang="ts">
   import { Field, Switch } from "mem2-ui";
 
-  import type { SourceConfig } from "../tauri";
-  import { envVarNameError } from "./tools";
+  import { envVarNameError } from "#lib/collector/tools";
+  import type { SourceConfig } from "#lib/tauri";
 
   // Per-type fields shared by the Add Source wizard (base fields) and
   // the Sources editor (`editor` adds port/TLS/limits).

@@ -16,17 +16,17 @@
   import X from "~icons/lucide/x";
   import Youtube from "~icons/lucide/youtube";
 
-  import { getApp } from "../store.svelte";
-  import type { SourceConfig, SourceKind } from "../tauri";
-  import BusyLabel from "./BusyLabel.svelte";
-  import CheckResultsList from "./CheckResultsList.svelte";
-  import DisclosureButton from "./DisclosureButton.svelte";
-  import { INTERVAL_PRESETS } from "./interval";
-  import IntervalSelect from "./IntervalSelect.svelte";
-  import PathField from "./PathField.svelte";
-  import SourceTypeFields from "./SourceTypeFields.svelte";
-  import { gotoCollectorTab } from "./tab";
-  import { toolReadiness, videoSetupCommand } from "./tools";
+  import BusyLabel from "#lib/collector/BusyLabel.svelte";
+  import CheckResultsList from "#lib/collector/CheckResultsList.svelte";
+  import DisclosureButton from "#lib/collector/DisclosureButton.svelte";
+  import { INTERVAL_PRESETS } from "#lib/collector/interval";
+  import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
+  import PathField from "#lib/collector/PathField.svelte";
+  import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
+  import { gotoCollectorTab } from "#lib/collector/tab";
+  import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { getApp } from "#lib/store.svelte";
+  import type { SourceConfig, SourceKind } from "#lib/tauri";
 
   const app = getApp();
 
@@ -234,30 +234,37 @@
     recomputeFormatRules();
   }
 
-  const wizardDetailsValid = $derived.by(() => {
+  const wizardMissing = $derived.by<string[]>(() => {
     const src = wizardSource ?? {};
     const filled = (value: unknown): boolean =>
       typeof value === "string" && value.trim().length > 0;
+    const missing: string[] = [];
+    const need = (value: unknown, label: string): void => {
+      if (!filled(value)) missing.push(label);
+    };
     switch (wizardKind) {
       case "folder":
       case "vault":
       case "maildir":
-        return filled(src.path);
+        need(src.path, "folder path");
+        break;
       case "rss":
-        return filled(src.url) || filled(src.path);
+        if (!filled(src.url) && !filled(src.path)) missing.push("feed URL or file");
+        break;
       case "imap":
-        return (
-          filled(src.host) &&
-          filled(src.username) &&
-          filled(src.password_env) &&
-          filled(src.mailbox)
-        );
+        need(src.host, "mail server");
+        need(src.username, "username");
+        need(src.password_env, "password setting");
+        need(src.mailbox, "mailbox");
+        break;
       case "youtube_api":
-        return filled(src.channel_id) && filled(src.api_key_env);
-      default:
-        return false;
+        need(src.channel_id, "channel ID");
+        need(src.api_key_env, "API key setting");
+        break;
     }
+    return missing;
   });
+  const wizardDetailsValid = $derived(wizardMissing.length === 0);
 
   function selectWizardKind(entry: WizardKind): void {
     wizardKind = entry.kind;
@@ -524,6 +531,9 @@
                   </div>
                 {/each}
               </div>
+              {#if selectedFormats.filter((v) => tileEnabled(v)).length === 1}
+                <p class="text-muted text-xs">At least one format must stay selected.</p>
+              {/if}
             </div>
           {/if}
 
@@ -590,6 +600,9 @@
               }}>Continue</Button
             >
           </div>
+          {#if !wizardDetailsValid}
+            <p class="text-muted text-xs">Still needed: {wizardMissing.join(", ")}</p>
+          {/if}
         </div>
       {:else}
         <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>

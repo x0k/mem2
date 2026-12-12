@@ -7,13 +7,13 @@
   import Wrench from "~icons/lucide/wrench";
   import X from "~icons/lucide/x";
 
-  import CheckResultsList from "./collector/CheckResultsList.svelte";
-  import DisclosureButton from "./collector/DisclosureButton.svelte";
-  import IntervalSelect from "./collector/IntervalSelect.svelte";
-  import { gotoCollectorTab } from "./collector/tab";
-  import { envVarNameError } from "./collector/tools";
-  import { modalDialog } from "./modal";
-  import { getApp } from "./store.svelte";
+  import CheckResultsList from "#lib/collector/CheckResultsList.svelte";
+  import DisclosureButton from "#lib/collector/DisclosureButton.svelte";
+  import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
+  import { gotoCollectorTab } from "#lib/collector/tab";
+  import { envVarNameError } from "#lib/collector/tools";
+  import { modalDialog } from "#lib/modal";
+  import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
 
@@ -103,17 +103,15 @@
     app.checkConnectionDraft();
   }
 
-  // Deep-link focus: when Settings is opened aimed at one program
-  // command, expand the Program commands section and focus its input
-  // once the DOM has updated. Clearing the pending focus makes this
-  // effect re-run as a no-op, so it cannot loop.
+  // On open: reset the armed Discard confirmation, and when aimed at
+  // one program command (deep link), expand the section and focus its
+  // input once the DOM has updated. Clearing the pending focus makes
+  // this effect re-run as a no-op, so it cannot loop.
   $effect(() => {
-    if (app.settingsOpen) confirmDiscard = false;
-  });
-
-  $effect(() => {
-    if (!app.settingsOpen || !app.settingsFocusCommand) return;
+    if (!app.settingsOpen) return;
+    confirmDiscard = false;
     const name = app.settingsFocusCommand;
+    if (!name) return;
     toolsAdvanced = true;
     void tick().then(() => {
       document.getElementById(`tool-command-${name}`)?.focus();

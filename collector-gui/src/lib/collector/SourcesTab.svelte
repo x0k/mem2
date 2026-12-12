@@ -3,7 +3,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Alert, Button, createQuery, Field, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import ChevronDown from "~icons/lucide/chevron-down";
   import Folder from "~icons/lucide/folder";
   import Inbox from "~icons/lucide/inbox";
@@ -15,14 +15,19 @@
   import Save from "~icons/lucide/save";
   import Youtube from "~icons/lucide/youtube";
 
-  import { getApp, plainStats } from "../store.svelte";
-  import { sourcePreviews, type RuleConfig, type SourceConfig, type SourcePreview } from "../tauri";
-  import AddSourceTab from "./AddSourceTab.svelte";
-  import BusyLabel from "./BusyLabel.svelte";
-  import DisclosureButton from "./DisclosureButton.svelte";
-  import IntervalSelect from "./IntervalSelect.svelte";
-  import PathField from "./PathField.svelte";
-  import SourceTypeFields from "./SourceTypeFields.svelte";
+  import AddSourceTab from "#lib/collector/AddSourceTab.svelte";
+  import BusyLabel from "#lib/collector/BusyLabel.svelte";
+  import DisclosureButton from "#lib/collector/DisclosureButton.svelte";
+  import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
+  import PathField from "#lib/collector/PathField.svelte";
+  import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
+  import { getApp, plainStats } from "#lib/store.svelte";
+  import {
+    sourcePreviews,
+    type RuleConfig,
+    type SourceConfig,
+    type SourcePreview,
+  } from "#lib/tauri";
 
   const app = getApp();
 
@@ -702,6 +707,7 @@
                   <Button
                     size="sm"
                     variant="danger-ghost"
+                    data-remove-confirm={si}
                     disabled={app.busy !== null}
                     onclick={() => removeSource(si)}>Confirm removal</Button
                   >
@@ -714,7 +720,14 @@
                   <Button
                     variant="danger-ghost"
                     disabled={app.busy !== null}
-                    onclick={() => (pendingRemoveIndex = si)}>Remove source</Button
+                    onclick={() => {
+                      pendingRemoveIndex = si;
+                      void tick().then(() =>
+                        document
+                          .querySelector<HTMLElement>(`[data-remove-confirm="${si}"]`)
+                          ?.focus(),
+                      );
+                    }}>Remove source</Button
                   >
                 </div>
               {/if}

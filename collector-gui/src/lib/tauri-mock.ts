@@ -25,11 +25,11 @@ import type {
   SourceOutcome,
   Stats,
   StreamMessage,
-} from "./tauri";
-import { SOURCE_TYPES } from "./tauri";
-import type * as TauriApi from "./tauri";
+} from "#lib/tauri";
+import { defaultConfig, defaultSource, SOURCE_TYPES } from "#lib/tauri";
+import type * as TauriApi from "#lib/tauri";
 
-export { SOURCE_TYPES };
+export { defaultConfig, defaultSource, SOURCE_TYPES };
 
 const MOCK_AUTOSTART_KEY = "mem2-collect-autostart";
 
@@ -629,5 +629,7 @@ const _mockParity: typeof TauriApi = {
   clientDeleteDocument,
   clientCreateDocument,
   SOURCE_TYPES,
+  defaultConfig,
+  defaultSource,
 };
 void _mockParity;

@@ -1,4 +1,4 @@
-import type { ToolsConfig } from "../tauri";
+import type { ToolsConfig } from "#lib/tauri";
 
 // External-tool readiness for capture formats, mirroring the backend
 // extract logic (collector `extract.rs` / `tools.rs`): which formats work

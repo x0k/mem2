@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Button } from "mem2-ui";
 
-  import { getApp } from "../store.svelte";
+  import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
 

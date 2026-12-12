@@ -5,10 +5,10 @@
   import FolderOpen from "~icons/lucide/folder-open";
   import ScrollText from "~icons/lucide/scroll-text";
 
-  import LogsTab from "../../lib/collector/LogsTab.svelte";
-  import SourcesTab from "../../lib/collector/SourcesTab.svelte";
-  import { gotoCollectorTab, isCollectorTab, type CollectorTab } from "../../lib/collector/tab";
-  import YamlTab from "../../lib/collector/YamlTab.svelte";
+  import LogsTab from "#lib/collector/LogsTab.svelte";
+  import SourcesTab from "#lib/collector/SourcesTab.svelte";
+  import { gotoCollectorTab, isCollectorTab, type CollectorTab } from "#lib/collector/tab";
+  import YamlTab from "#lib/collector/YamlTab.svelte";
 
   const TAB_OPTIONS: { value: CollectorTab; label: string; icon: UiIcon }[] = [
     { value: "sources", label: "Sources", icon: FolderOpen },

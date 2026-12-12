@@ -16,9 +16,9 @@
   } from "mem2-ui";
   import X from "~icons/lucide/x";
 
-  import { gotoAddSource } from "../lib/collector/tab";
-  import DocumentCard, { hitToCard, type DocumentCardData } from "../lib/DocumentCard.svelte";
-  import { failureMessage, getApp } from "../lib/store.svelte";
+  import { gotoAddSource } from "#lib/collector/tab";
+  import DocumentCard, { hitToCard, type DocumentCardData } from "#lib/DocumentCard.svelte";
+  import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientListCategories,
     clientListDocuments,
@@ -28,7 +28,7 @@
     type CategoryKind,
     type DocumentFilters,
     type DocumentSummary,
-  } from "../lib/tauri";
+  } from "#lib/tauri";
 
   const app = getApp();
   const PAGE_SIZE = 20;
@@ -344,8 +344,7 @@
 <div class="space-y-4">
   <Panel>
     <form class="space-y-4" onsubmit={(event) => event.preventDefault()}>
-      <div class="flex flex-col gap-1.5">
-        <span class="text-muted text-[13px]">Search <span class="text-xs">(Ctrl+K)</span></span>
+      <Field label="Search" hint="Ctrl+K focuses this field." forId="client-search">
         <input
           id="client-search"
           type="search"
@@ -354,7 +353,7 @@
           aria-label="Search memories"
           bind:value={q}
         />
-      </div>
+      </Field>
 
       <div class="flex flex-wrap items-start gap-2">
         <div class="flex flex-col gap-1.5">

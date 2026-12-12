@@ -4,10 +4,10 @@
   import { Button, Field } from "mem2-ui";
   import PlugZap from "~icons/lucide/plug-zap";
 
-  import BusyLabel from "./collector/BusyLabel.svelte";
-  import CheckResultsList from "./collector/CheckResultsList.svelte";
-  import { modalDialog } from "./modal";
-  import { getApp } from "./store.svelte";
+  import BusyLabel from "#lib/collector/BusyLabel.svelte";
+  import CheckResultsList from "#lib/collector/CheckResultsList.svelte";
+  import { modalDialog } from "#lib/modal";
+  import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
 

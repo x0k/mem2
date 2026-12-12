@@ -12,8 +12,8 @@
   import Upload from "~icons/lucide/upload";
   import X from "~icons/lucide/x";
 
-  import { toolReadiness, videoSetupCommand } from "../../lib/collector/tools";
-  import { errorMessage, failureMessage, getApp, plainStats } from "../../lib/store.svelte";
+  import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { errorMessage, failureMessage, getApp, plainStats } from "#lib/store.svelte";
   import {
     capturePath,
     clientCreateDocument,
@@ -25,7 +25,7 @@
     type CaptureResult,
     type SourceOutcome,
     type SourceType,
-  } from "../../lib/tauri";
+  } from "#lib/tauri";
 
   const app = getApp();
 

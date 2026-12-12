@@ -120,6 +120,14 @@ export interface ToolsConfig {
   commands: Record<string, string>;
 }
 
+export function defaultConfig(): CollectorConfig {
+  return { server: {}, tools: { stt: {}, commands: {} }, sources: [] };
+}
+
+export function defaultSource(): SourceConfig {
+  return { type: "folder", name: "", rules: [], pdf_passwords: {} };
+}
+
 export interface CollectorConfig {
   server: ServerConfig;
   interval_secs?: number | null;
