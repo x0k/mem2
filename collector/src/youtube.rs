@@ -12,7 +12,6 @@
 use anyhow::{Context as _, Result};
 
 use crate::client::CapturedDoc;
-use crate::text::html_to_text;
 
 #[derive(Debug, Clone)]
 pub struct WatchEntry {
@@ -46,17 +45,33 @@ pub fn video_id_of(url: &str) -> Option<String> {
     None
 }
 
-/// Parse a Takeout `watch-history.json`. Returns `None` when the document
-/// is not a JSON array of history entries (sniffing for folder sources).
+/// Parse a Takeout `watch-history.json`: a bare array of history
+/// entries, or the same array wrapped in `{"items": [...]}`. Individual
+/// malformed items (missing/non-string `titleUrl`, no extractable video
+/// id) are skipped, never fatal. Deleted/private videos are skipped
+/// too: nothing can be captured or returned to, and importing them
+/// would store dead links with no content. Repeated watches of one
+/// video collapse to the first
+/// (newest) entry — downstream identity is `youtube:{video_id}` anyway.
+/// Returns `None` when the document has no usable entries at all
+/// (sniffing for folder sources).
 pub fn parse_watch_history_json(bytes: &[u8]) -> Option<Vec<WatchEntry>> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let items = value.as_array()?;
+    let items = value
+        .as_array()
+        .or_else(|| value.get("items").and_then(|v| v.as_array()))?;
     let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     for item in items {
-        let url = item.get("titleUrl")?.as_str()?;
+        let Some(url) = item.get("titleUrl").and_then(|v| v.as_str()) else {
+            continue;
+        };
         let Some(video_id) = video_id_of(url) else {
             continue;
         };
+        if !seen_ids.insert(video_id.clone()) {
+            continue;
+        }
         let raw_title = item
             .get("title")
             .and_then(|t| t.as_str())
@@ -67,6 +82,9 @@ pub fn parse_watch_history_json(bytes: &[u8]) -> Option<Vec<WatchEntry>> {
             .unwrap_or(raw_title)
             .trim()
             .to_string();
+        if is_unavailable_title(&title) {
+            continue;
+        }
         let channel = item
             .get("subtitles")
             .and_then(|s| s.as_array())
@@ -75,13 +93,14 @@ pub fn parse_watch_history_json(bytes: &[u8]) -> Option<Vec<WatchEntry>> {
             .and_then(|n| n.as_str())
             .unwrap_or("")
             .to_string();
+        let title = if title.is_empty() {
+            url.to_string()
+        } else {
+            title
+        };
         out.push(WatchEntry {
             video_id,
-            title: if title.is_empty() {
-                url.to_string()
-            } else {
-                title
-            },
+            title,
             url: url.to_string(),
             channel,
             watched_at: item
@@ -94,62 +113,15 @@ pub fn parse_watch_history_json(bytes: &[u8]) -> Option<Vec<WatchEntry>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-/// Parse a Takeout `watch-history.html`. Entries repeat as
-/// `<a href="…watch?v=…">Title</a><br><a …>Channel</a><br>timestamp`;
-/// anything else in the file is chrome around the same shape.
-pub fn parse_watch_history_html(html: &str) -> Vec<WatchEntry> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find("youtube.com/watch?v=") {
-        let after_href = &rest[start..];
-        let Some(gt) = after_href.find('>') else {
-            break;
-        };
-        let title_text = &after_href[gt + 1..];
-        let Some(end) = title_text.to_ascii_lowercase().find("</a>") else {
-            break;
-        };
-        let title = html_to_text(&title_text[..end]);
-        let url_start = rest[..start]
-            .rfind("href=\"")
-            .map(|i| i + 6)
-            .unwrap_or(start);
-        let url_end = rest[start..]
-            .find('"')
-            .map(|i| start + i)
-            .unwrap_or(rest.len());
-        let url = rest[url_start.min(url_end)..url_end].to_string();
-        let tail = &title_text[end..];
-        let next = tail.find("youtube.com/watch?v=").unwrap_or(tail.len());
-        let (channel, watched_at) = parse_history_tail(&tail[..next]);
-        if let Some(video_id) = video_id_of(&url) {
-            out.push(WatchEntry {
-                video_id,
-                title: if title.is_empty() { url.clone() } else { title },
-                url,
-                channel,
-                watched_at,
-            });
-        }
-        rest = &tail[next..];
-    }
-    out
-}
-
-fn parse_history_tail(tail: &str) -> (String, String) {
-    let text = html_to_text(tail);
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let channel = lines
-        .first()
-        .map(|l| l.trim().to_string())
-        .unwrap_or_default();
-    let watched_at = lines
-        .iter()
-        .rev()
-        .find(|l| l.chars().filter(|c| c.is_ascii_digit()).count() >= 4)
-        .map(|l| l.trim().to_string())
-        .unwrap_or_default();
-    (channel, watched_at)
+/// Placeholder titles Takeout writes for videos that are gone or not
+/// public ("a video that has been deleted", "a private video", …):
+/// nothing can be captured or returned to, so callers skip these.
+fn is_unavailable_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    lower.contains("has been deleted")
+        || lower.contains("has been removed")
+        || lower.contains("private video")
+        || lower.contains("video unavailable")
 }
 
 /// Build the capture document for one history entry. `transcript` is the
@@ -292,19 +264,28 @@ mod tests {
     }
 
     #[test]
-    fn takeout_html_entries_parse() {
-        let html = r#"<div class="mdl-cell mdl-cell--12-col"><p class="mdl-typography--body-1"><a href="https://www.youtube.com/watch?v=vid001">A Video</a><br><a href="https://www.youtube.com/channel/UCx">Some Channel</a><br>May 1, 2024, 12:00:00 PM</p></div>
-        <div><p><a href="https://www.youtube.com/watch?v=vid002">Second</a><br>May 2, 2024, 1:00:00 PM</p></div>"#;
-        let entries = parse_watch_history_html(html);
-        assert_eq!(entries.len(), 2, "{entries:?}");
-        assert_eq!(entries[0].title, "A Video");
-        assert_eq!(entries[0].channel, "Some Channel");
-        assert!(
-            entries[0].watched_at.contains("2024"),
-            "{}",
-            entries[0].watched_at
-        );
-        assert_eq!(entries[1].video_id, "vid002");
+    fn takeout_json_skips_bad_items_and_dedupes() {
+        let json = br#"[
+        {"title":"Watched a video that has been deleted","titleUrl":"https://www.youtube.com/watch?v=deleted1","time":"2024-05-02T12:00:00.000Z","subtitles":[{"name":"Gone Channel"}]},
+        {"title":"No URL at all","time":"2024-05-02T12:01:00.000Z"},
+        {"title":"Numeric URL","titleUrl":123,"time":"2024-05-02T12:02:00.000Z"},
+        {"title":"Watched Again","titleUrl":"https://www.youtube.com/watch?v=deleted1","time":"2024-05-01T12:00:00.000Z"},
+        {"title":"Watched Something","titleUrl":"https://www.youtube.com/watch?v=ok123"}
+        ]"#;
+        let entries = parse_watch_history_json(json).unwrap();
+        // Deleted video (and its rewatch), missing-URL and numeric-URL
+        // items are all skipped; only the bare valid item remains.
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].video_id, "ok123");
+        assert_eq!(entries[0].title, "Something");
+        assert_eq!(entries[0].channel, "");
+        assert_eq!(entries[0].watched_at, "");
+
+        // Wrapped {"items": [...]} form parses too.
+        let wrapped = br#"{"items":[{"title":"Watched Wrapped","titleUrl":"https://youtu.be/wrap1","time":"2024-05-03T00:00:00.000Z"}]}"#;
+        let entries = parse_watch_history_json(wrapped).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].video_id, "wrap1");
     }
 
     #[test]

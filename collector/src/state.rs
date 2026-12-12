@@ -18,6 +18,11 @@ pub struct State {
     pub version: u32,
     #[serde(default)]
     pub sources: BTreeMap<String, SourceState>,
+    /// Dry runs must never record files as captured: a simulated
+    /// success would otherwise poison later real runs into skipping
+    /// items that were never sent. Runtime-only, never persisted.
+    #[serde(skip)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -25,6 +30,9 @@ pub struct SourceState {
     /// external_id -> what was captured for it.
     #[serde(default)]
     pub files: BTreeMap<String, FileState>,
+    /// See `State::dry_run`: dry runs record nothing.
+    #[serde(skip)]
+    pub dry_run: bool,
     /// Opaque per-source cursors: feed `etag`/`last_modified`, IMAP
     /// `uidvalidity`/`last_uid`.
     #[serde(default)]
@@ -108,7 +116,13 @@ impl State {
     }
 
     pub fn source(&mut self, name: &str) -> &mut SourceState {
-        self.sources.entry(name.to_string()).or_default()
+        let dry_run = self.dry_run;
+        self.sources
+            .entry(name.to_string())
+            .or_insert_with(|| SourceState {
+                dry_run,
+                ..Default::default()
+            })
     }
 }
 
@@ -124,6 +138,9 @@ impl SourceState {
     }
 
     pub fn record_file(&mut self, external_id: &str, size: u64, mtime_ns: i128, hash: String) {
+        if self.dry_run {
+            return;
+        }
         self.files.insert(
             external_id.to_string(),
             FileState {
@@ -135,6 +152,9 @@ impl SourceState {
     }
 
     pub fn touch_file(&mut self, external_id: &str, size: u64, mtime_ns: i128) {
+        if self.dry_run {
+            return;
+        }
         if let Some(f) = self.files.get_mut(external_id) {
             f.size = size;
             f.mtime_ns = mtime_ns;

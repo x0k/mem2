@@ -64,7 +64,13 @@ pub struct CollectorService {
 
 impl CollectorService {
     pub fn new(loaded: Loaded, dry_run: bool) -> Result<Self> {
-        let state = State::load(&loaded.state_path)?;
+        let mut state = State::load(&loaded.state_path)?;
+        // Dry runs record nothing (see State::dry_run): propagate the
+        // flag to entries loaded from disk as well as future ones.
+        state.dry_run = dry_run;
+        for source_state in state.sources.values_mut() {
+            source_state.dry_run = dry_run;
+        }
         Ok(Self {
             loaded,
             dry_run,
@@ -98,9 +104,9 @@ impl CollectorService {
 
     /// Run every configured source once, saving state after each.
     /// Equivalent to the CLI's `--once`.
-    pub async fn run_once(
+    pub async fn run_once<F: FnMut(ServiceEvent) + Send>(
         &mut self,
-        events: &mut dyn FnMut(ServiceEvent),
+        events: &mut F,
     ) -> Result<Vec<SourceOutcome>> {
         let (client, tools, http) = self.build_parts()?;
         let mut outcomes = Vec::new();
@@ -138,17 +144,50 @@ impl CollectorService {
     /// with a catch-all rule replaces the configured sources for this
     /// run only (the service's own config is restored afterwards).
     /// Equivalent to the CLI's `--import <path>`.
-    pub async fn import_once(
+    pub async fn import_once<F: FnMut(ServiceEvent) + Send>(
         &mut self,
         path: &Path,
-        events: &mut dyn FnMut(ServiceEvent),
+        events: &mut F,
+    ) -> Result<SourceOutcome> {
+        self.run_synthetic(path, SourceKind::Folder, "import", events)
+            .await
+    }
+
+    /// One-shot capture of a dropped/picked path (the desktop client's
+    /// Capture page): a YouTube Takeout file or a folder containing one
+    /// runs through Takeout parsing; anything else is a catch-all
+    /// folder import. Equivalent to [`Self::import_once`] for
+    /// non-Takeout paths.
+    pub async fn capture_once<F: FnMut(ServiceEvent) + Send>(
+        &mut self,
+        path: &Path,
+        events: &mut F,
+    ) -> Result<SourceOutcome> {
+        if !path.is_dir() && !path.is_file() {
+            anyhow::bail!("capture path {} does not exist", path.display());
+        }
+        if is_takeout_path(path) {
+            self.run_synthetic(path, SourceKind::YoutubeTakeout, "capture", events)
+                .await
+        } else {
+            self.run_synthetic(path, SourceKind::Folder, "capture", events)
+                .await
+        }
+    }
+
+    async fn run_synthetic<F: FnMut(ServiceEvent) + Send>(
+        &mut self,
+        path: &Path,
+        kind: SourceKind,
+        name: &str,
+        events: &mut F,
     ) -> Result<SourceOutcome> {
         if !path.is_dir() && !path.is_file() {
             anyhow::bail!("import path {} does not exist", path.display());
         }
         let synthetic = SourceConfig {
-            name: Some("import".into()),
-            kind: SourceKind::Folder,
+            name: Some(name.into()),
+            kind,
             path: Some(path.to_path_buf()),
             url: None,
             host: None,
@@ -167,9 +206,14 @@ impl CollectorService {
             channel_id: None,
             api_key_env: None,
             api_key: None,
-            // The explicit path argument is itself the scope
-            // declaration: one catch-all rule matches everything.
-            rules: vec![RuleConfig::default()],
+            // Folder: the explicit path argument is itself the scope
+            // declaration, so one catch-all rule matches everything.
+            // Takeout sources ignore rules (the file itself is the scope).
+            rules: if kind == SourceKind::Folder {
+                vec![RuleConfig::default()]
+            } else {
+                Vec::new()
+            },
             pre_extract: None,
             post_capture: None,
             id_prefix: None,
@@ -184,10 +228,10 @@ impl CollectorService {
 
     /// Poll on schedule until `shutdown` flips true. Honoured between
     /// sources; state is saved after every poll and once more at exit.
-    pub async fn run_daemon(
+    pub async fn run_daemon<F: FnMut(ServiceEvent) + Send>(
         &mut self,
         shutdown: &mut watch::Receiver<bool>,
-        events: &mut dyn FnMut(ServiceEvent),
+        events: &mut F,
     ) -> Result<()> {
         let (client, tools, http) = self.build_parts()?;
         let mut next_due: Vec<std::time::Instant> = self
@@ -463,6 +507,32 @@ where
     }
 }
 
+/// Whether `path` looks like a YouTube Takeout export: a
+/// `watch-history.*` file itself, or a folder containing one within
+/// depth 4 (mirroring how a `youtube_takeout` source discovers it).
+fn is_takeout_path(path: &Path) -> bool {
+    fn looks_like_takeout(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("watch-history") || lower.contains("watch_history")
+    }
+    if path.is_file() {
+        return path
+            .file_name()
+            .is_some_and(|name| looks_like_takeout(&name.to_string_lossy()));
+    }
+    if path.is_dir() {
+        return walkdir::WalkDir::new(path)
+            .max_depth(4)
+            .into_iter()
+            .flatten()
+            .any(|entry| {
+                entry.file_type().is_file()
+                    && looks_like_takeout(&entry.file_name().to_string_lossy())
+            });
+    }
+    false
+}
+
 /// Install the forwarding subscriber (with the same env-filter defaults
 /// as the CLI's stdout logger) and return the receiving end's sender
 /// clone target: events arrive on the returned receiver. Returns
@@ -543,8 +613,15 @@ mod tests {
 
         // Second run: the state file makes the unchanged file a skip.
         let outcomes = service.run_once(&mut |_| {}).await.unwrap();
-        assert_eq!(outcomes[0].stats.skipped, 1, "second run: {outcomes:?}");
-        assert_eq!(outcomes[0].stats.created, 0);
+        assert_eq!(outcomes[0].stats.created, 1, "second dry run: {outcomes:?}");
+        assert_eq!(outcomes[0].stats.skipped, 0, "second dry run: {outcomes:?}");
+        // Regression: dry runs simulate success — they must not record
+        // files as captured, or real runs would skip them forever.
+        assert!(
+            service.state.sources.values().all(|s| s.files.is_empty()),
+            "dry run recorded state: {:?}",
+            service.state.sources.keys().collect::<Vec<_>>()
+        );
 
         // One-shot import of a single file outside the configured source.
         let other = dir.join("other.md");
@@ -558,6 +635,39 @@ mod tests {
             service.loaded().config.sources[0].name,
             Some("vault".into())
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn capture_once_dispatches_takeout_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let text = format!(
+            "server:\n  token: test-token-123456\nsources:\n  - name: vault\n    type: folder\n    path: {0}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            dir.join("vault").display()
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, true).unwrap();
+
+        let outcome = service.capture_once(&takeout, &mut |_| {}).await.unwrap();
+        assert_eq!(outcome.source, "capture");
+        assert_eq!(outcome.stats.created, 1, "{outcome:?}");
+        // Configured sources are restored afterwards.
+        assert_eq!(service.loaded().config.sources.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

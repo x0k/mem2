@@ -20,7 +20,9 @@ pub const PDF_EXTS: [&str; 1] = ["pdf"];
 pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "tif"];
 pub const AUDIO_EXTS: [&str; 7] = ["mp3", "m4a", "wav", "flac", "ogg", "opus", "aac"];
 pub const VIDEO_EXTS: [&str; 8] = ["mp4", "mkv", "webm", "mov", "m4v", "avi", "mpg", "mpeg"];
-pub const GLYPH_EXTS: [&str; 7] = ["md", "markdown", "txt", "html", "htm", "epub", "docx"];
+pub const GLYPH_EXTS: [&str; 8] = [
+    "md", "markdown", "txt", "html", "htm", "epub", "docx", "odt",
+];
 
 /// Is this extension one the folder source can import at all?
 pub fn is_supported(ext: &str) -> bool {
@@ -80,6 +82,10 @@ pub async fn extract_path(path: &Path, tools: &Tools, pdf_passwords: &[String]) 
             let bytes = std::fs::read(path).context("read docx")?;
             extract_docx(&bytes)
         }
+        "odt" => {
+            let bytes = std::fs::read(path).context("read odt")?;
+            extract_odt(&bytes)
+        }
         "html" | "htm" => {
             let text = read_text_file(path)?;
             Ok(html_to_text(&text))
@@ -123,6 +129,7 @@ pub async fn extract_bytes(
         }
         "epub" => extract_epub(bytes),
         "docx" => extract_docx(bytes),
+        "odt" => extract_odt(bytes),
         "html" | "htm" => Ok(html_to_text(&String::from_utf8_lossy(bytes))),
         "md" | "markdown" | "txt" | "text" => Ok(String::from_utf8_lossy(bytes).into_owned()),
         _ => bail!("unsupported attachment type .{ext}"),
@@ -470,6 +477,57 @@ pub fn extract_docx(bytes: &[u8]) -> Result<String> {
     Ok(text)
 }
 
+/// ODT: zip archive whose `content.xml` holds `text:p`/`text:h`
+/// paragraphs; text runs (including inside `text:span`) in document
+/// order, paragraphs separated by newlines.
+pub fn extract_odt(bytes: &[u8]) -> Result<String> {
+    let files = read_zip(bytes)?;
+    let xml = files
+        .iter()
+        .find(|(n, _)| n == "content.xml")
+        .map(|(_, b)| b.clone())
+        .context("ODT has no content.xml")?;
+    let mut reader = Reader::from_reader(Cursor::new(xml.as_slice()));
+    reader.config_mut().trim_text(false);
+    let mut out = String::new();
+    let mut buf = Vec::new();
+    let mut in_text = false;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if matches!(e.name().as_ref(), "text:p" | "text:h") => {
+                in_text = true;
+            }
+            Ok(Event::End(e)) if matches!(e.name().as_ref(), "text:p" | "text:h") => {
+                out.push('\n');
+                in_text = false;
+            }
+            Ok(Event::Empty(e)) if e.name().as_ref() == "text:tab" => {
+                out.push(' ');
+            }
+            Ok(Event::Empty(e)) if e.name().as_ref() == "text:line-break" => {
+                out.push('\n');
+            }
+            Ok(Event::Text(e)) if in_text => {
+                out.push_str(&e.xml10_content());
+            }
+            Ok(Event::GeneralRef(e)) if in_text => {
+                if let Some(resolved) = crate::text::resolve_entity_ref(e.as_ref()) {
+                    out.push_str(&resolved);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(anyhow::anyhow!("parse content.xml: {e}")),
+            _ => {}
+        }
+        buf.clear();
+    }
+    let text = crate::text::normalize_lines(&out);
+    if text.trim().is_empty() {
+        bail!("no readable text found in ODT");
+    }
+    Ok(text)
+}
+
 /// First `attr="…"` value in an XML fragment (container.xml is tiny).
 fn find_attr(xml: &str, attr: &str) -> Option<String> {
     let needle = format!("{attr}=\"");
@@ -581,6 +639,17 @@ mod tests {
         )]);
         let text = extract_docx(&docx).unwrap();
         assert_eq!(text, "Hello world\nNext & para");
+    }
+
+    #[test]
+    fn odt_paragraphs_join() {
+        assert!(is_supported("odt"));
+        let odt = make_zip(&[(
+            "content.xml",
+            r#"<office:document-content><office:body><office:text><text:h>Hello</text:h><text:p>First <text:span>world</text:span></text:p><text:p>Next &amp; para</text:p></office:text></office:body></office:document-content>"#,
+        )]);
+        let text = extract_odt(&odt).unwrap();
+        assert_eq!(text, "Hello\nFirst world\nNext & para");
     }
 
     #[test]
