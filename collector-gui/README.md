@@ -1,0 +1,128 @@
+# mem2 desktop client
+
+Desktop (Tauri v2 + SvelteKit) mem2 client. The landing page is the
+client itself: search memories (hybrid/text/semantic, filters by
+source type, domain, dates and categories), browse the latest
+captures, open a document (with related memories and delete), and
+capture — paste text, or drop/pick a file or folder (YouTube Takeout
+exports are detected and parsed as such; dropping files anywhere in
+the window opens Capture with them loaded). The collector keeps its
+own page (`/collector`, tabs for status, sources, adding a source,
+logs and the raw config): edit the collector config in forms instead
+of YAML, probe connections (**Check**), run sources once (optionally
+dry-run), and watch live logs. Polling keeps running from the tray
+when the window is closed. Shared connection settings live in the
+Settings dialog (top-bar gear); polling controls live on the Collect
+page only. `Ctrl/Cmd+K` focuses search from anywhere.
+
+Client API calls (search, documents, capture) are proxied by the Rust
+side (`client_*` commands in `src-tauri/src/lib.rs`): the bearer token
+is resolved from the collector config in-process and never reaches
+JavaScript. The Rust side also embeds the `mem2-collect` library
+behind `CollectorService` (`collector/src/service.rs`) — no sidecar
+binary and no listening HTTP port. The CLI daemon (`mem2-collect`) is
+unchanged and remains the headless way to run the collector.
+
+## Develop
+
+Inside the repo dev shell (`nix develop`, or direnv's `use flake` —
+the shell carries GTK 3 / WebKitGTK 4.1 / libsoup 3 for Tauri's Linux
+webview):
+
+```sh
+pnpm install
+mk gd   # tauri dev — Vite on port 1420 + native window
+mk gds  # gd + mem2 backend, with the dev connection pre-set (below)
+mk g    # frontend check + build, then cargo check -p mem2-collect-gui
+mk gb   # cargo build -p mem2-collect-gui (debug binary)
+```
+
+`mk gds` starts the mem2 server (`cargo run --bin mem2`, reading the
+repo `.env`), exports `MEM2_API_KEY` from `.env`'s `MEM2_TOKEN` for
+the GUI process, and points the GUI at a project-local dev config —
+`$MEM2_COLLECT_CONFIG` defaults to `data/mem2-collect.yaml` in the
+repo (gitignored; created with the local server URL if missing) — so
+your real `~/.config/mem2-collect/` config is never touched by dev
+runs. It waits for the server's `/health` before launching Tauri, and
+stopping the session stops the backend too.
+
+Without `mk`, the equivalents are
+`pnpm --filter mem2-collector-gui exec tauri dev` and
+`pnpm --filter mem2-collector-gui run tauri dev`. The Svelte
+frontend also runs standalone in a browser with mock IPC
+(`pnpm --filter mem2-collector-gui run dev:browser`,
+<http://localhost:1420>), which is handy for UI work without compiling
+Rust; the mock backend is substituted by a Vite alias at bundle time
+and never ships in production builds.
+
+On Windows you need the MSVC build tools; WebView2 ships with
+Windows 11 and recent Windows 10.
+
+App icons in `src-tauri/icons/` are rasterized from the shared
+`web/static/favicon.svg` (`rsvg-convert` at 32/128/256px, the 256px
+PNG embedded in `icon.ico`); `static/favicon.svg` here is a copy of
+the same file for the webview.
+
+## Build
+
+```sh
+pnpm --filter mem2-collector-gui run tauri build
+```
+
+This produces the platform bundle (NSIS/MSI exe on Windows, `.deb` /
+AppImage bundles on Linux, `.app` on macOS unsigned).
+
+## Config and secrets
+
+The GUI uses the canonical config path from
+`CollectorService::default_config_path()`:
+`$MEM2_COLLECT_CONFIG`, else `./mem2-collect.yaml` if present, else
+`%APPDATA%\mem2-collect\mem2-collect.yaml` on Windows
+(`~/.config/mem2-collect/mem2-collect.yaml` elsewhere).
+
+On first launch — no config file at that path yet, or a config whose
+server URL is blank — the app shows a blocking connection-setup dialog
+(server URL + API key env var name, prefilled with
+`http://127.0.0.1:8799` / `MEM2_API_KEY`) and the rest of the UI stays
+inaccessible until the settings are saved there; only then is the
+config file created. The dialog can test the connection before
+continuing, but a passing check is not required to proceed.
+
+Secrets follow the collector's existing model: the form edits env-var
+_names_ (`token_env`, `password_env`, `api_key_env`), never values.
+Resolved secrets are stripped before anything is written back to YAML.
+Literal tokens/passwords already in the file are masked in the form
+(blank = keep) and round-trip only between the file and the Rust side.
+`pdf_passwords` values are likewise masked in the form view. The raw
+YAML tab edits the file verbatim (comments preserved) — it is your
+file, on your machine, shown in your own app.
+
+The GUI process inherits the launch environment, so set
+`MEM2_API_KEY` (or the env var named in the config) before starting
+the app, e.g. from the shell you launch it from, or via Windows
+user environment variables.
+
+## Troubleshooting
+
+Blank window with `Failed to create GBM buffer` messages: WebKitGTK’s
+DMABUF renderer is broken on some GPU/driver combinations. This is
+machine-specific, so nothing sets it by default — opt in per machine:
+
+```sh
+WEBKIT_DISABLE_DMABUF_RENDERER=1 mk gd
+```
+
+## Behaviour notes
+
+- Until connection setup is completed (above), run/check/start —
+  including from the tray menu — are refused; the dialog is the only
+  way into the app.
+- Closing the window hides it to the tray; polling continues. Quit
+  from the tray menu. The tray menu also has a Start/Stop polling
+  toggle whose label follows whether polling is actually running.
+- Start-at-logon is the optional `Autostart` toggle in the header.
+- **Run once** / **Import** while the daemon is polling are refused
+  rather than racing the daemon's state file.
+- Form saves rewrite the YAML through the config serializer: comments
+  and key order are not preserved on that path (use the raw YAML tab
+  when they matter), and `~/…` paths come back absolute.

@@ -1,0 +1,805 @@
+// Shared reactive state and cross-route actions for the collector GUI.
+//
+// This module is a factory, not a singleton: it holds no module-level
+// state and has no import side effects. The root layout calls
+// `createAppStore` once, rooted in that component (so the queries'
+// `$effect`s and the action tasks created inside live for the layout's
+// lifetime), and provides the result through the typed Svelte context
+// (`getApp` / `setApp` pair below). Route pages read fields through the
+// returned object's
+// getter properties and mutate only via its methods (nested form edits
+// through the config / server-draft objects the getters return
+// excepted).
+//
+// Everything routes need lives in the factory closure: the loaded
+// config (typed to mirror the Rust
+// `Config` JSON and validated by the backend on save), the raw YAML text,
+// daemon/autostart status, the rolling log buffer, and the
+// busy/error/notice reporting used by every view. Route pages keep only
+// view-local state (expanded source cards, wizard step, log autoscroll
+// element, ...).
+
+import { createQuery, createTask, waitPrevious, type FailedTask } from "mem2-ui";
+import { createContext } from "svelte";
+
+import {
+  appInfo as fetchAppInfo,
+  autostartEnabled,
+  daemonStatus,
+  getConfig as fetchConfig,
+  getConfigText as fetchConfigText,
+  pickDirectory,
+  pickFile,
+  runCheck,
+  runOnce,
+  saveConfig,
+  saveConfigText,
+  setAutostart,
+  startDaemon,
+  stopDaemon,
+  subscribeLogs,
+  type CollectorConfig,
+  type SourceConfig,
+  type SourceOutcome,
+  type Stats,
+} from "./tauri";
+
+// ---------------------------------------------------------------------------
+// Pure stateless helpers at module level (no factory state captured, not
+// exported: pages go through the store's getters/methods instead).
+// ---------------------------------------------------------------------------
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function failureMessage(failure: FailedTask<unknown>): string {
+  if (failure.reason === "error") return errorMessage(failure.error);
+  if (failure.reason === "timeout") return "The operation timed out — try again.";
+  return "The operation was aborted.";
+}
+
+export function statsSummary(stats: Stats): string {
+  return `+${stats.created} ~${stats.updated} =${stats.duplicate} skipped ${stats.skipped} failed ${stats.failed}`;
+}
+
+function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
+  return typeof cfg?.server?.url === "string" && cfg.server.url.trim() !== "";
+}
+
+function normalizeConfig(cfg: CollectorConfig): CollectorConfig {
+  const root: CollectorConfig = cfg && typeof cfg === "object" ? cfg : ({} as CollectorConfig);
+  if (!root.server || typeof root.server !== "object") root.server = {};
+  if (!root.tools || typeof root.tools !== "object") root.tools = { stt: {}, commands: {} };
+  if (!root.tools.commands || typeof root.tools.commands !== "object") root.tools.commands = {};
+  if (!root.tools.stt || typeof root.tools.stt !== "object") root.tools.stt = {};
+  if (!Array.isArray(root.sources)) root.sources = [];
+  for (const src of root.sources) {
+    if (!src || typeof src !== "object") continue;
+    src.type ??= "folder";
+    if (!Array.isArray(src.rules)) src.rules = [];
+    if (!src.pdf_passwords || typeof src.pdf_passwords !== "object") src.pdf_passwords = {};
+    for (const rule of src.rules) {
+      if (rule && typeof rule === "object" && !Array.isArray(rule.ext)) rule.ext = [];
+    }
+  }
+  return root;
+}
+
+export function createAppStore() {
+  // Reactive variables per field/group (no single mega-object): scalar/UI
+  // fields and collections are individual `$state` lets, and the config
+  // group (`config`, `yamlText`, `serverDraft`) gets its own lets too.
+  // `config` is typed as CollectorConfig (mirrors the Rust `Config` JSON)
+  // and the backend validates it again on save.
+  let config = $state<CollectorConfig | null>(null);
+  let yamlText = $state("");
+  let serverDraft = $state({ url: "", token_env: "" });
+  // Success/failure presentation derives from settlement recency:
+  // onSuccess/onFailure stamp a monotonic sequence number into these
+  // two records and the `notice`/`error` getters compare them.
+  // Non-task errors (import validation, partial check results) are
+  // recorded as synthetic failures via recordLocalError below.
+  let settledSeq = 0;
+  let lastSuccess = $state<{ message: string; at: number } | null>(null);
+  let lastFailure = $state<{ message: string; at: number } | null>(null);
+  let logLines = $state<string[]>([]);
+  // Poll-driven outcomes from live daemon log events, kept only as the
+  // fallback for `outcomes` while no run/import query result exists yet
+  // (see the `outcomes` getter). Async-result fields that a task/query
+  // already tracks (check results, daemon status, app info, busy label)
+  // are derived from those objects instead of mirrored here.
+  const pollOutcomes = $state<SourceOutcome[]>([]);
+  // Source name → epoch ms of its last finished collection this session
+  // (daemon poll-finished events and run/import query completions).
+  // Drives the per-source "next check" countdown in SourcesTab.
+  const lastCollectionAt = $state<Record<string, number>>({});
+  let autostart = $state(false);
+  let snapshot = $state("");
+  let configExists = $state(false);
+  let needsConnectionSetup = $state(false);
+  let settingsOpen = $state(false);
+  let settingsFocusCommand = $state<string | null>(null);
+  let captureDrop = $state<{ paths: string[]; at: number } | null>(null);
+  // Set by the setup wizard after appending a source so the Sources page
+  // expands the new card on arrival (the card state itself lives there).
+  let expandSourceIndex = $state<number | null>(null);
+
+  // -------------------------------------------------------------------------
+  // Internal helpers that close over factory state (factory-private; pages
+  // must not import these). Pure helpers live at module level above.
+  // -------------------------------------------------------------------------
+
+  function recordSuccess(message: string | null): void {
+    lastSuccess = { message: message ?? "", at: ++settledSeq };
+  }
+
+  function recordFailure(failure: FailedTask<unknown>): void {
+    lastFailure = { message: failureMessage(failure), at: ++settledSeq };
+  }
+
+  function recordLocalError(message: string): void {
+    lastFailure = { message, at: ++settledSeq };
+  }
+
+  const error = $derived(
+    !lastFailure || (lastSuccess && lastSuccess.at > lastFailure.at) ? null : lastFailure.message,
+  );
+  const notice = $derived(
+    lastSuccess && lastSuccess.at > (lastFailure?.at ?? -1) ? lastSuccess.message || null : null,
+  );
+
+  function appendLog(line: string): void {
+    logLines.push(line);
+    if (logLines.length > 600) logLines.splice(0, logLines.length - 600);
+  }
+
+  function upsertPollOutcome(outcome: SourceOutcome): void {
+    const index = pollOutcomes.findIndex((o) => o.source === outcome.source);
+    if (index >= 0) pollOutcomes[index] = outcome;
+    else pollOutcomes.push(outcome);
+  }
+
+  function markClean(): void {
+    snapshot = config ? JSON.stringify(config) : "";
+  }
+
+  async function reloadConfigAndYaml(): Promise<void> {
+    const [info, cfgRes, text] = await Promise.all([
+      fetchAppInfo(),
+      fetchConfig(),
+      fetchConfigText(),
+    ]);
+    configExists = info.configExists;
+    config = normalizeConfig(cfgRes.config ?? {});
+    yamlText = text;
+    markClean();
+  }
+
+  function seedServerDraft(): void {
+    if (!config) return;
+    serverDraft = {
+      url: connectionConfigured(config) ? (config.server?.url ?? "") : "http://127.0.0.1:8799",
+      token_env: config.server?.token_env ?? "MEM2_API_KEY",
+    };
+    checkQuery.clear();
+    checkQuery.current = undefined;
+  }
+
+  function applyServerDraft(): void {
+    if (!config) return;
+    config.server ??= {};
+    config.server.url = serverDraft.url;
+    config.server.token_env = serverDraft.token_env;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Async actions as task/query instances (createTask/createQuery from
+  // mem2-ui). Each action takes its busy label as its first argument (the
+  // `busy` getter derives the label from the first processing action's
+  // args), uses `waitPrevious` (a second invocation while one is running
+  // is dropped, matching the old busy-disabling of the buttons), and
+  // carries an explicit generous timeout because the backend calls
+  // underneath can legitimately take minutes. `execute` performs exactly
+  // the calls the pre-task implementations made, in the same order;
+  // `onSuccess` / `onFailure` apply the same user-visible strings.
+  // Query results are tracked by the queries themselves (`current` /
+  // status) and exposed through the returned getters.
+  // ---------------------------------------------------------------------------
+
+  // One query for both connection checks: "plain" is the overview check,
+  // "save-first" is the wizard test (the caller has already applied the
+  // server draft, as before). Both modes share the same success strings.
+  const checkQuery = createQuery({
+    timeoutMs: 120_000,
+    combinator: waitPrevious,
+    execute: async (_signal: AbortSignal, mode: "plain" | "save-first") => {
+      if (mode === "save-first") {
+        const current = config;
+        if (!current) return runCheck();
+        const res = await saveConfig(current);
+        configExists = true;
+        config = normalizeConfig(res.config ?? current);
+        yamlText = await fetchConfigText();
+        markClean();
+        // Deliberately do not clear needsConnectionSetup here: in the
+        // first-run modal it stays up until the user explicitly continues.
+      }
+      return runCheck();
+    },
+    onSuccess: (result) => {
+      if (result.every((check) => check.ok)) recordSuccess("Connection check passed.");
+      else {
+        recordSuccess("");
+        recordLocalError("Some connection checks failed — see the results below.");
+      }
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  const saveSettingsTask = createTask({
+    timeoutMs: 120_000,
+    execute: async (_signal: AbortSignal) => {
+      const current = config;
+      if (!current) return;
+      const res = await saveConfig(current);
+      configExists = true;
+      config = normalizeConfig(res.config ?? current);
+      yamlText = await fetchConfigText();
+      markClean();
+    },
+    onSuccess: () => {
+      if (connectionConfigured(config)) needsConnectionSetup = false;
+      recordSuccess("Settings saved.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  const saveYamlTask = createTask({
+    timeoutMs: 120_000,
+    execute: async (_signal: AbortSignal) => {
+      const res = await saveConfigText(yamlText);
+      configExists = true;
+      config = normalizeConfig(res.config ?? {});
+      yamlText = await fetchConfigText();
+      markClean();
+    },
+    onSuccess: () => {
+      if (connectionConfigured(config)) needsConnectionSetup = false;
+      recordSuccess("YAML saved and reloaded into the form.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  const reloadTask = createTask({
+    timeoutMs: 120_000,
+    execute: async (_signal: AbortSignal) => {
+      await reloadConfigAndYaml();
+    },
+    onSuccess: () => {
+      recordSuccess("Config reloaded from disk.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  // One query for collecting now (real or as a preview).
+  const runQuery = createQuery({
+    timeoutMs: 3_600_000,
+    combinator: waitPrevious,
+    execute: async (_signal: AbortSignal, mode: "run-once" | "dry-run") =>
+      runOnce(mode === "dry-run"),
+    onSuccess: (result, mode) => {
+      for (const outcome of result) {
+        lastCollectionAt[outcome.source] = Date.now();
+      }
+      recordSuccess(mode === "dry-run" ? "Preview complete." : "Collection complete.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  const startTask = createTask({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal) => {
+      await startDaemon(false);
+    },
+    onSuccess: () => {
+      // Immediate refresh of the derived daemon status (the polling query
+      // below would also pick it up within one tick).
+      daemonStatusQuery.run();
+      recordSuccess("Collecting started.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  const stopTask = createTask({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal) => {
+      await stopDaemon();
+    },
+    onSuccess: () => {
+      daemonStatusQuery.run();
+      recordSuccess("Collecting paused.");
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  // Autostart never set the busy label (the checkbox stays enabled while
+  // the toggle runs); the optimistic assignment mirrors the layout's old
+  // direct `app.autostart = checked` before the call, and failure reverts.
+  const autostartTask = createTask({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal, enabled: boolean) => {
+      autostart = enabled;
+      await setAutostart(enabled);
+    },
+    onSuccess: (_result, enabled) => {
+      recordSuccess("");
+      autostart = enabled;
+    },
+    onFailure: (failure, enabled) => {
+      recordFailure(failure);
+      autostart = !enabled;
+    },
+  });
+
+  // Native picker dialogs are tasks too: failures surface through the
+  // derived `error` getter and the busy label shows while the dialog is
+  // open. The user may take minutes in the dialog, hence the generous
+  // timeout. `target` is the source to assign the picked `path` on.
+  const browseTask = createTask({
+    timeoutMs: 600_000,
+    execute: async (_signal: AbortSignal, directory: boolean, target: SourceConfig) => {
+      const picked = directory ? await pickDirectory() : await pickFile();
+      if (!picked) return;
+      target.path = picked;
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  // Save-only task: the follow-up (start polling / run once) is kicked
+  // off from onSuccess, so a failure here always means the save itself
+  // failed and the appended source rolls back unconditionally.
+  const finishWizardTask = createTask({
+    timeoutMs: 3_600_000,
+    execute: async (
+      _signal: AbortSignal,
+      source: SourceConfig,
+      _mode: "start" | "run-once" | "finish",
+    ) => {
+      const cfg = config;
+      if (!cfg) return false;
+      source.rules ??= [];
+      source.pdf_passwords ??= {};
+      for (const key of [
+        "path",
+        "url",
+        "host",
+        "username",
+        "password_env",
+        "mailbox",
+        "channel_id",
+        "api_key_env",
+        "name",
+      ] as const) {
+        const value = source[key];
+        if (typeof value === "string" && value.trim() === "") delete source[key];
+      }
+      cfg.sources ??= [];
+      cfg.sources.push(source);
+      const res = await saveConfig(cfg);
+      configExists = true;
+      config = normalizeConfig(res.config ?? cfg);
+      yamlText = await fetchConfigText();
+      markClean();
+      return true;
+    },
+    onSuccess: (_result, _source, mode) => {
+      if (connectionConfigured(config)) needsConnectionSetup = false;
+      if (config) expandSourceIndex = config.sources.length - 1;
+      recordSuccess("Source saved.");
+      checkQuery.clear();
+      checkQuery.current = undefined;
+      if (mode === "start") startTask.run();
+      else if (mode === "run-once") runQuery.run("run-once");
+    },
+    onFailure: (_failure, source) => {
+      recordFailure(_failure);
+      const index = config?.sources?.indexOf(source) ?? -1;
+      if (index >= 0) config?.sources?.splice(index, 1);
+    },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Real queries (createQuery from mem2-ui), created inside the factory so
+  // their deps `$effect`s root in the layout component that calls
+  // the factory. Combinators default to `abortPrevious`.
+  // ---------------------------------------------------------------------------
+
+  const loadQuery = createQuery({
+    deps: () => [] as [],
+    timeoutMs: 120_000,
+    execute: async () => {
+      const [info, cfgRes, text, running, auto] = await Promise.all([
+        fetchAppInfo(),
+        fetchConfig(),
+        fetchConfigText(),
+        daemonStatus(),
+        autostartEnabled(),
+      ]);
+      return { appInfo: info, config: cfgRes.config ?? {}, text, running, auto };
+    },
+    onSuccess: (result) => {
+      if (!result) return;
+      config = normalizeConfig(result.config);
+      configExists = result.appInfo.configExists;
+      needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
+      seedServerDraft();
+      yamlText = result.text;
+      // Seed the derived daemon status with the initial-load value; the
+      // polling query below keeps it current from here on.
+      daemonStatusQuery.current = result.running;
+      autostart = result.auto;
+      markClean();
+    },
+    onFailure: (failure) => recordFailure(failure),
+  });
+
+  // Polling query backing the derived `daemonRunning` getter: seeded
+  // by the initial load above, then refreshed on every interval tick
+  // for the layout's lifetime (deliberately never cleaned up).
+  const daemonStatusQuery = createQuery({
+    initialValue: false,
+    timeoutMs: 30_000,
+    execute: async () => daemonStatus(),
+  });
+  // Log subscription as a task: execute subscribes and resolves with
+  // the unsubscribe handle, captured in onSuccess for the layout
+  // effect's cleanup. Failures are deliberately unreported —
+  // streaming is best-effort and one-shot actions still surface their
+  // own errors — hence it is also absent from busyTasks (no busy
+  // label, no derived error).
+  let cancelSubscription: (() => void) | undefined;
+  const logSubscriptionTask = createTask({
+    execute: async (_signal: AbortSignal) =>
+      subscribeLogs((message) => {
+        if (message.kind === "log") {
+          appendLog(message.line);
+        } else if (message.kind === "poll-started") {
+          appendLog(`poll-started: ${message.source}`);
+        } else {
+          appendLog(`poll-finished: ${message.source}: ${statsSummary(message.stats)}`);
+          upsertPollOutcome({ source: message.source, stats: message.stats });
+          lastCollectionAt[message.source] = Date.now();
+        }
+      }),
+    onSuccess: (unsubscribe) => {
+      cancelSubscription = unsubscribe;
+    },
+  });
+
+  $effect(() => {
+    logSubscriptionTask.run();
+    const timer = setInterval(() => {
+      void daemonStatusQuery.run();
+    }, 3000);
+
+    return () => {
+      cancelSubscription?.();
+      cancelSubscription = undefined;
+      clearInterval(timer);
+    };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Busy derivation: the label of the first processing action in
+  // priority order (see BUSY_LABELS below). Background queries (initial
+  // load, daemon polling) are deliberately absent — they never count
+  // as busy. `autostartTask` is scanned too but has no label (its
+  // checkbox stays enabled while toggling). `finishWizardTask` is
+  // included so the wizard's save/start/run-once spinner keeps working.
+  // ---------------------------------------------------------------------------
+
+  const busyTasks = [
+    checkQuery,
+    runQuery,
+    saveSettingsTask,
+    saveYamlTask,
+    reloadTask,
+    startTask,
+    stopTask,
+    autostartTask,
+    finishWizardTask,
+    browseTask,
+  ];
+
+  const lastCheckOk = $derived(
+    checkQuery.isFailed
+      ? false
+      : checkQuery.current
+        ? checkQuery.current.every((check) => check.ok)
+        : null,
+  );
+  const dirty = $derived(config !== null && JSON.stringify(config) !== snapshot);
+  const busy = $derived(activeBusyLabel());
+  const showConnectionDialog = $derived(config !== null && needsConnectionSetup);
+  // Client (search/document/capture) queries gate on this in their `deps`
+  // so nothing fires before config load or behind the first-run modal.
+  const connectionReady = $derived(config !== null && !needsConnectionSetup);
+
+  // Busy label per action task, derived from task identity (and, for
+  // the multi-mode run/finish tasks, from their mode argument).
+  // `autostartTask` is deliberately absent: it never had a busy label.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- constant lookup, never mutated
+  const BUSY_LABELS = new Map<object, string>([
+    [checkQuery, "Checking connection"],
+    [saveSettingsTask, "Saving settings"],
+    [saveYamlTask, "Saving YAML"],
+    [reloadTask, "Reloading config"],
+    [startTask, "Turning on collecting"],
+    [stopTask, "Pausing collecting"],
+    [browseTask, "Browsing"],
+  ]);
+
+  function busyLabel(task: (typeof busyTasks)[number]): string | null {
+    if (task === runQuery) {
+      const mode = (task.state as unknown as { args?: unknown[] }).args?.[0];
+      return mode === "dry-run" ? "Previewing" : "Collecting now";
+    }
+    if (task === finishWizardTask) {
+      const mode = (task.state as unknown as { args?: unknown[] }).args?.[1];
+      return mode === "start"
+        ? "Turning on collecting"
+        : mode === "run-once"
+          ? "Collecting now"
+          : "Saving source";
+    }
+    return BUSY_LABELS.get(task) ?? null;
+  }
+
+  function activeBusyLabel(): string | null {
+    for (const task of busyTasks) {
+      if (!task.isProcessing) continue;
+      const label = busyLabel(task);
+      if (label) return label;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Action wrappers exposed as methods on the returned store object.
+  // ---------------------------------------------------------------------------
+
+  function doCheck(): void {
+    checkQuery.run("plain");
+  }
+
+  // Settings edits bind cfg.server directly, so save-first persists the
+  // current edits and then checks — unlike wizardTestConnection, there
+  // is no server draft to apply first.
+  function checkConnectionSaved(): void {
+    checkQuery.run("save-first");
+  }
+
+  function doRunOnce(dry: boolean): void {
+    runQuery.run(dry ? "dry-run" : "run-once");
+  }
+
+  function doStart(): void {
+    startTask.run();
+  }
+
+  function doStop(): void {
+    stopTask.run();
+  }
+
+  function doSaveSettings(): void {
+    saveSettingsTask.run();
+  }
+
+  function doSaveYaml(): void {
+    saveYamlTask.run();
+  }
+
+  function doReload(): void {
+    reloadTask.run();
+  }
+
+  function browseSource(src: SourceConfig): void {
+    const directory =
+      src.type === "folder" || src.type === "maildir" || src.type === "youtube_takeout";
+    browseTask.run(directory, src);
+  }
+
+  function toggleAutostart(enabled: boolean): void {
+    autostartTask.run(enabled);
+  }
+
+  function openSettings(): void {
+    settingsOpen = true;
+  }
+
+  function closeSettings(): void {
+    settingsOpen = false;
+  }
+
+  // Open Settings scrolled/focused to one program-command input (the
+  // dialog expands its advanced sections and focuses the field, then
+  // clears the pending focus via clearSettingsFocus).
+  function openSettingsToCommand(name: string): void {
+    settingsFocusCommand = name;
+    settingsOpen = true;
+  }
+
+  function clearSettingsFocus(): void {
+    settingsFocusCommand = null;
+  }
+
+  function queueCaptureDrop(paths: string[]): void {
+    captureDrop = { paths, at: Date.now() };
+  }
+
+  function clearCaptureDrop(): void {
+    captureDrop = null;
+  }
+
+  function dismissError(): void {
+    lastFailure = null;
+  }
+
+  function dismissNotice(): void {
+    lastSuccess = null;
+  }
+
+  function clearLogs(): void {
+    logLines = [];
+  }
+
+  async function completeConnectionSetup(): Promise<boolean> {
+    if (!config || !serverDraft.url.trim()) return false;
+    applyServerDraft();
+    try {
+      await saveSettingsTask.runAsync();
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function invalidateCheck(): void {
+    checkQuery.clear();
+    checkQuery.current = undefined;
+  }
+
+  function wizardTestConnection(): void {
+    applyServerDraft();
+    checkQuery.run("save-first");
+  }
+
+  function finishWizard(
+    source: SourceConfig,
+    mode: "start" | "run-once" | "finish",
+    callbacks?: { onDone?: (saved: boolean) => void },
+  ): void {
+    if (!config || !source) {
+      callbacks?.onDone?.(false);
+      return;
+    }
+    finishWizardTask.runAsync(source, mode).then(
+      (saved) => callbacks?.onDone?.(saved),
+      () => callbacks?.onDone?.(false),
+    );
+  }
+
+  return {
+    // Field getters (setters only where a page binds/assigns the field
+    // directly: the YAML text and clearing the wizard's expand request).
+    get config() {
+      return config;
+    },
+    get yamlText() {
+      return yamlText;
+    },
+    set yamlText(text: string) {
+      yamlText = text;
+    },
+    get appInfo() {
+      return loadQuery.current?.appInfo ?? null;
+    },
+    get busy() {
+      return busy;
+    },
+    get error() {
+      return error;
+    },
+    get notice() {
+      return notice;
+    },
+    get checkResults() {
+      return checkQuery.current ?? [];
+    },
+    get lastCheckOk() {
+      return lastCheckOk;
+    },
+    get wizardChecked() {
+      return lastCheckOk;
+    },
+    get outcomes() {
+      return runQuery.current ?? pollOutcomes;
+    },
+    get lastCollectionAt() {
+      return lastCollectionAt;
+    },
+    get logLines() {
+      return logLines;
+    },
+    get daemonRunning() {
+      return daemonStatusQuery.current ?? false;
+    },
+    get autostart() {
+      return autostart;
+    },
+    get serverDraft() {
+      return serverDraft;
+    },
+    get configExists() {
+      return configExists;
+    },
+    get expandSourceIndex() {
+      return expandSourceIndex;
+    },
+    set expandSourceIndex(index: number | null) {
+      expandSourceIndex = index;
+    },
+    get dirty() {
+      return dirty;
+    },
+    // First run (no config file yet, or no server URL in it): the layout
+    // shows a blocking connection-setup modal until the user continues
+    // with a server URL saved. It cannot be dismissed/skipped.
+    get showConnectionDialog() {
+      return showConnectionDialog;
+    },
+    get connectionReady() {
+      return connectionReady;
+    },
+    get settingsOpen() {
+      return settingsOpen;
+    },
+    get settingsFocusCommand() {
+      return settingsFocusCommand;
+    },
+    get captureDrop() {
+      return captureDrop;
+    },
+    doCheck,
+    checkConnectionSaved,
+    doSaveSettings,
+    doSaveYaml,
+    doReload,
+    doRunOnce,
+    doStart,
+    doStop,
+    toggleAutostart,
+    browseSource,
+    wizardTestConnection,
+    applyServerDraft,
+    openSettings,
+    closeSettings,
+    openSettingsToCommand,
+    clearSettingsFocus,
+    queueCaptureDrop,
+    clearCaptureDrop,
+    dismissError,
+    dismissNotice,
+    clearLogs,
+    completeConnectionSetup,
+    invalidateCheck,
+    finishWizard,
+  };
+}
+
+export type AppStore = ReturnType<typeof createAppStore>;
+
+// Typed context for the store instance the root layout creates: the layout
+// calls `setApp` with a fresh store and route pages read it with `getApp()`.
+export const [getApp, setApp] = createContext<AppStore>();
