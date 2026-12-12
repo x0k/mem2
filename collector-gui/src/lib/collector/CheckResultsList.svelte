@@ -1,0 +1,20 @@
+<script lang="ts">
+  import { Badge } from "mem2-ui";
+
+  import type { CheckResult } from "../tauri";
+  import { plainCheckLabel } from "./checks";
+
+  let { results }: { results: CheckResult[] } = $props();
+</script>
+
+{#if results.length > 0}
+  <ul class="space-y-2">
+    {#each results as result (result.label)}
+      <li class="flex flex-wrap items-center gap-2">
+        <span class="font-medium">{plainCheckLabel(result.label)}</span>
+        <Badge variant={result.ok ? "accent" : "error"}>{result.ok ? "Works" : "Problem"}</Badge>
+        <span class="text-muted text-sm break-all">{result.message}</span>
+      </li>
+    {/each}
+  </ul>
+{/if}

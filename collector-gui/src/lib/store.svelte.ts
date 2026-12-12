@@ -63,6 +63,19 @@ export function statsSummary(stats: Stats): string {
   return `+${stats.created} ~${stats.updated} =${stats.duplicate} skipped ${stats.skipped} failed ${stats.failed}`;
 }
 
+// Plain-language counterpart for result lists (log lines keep the
+// compact symbolic form above). Includes skipped, which the old
+// SourcesTab-local copy dropped.
+export function plainStats(stats: Stats): string {
+  const parts: string[] = [];
+  if (stats.created > 0) parts.push(`Added ${stats.created}`);
+  if (stats.updated > 0) parts.push(`Updated ${stats.updated}`);
+  if (stats.duplicate > 0) parts.push(`Already had ${stats.duplicate}`);
+  if (stats.skipped > 0) parts.push(`Skipped ${stats.skipped}`);
+  if (stats.failed > 0) parts.push(`Failed ${stats.failed}`);
+  return parts.length > 0 ? parts.join(" · ") : "Nothing new";
+}
+
 function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
   return typeof cfg?.server?.url === "string" && cfg.server.url.trim() !== "";
 }

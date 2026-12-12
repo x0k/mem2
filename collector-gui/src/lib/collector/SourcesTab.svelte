@@ -15,27 +15,14 @@
   import Save from "~icons/lucide/save";
   import Youtube from "~icons/lucide/youtube";
 
-  import { getApp } from "../store.svelte";
-  import {
-    sourcePreviews,
-    type RuleConfig,
-    type SourceConfig,
-    type SourcePreview,
-    type Stats,
-  } from "../tauri";
+  import { getApp, plainStats } from "../store.svelte";
+  import { sourcePreviews, type RuleConfig, type SourceConfig, type SourcePreview } from "../tauri";
   import AddSourceTab from "./AddSourceTab.svelte";
-  import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
+  import BusyLabel from "./BusyLabel.svelte";
+  import DisclosureButton from "./DisclosureButton.svelte";
+  import IntervalSelect from "./IntervalSelect.svelte";
 
   const app = getApp();
-
-  function plainStats(stats: Stats): string {
-    const parts: string[] = [];
-    if (stats.created > 0) parts.push(`Added ${stats.created}`);
-    if (stats.updated > 0) parts.push(`Updated ${stats.updated}`);
-    if (stats.duplicate > 0) parts.push(`Already had ${stats.duplicate}`);
-    if (stats.failed > 0) parts.push(`Failed ${stats.failed}`);
-    return parts.length > 0 ? parts.join(" · ") : "Nothing new";
-  }
 
   const TYPE_LABELS: Record<string, string> = {
     folder: "Folder",
@@ -69,24 +56,6 @@
         return "Takeout file or folder";
       default:
         return "Folder to watch";
-    }
-  }
-
-  // Explicit per-source custom-mode state (see SettingsDialog): deriving
-  // "custom" from the value alone strands the select on "Custom…" with
-  // no input when the current value happens to be a preset.
-  let customInterval = $state<Record<number, boolean>>({});
-
-  function setIntervalPreset(src: SourceConfig, index: number, raw: string): void {
-    if (raw === "custom") {
-      // Mode only: materializing a value here would dirty the form (and
-      // pin the source to 300 instead of inheriting the global interval)
-      // before the user types anything.
-      customInterval[index] = true;
-    } else {
-      customInterval[index] = false;
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) src.interval_secs = parsed;
     }
   }
 
@@ -185,7 +154,6 @@
     app.config.sources.splice(index, 1);
     expanded = reindexRecord(expanded, index);
     advancedOpen = reindexRecord(advancedOpen, index);
-    customInterval = reindexRecord(customInterval, index);
     pendingRemoveIndex = null;
   }
 
@@ -325,10 +293,6 @@
   function toggleSource(index: number): void {
     expanded[index] = !expanded[index];
   }
-
-  function toggleAdvanced(index: number): void {
-    advancedOpen[index] = !advancedOpen[index];
-  }
 </script>
 
 {#if !app.config}
@@ -357,12 +321,7 @@
         {#if app.dirty}
           <span class="text-warn text-sm font-medium">Unsaved changes</span>
         {/if}
-        {#if app.busy}
-          <span class="text-muted flex items-center gap-1.5 text-sm">
-            <Spinner />
-            {app.busy}…
-          </span>
-        {/if}
+        <BusyLabel />
         <Button
           variant="primary"
           disabled={!app.dirty || app.busy !== null}
@@ -429,12 +388,7 @@
                 ><Play class="size-4 shrink-0" aria-hidden="true" />Turn on automatic collecting</Button
               >
             {/if}
-            {#if app.busy}
-              <span class="text-muted flex items-center gap-1.5 text-sm">
-                <Spinner />
-                {app.busy}…
-              </span>
-            {/if}
+            <BusyLabel />
           </div>
         </div>
         <label
@@ -536,31 +490,7 @@
 
               <div class="grid gap-3 sm:grid-cols-2">
                 <Field label="Check automatically">
-                  <div class="flex items-center gap-2">
-                    <select
-                      class="field w-auto shrink-0"
-                      aria-label="Check automatically"
-                      value={customInterval[si] || !isPresetInterval(src.interval_secs)
-                        ? "custom"
-                        : String(src.interval_secs)}
-                      onchange={(event) => setIntervalPreset(src, si, event.currentTarget.value)}
-                    >
-                      {#each INTERVAL_PRESETS as preset (preset.value)}
-                        <option value={String(preset.value)}>{preset.label}</option>
-                      {/each}
-                      <option value="custom">Custom…</option>
-                    </select>
-                    {#if customInterval[si] || !isPresetInterval(src.interval_secs)}
-                      <input
-                        type="number"
-                        min="1"
-                        class="field w-24"
-                        aria-label="Custom interval in seconds"
-                        bind:value={src.interval_secs}
-                      />
-                      <span class="text-muted text-sm">seconds</span>
-                    {/if}
-                  </div>
+                  <IntervalSelect label="Check automatically" bind:value={src.interval_secs} />
                 </Field>
               </div>
 
@@ -634,20 +564,13 @@
                 </div>
               {/if}
 
-              <button
-                type="button"
-                class="border-line bg-canvas flex w-full cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left"
-                aria-expanded={advancedOpen[si] ?? false}
-                onclick={() => toggleAdvanced(si)}
-              >
-                <span class="text-muted w-4 shrink-0 text-center text-xs" aria-hidden="true"
-                  >{advancedOpen[si] ? "▼" : "▶"}</span
-                >
-                <span class="font-semibold">More options</span>
-                <span class="text-muted text-xs"
-                  >Matching rules and special cases. Most people never need these.</span
-                >
-              </button>
+              <DisclosureButton
+                bind:expanded={
+                  () => advancedOpen[si] ?? false, (value) => (advancedOpen[si] = value)
+                }
+                label="More options"
+                detail="Matching rules and special cases. Most people never need these."
+              />
 
               {#if advancedOpen[si]}
                 <div class="space-y-3">

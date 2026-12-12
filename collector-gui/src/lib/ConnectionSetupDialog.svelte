@@ -1,10 +1,12 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { Badge, Button, Field, Spinner } from "mem2-ui";
+  import { Button, Field } from "mem2-ui";
   import type { Attachment } from "svelte/attachments";
   import PlugZap from "~icons/lucide/plug-zap";
 
+  import BusyLabel from "./collector/BusyLabel.svelte";
+  import CheckResultsList from "./collector/CheckResultsList.svelte";
   import { getApp } from "./store.svelte";
 
   const app = getApp();
@@ -19,18 +21,6 @@
   // (oncancel) and backdrop clicks are prevented below, and there is
   // no skip affordance — the only way out is completing setup, which
   // flips showConnectionDialog and unmounts the dialog.
-  function plainCheckLabel(label: string): string {
-    const lower = label.toLowerCase();
-    if (lower.startsWith("mem2 server")) return "Your mem2 server";
-    if (lower.includes("token env")) return "Sign-in key";
-    if (lower.includes("stt api")) return "Speech-to-text service";
-    if (lower.includes("config")) return "Settings file";
-    if (lower.startsWith("feed ")) return `News feed ${label.slice(5)}`.trim();
-    if (lower.startsWith("imap ")) return `Email inbox ${label.slice(5)}`.trim();
-    if (lower.startsWith("youtube api ")) return `YouTube channel ${label.slice(12)}`.trim();
-    return label;
-  }
-
   async function connect(): Promise<void> {
     const saved = await app.completeConnectionSetup();
     if (saved) void goto(resolve("/collector?tab=sources&add=1"), { replace: true });
@@ -98,29 +88,12 @@
           in Settings.
         </p>
       {/if}
-      {#if app.checkResults.length > 0}
-        <ul class="space-y-2">
-          {#each app.checkResults as result (result.label)}
-            <li class="flex flex-wrap items-center gap-2">
-              <span class="font-medium">{plainCheckLabel(result.label)}</span>
-              <Badge variant={result.ok ? "accent" : "error"}
-                >{result.ok ? "Works" : "Problem"}</Badge
-              >
-              <span class="text-muted text-sm break-all">{result.message}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <CheckResultsList results={app.checkResults} />
       <div class="flex flex-wrap items-center gap-2">
         <Button disabled={app.busy !== null} onclick={() => void app.wizardTestConnection()}
           ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test the connection</Button
         >
-        {#if app.busy}
-          <span class="text-muted flex items-center gap-1.5 text-sm">
-            <Spinner />
-            {app.busy}…
-          </span>
-        {/if}
+        <BusyLabel />
         <span class="flex-1"></span>
         <Button
           variant="primary"

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { Badge, Button, Field, IconButton, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
+  import { Button, Field, IconButton, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
   import Check from "~icons/lucide/check";
   import FileAudio from "~icons/lucide/file-audio";
   import FileImage from "~icons/lucide/file-image";
@@ -17,7 +17,11 @@
 
   import { getApp } from "../store.svelte";
   import type { SourceConfig } from "../tauri";
-  import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
+  import BusyLabel from "./BusyLabel.svelte";
+  import CheckResultsList from "./CheckResultsList.svelte";
+  import DisclosureButton from "./DisclosureButton.svelte";
+  import { INTERVAL_PRESETS } from "./interval";
+  import IntervalSelect from "./IntervalSelect.svelte";
   import { gotoCollectorTab } from "./tab";
   import { toolReadiness, videoSetupCommand } from "./tools";
 
@@ -102,34 +106,7 @@
   function humanInterval(seconds: number): string {
     const preset = INTERVAL_PRESETS.find((p) => p.value === seconds);
     if (preset) return preset.label.charAt(0).toLowerCase() + preset.label.slice(1);
-    return `every ${seconds} seconds`;
-  }
-
-  // Explicit custom-mode state (see SettingsDialog): deriving "custom"
-  // from the value alone strands the select on "Custom…" with no input
-  // when the current value happens to be a preset.
-  let wizardIntervalCustom = $state(false);
-
-  function setWizardIntervalPreset(raw: string): void {
-    if (raw === "custom") {
-      wizardIntervalCustom = true;
-    } else {
-      wizardIntervalCustom = false;
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) wizardSource.interval_secs = parsed;
-    }
-  }
-
-  function plainCheckLabel(label: string): string {
-    const lower = label.toLowerCase();
-    if (lower.startsWith("mem2 server")) return "Your mem2 server";
-    if (lower.includes("token env")) return "Sign-in key";
-    if (lower.includes("stt api")) return "Speech-to-text service";
-    if (lower.includes("config")) return "Settings file";
-    if (lower.startsWith("feed ")) return `News feed ${label.slice(5)}`.trim();
-    if (lower.startsWith("imap ")) return `Email inbox ${label.slice(5)}`.trim();
-    if (lower.startsWith("youtube api ")) return `YouTube channel ${label.slice(12)}`.trim();
-    return label;
+    return `every ${seconds} second${seconds === 1 ? "" : "s"}`;
   }
 
   // Old `?step=` values counted the removed server step first (1 = source
@@ -283,7 +260,6 @@
       rules: [],
       pdf_passwords: {},
     };
-    wizardIntervalCustom = false;
     switch (entry.kind) {
       case "folder":
         wizardSource = {
@@ -602,44 +578,14 @@
           {/if}
 
           <Field label="Check automatically">
-            <div class="flex items-center gap-2">
-              <select
-                aria-label="Check automatically"
-                value={wizardIntervalCustom || !isPresetInterval(wizardSource.interval_secs)
-                  ? "custom"
-                  : String(wizardSource.interval_secs)}
-                onchange={(event) => setWizardIntervalPreset(event.currentTarget.value)}
-              >
-                {#each INTERVAL_PRESETS as preset (preset.value)}
-                  <option value={String(preset.value)}>{preset.label}</option>
-                {/each}
-                <option value="custom">Custom…</option>
-              </select>
-              {#if wizardIntervalCustom || !isPresetInterval(wizardSource.interval_secs)}
-                <input
-                  type="number"
-                  min="1"
-                  class="field w-24"
-                  aria-label="Custom interval in seconds"
-                  bind:value={wizardSource.interval_secs}
-                />
-                <span class="text-muted text-sm">seconds</span>
-              {/if}
-            </div>
+            <IntervalSelect label="Check automatically" bind:value={wizardSource.interval_secs} />
           </Field>
 
-          <button
-            type="button"
-            class="border-line bg-canvas flex w-full cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left"
-            aria-expanded={advancedOpen}
-            onclick={() => (advancedOpen = !advancedOpen)}
-          >
-            <span class="text-muted w-4 shrink-0 text-center text-xs" aria-hidden="true"
-              >{advancedOpen ? "▼" : "▶"}</span
-            >
-            <span class="font-semibold">Advanced settings</span>
-            <span class="text-muted text-xs">Optional extras for this kind of source.</span>
-          </button>
+          <DisclosureButton
+            bind:expanded={advancedOpen}
+            label="Advanced settings"
+            detail="Optional extras for this kind of source."
+          />
           {#if advancedOpen}
             <div class="space-y-3">
               {#if wizardKind === "folder" || wizardKind === "vault"}
@@ -723,19 +669,7 @@
               connection in Settings.
             </p>
           {/if}
-          {#if app.checkResults.length > 0}
-            <ul class="space-y-2">
-              {#each app.checkResults as result (result.label)}
-                <li class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium">{plainCheckLabel(result.label)}</span>
-                  <Badge variant={result.ok ? "accent" : "error"}
-                    >{result.ok ? "Works" : "Problem"}</Badge
-                  >
-                  <span class="text-muted text-sm break-all">{result.message}</span>
-                </li>
-              {/each}
-            </ul>
-          {/if}
+          <CheckResultsList results={app.checkResults} />
 
           <div>
             <Button
@@ -759,12 +693,7 @@
               disabled={app.busy !== null || !wizardDetailsValid}
               onclick={() => onFinishWizard("finish")}>Save only</Button
             >
-            {#if app.busy}
-              <span class="text-muted flex items-center gap-1.5 text-sm">
-                <Spinner />
-                {app.busy}…
-              </span>
-            {/if}
+            <BusyLabel />
           </div>
           <div class="flex justify-start">
             <Button variant="ghost" onclick={() => (wizardStep = 1)}>Back</Button>

@@ -14,6 +14,7 @@
 
   import { getApp } from "../store.svelte";
   import { configSchema } from "../tauri";
+  import BusyLabel from "./BusyLabel.svelte";
 
   const app = getApp();
 
@@ -432,12 +433,7 @@
           {#if isYamlDirty()}
             <span class="text-muted text-xs">Unsaved changes</span>
           {/if}
-          {#if app.busy}
-            <span class="text-muted flex items-center gap-1.5 text-sm">
-              <Spinner />
-              {app.busy}…
-            </span>
-          {/if}
+          <BusyLabel />
         </div>
       </div>
     </Panel>

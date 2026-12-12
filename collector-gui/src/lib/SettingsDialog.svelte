@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Badge, Button, Field, Panel, Spinner } from "mem2-ui";
+  import { Alert, Button, Field, Panel, Spinner } from "mem2-ui";
   import { tick } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import PlugZap from "~icons/lucide/plug-zap";
@@ -8,7 +8,9 @@
   import Wrench from "~icons/lucide/wrench";
   import X from "~icons/lucide/x";
 
-  import { INTERVAL_PRESETS, isPresetInterval } from "./collector/interval";
+  import CheckResultsList from "./collector/CheckResultsList.svelte";
+  import DisclosureButton from "./collector/DisclosureButton.svelte";
+  import IntervalSelect from "./collector/IntervalSelect.svelte";
   import { gotoCollectorTab } from "./collector/tab";
   import { getApp } from "./store.svelte";
 
@@ -16,23 +18,6 @@
 
   const OCR_MODES = ["", "auto", "force", "skip"];
 
-  // Explicit custom-mode state: deriving "custom" from the value alone
-  // strands the select on "Custom…" with no input when the current value
-  // happens to be a preset (choosing Custom… changes no value).
-  let intervalCustom = $state(false);
-
-  function setIntervalPreset(raw: string): void {
-    if (!app.config) return;
-    if (raw === "custom") {
-      // Mode only: entering custom editing must not change the value
-      // (interval_secs is canonicalized to a number at load).
-      intervalCustom = true;
-      return;
-    }
-    intervalCustom = false;
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) app.config.interval_secs = parsed;
-  }
   const COMMAND_CAPABILITIES = [
     "extract_pdf_text",
     "ocr_image",
@@ -105,10 +90,7 @@
   // once the DOM has updated. Clearing the pending focus makes this
   // effect re-run as a no-op, so it cannot loop.
   $effect(() => {
-    if (app.settingsOpen) {
-      intervalCustom = false;
-      confirmDiscard = false;
-    }
+    if (app.settingsOpen) confirmDiscard = false;
   });
 
   $effect(() => {
@@ -131,20 +113,6 @@
         ).length
       : 0;
   });
-
-  // Same plain-language label mapping as the other check-result lists
-  // (duplicated per existing pattern in this codebase).
-  function plainCheckLabel(label: string): string {
-    const lower = label.toLowerCase();
-    if (lower.startsWith("mem2 server")) return "Your mem2 server";
-    if (lower.includes("token env")) return "Sign-in key";
-    if (lower.includes("stt api")) return "Speech-to-text service";
-    if (lower.includes("config")) return "Settings file";
-    if (lower.startsWith("feed ")) return `News feed ${label.slice(5)}`.trim();
-    if (lower.startsWith("imap ")) return `Email inbox ${label.slice(5)}`.trim();
-    if (lower.startsWith("youtube api ")) return `YouTube channel ${label.slice(12)}`.trim();
-    return label;
-  }
 
   function setCommand(name: string, value: string): void {
     if (!app.config) return;
@@ -241,19 +209,7 @@
                   ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test connection</Button
                 >
               </div>
-              {#if app.checkResults.length > 0}
-                <ul class="space-y-2">
-                  {#each app.checkResults as result (result.label)}
-                    <li class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium">{plainCheckLabel(result.label)}</span>
-                      <Badge variant={result.ok ? "accent" : "error"}
-                        >{result.ok ? "Works" : "Problem"}</Badge
-                      >
-                      <span class="text-muted text-sm break-all">{result.message}</span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
+              <CheckResultsList results={app.checkResults} />
             </div>
           </Panel>
 
@@ -263,31 +219,7 @@
                 label="Default check interval"
                 hint="How often sources without their own interval are checked."
               >
-                <div class="flex items-center gap-2">
-                  <select
-                    class="field w-auto shrink-0"
-                    aria-label="Default check interval"
-                    value={intervalCustom || !isPresetInterval(cfg.interval_secs)
-                      ? "custom"
-                      : String(cfg.interval_secs)}
-                    onchange={(event) => setIntervalPreset(event.currentTarget.value)}
-                  >
-                    {#each INTERVAL_PRESETS as preset (preset.value)}
-                      <option value={String(preset.value)}>{preset.label}</option>
-                    {/each}
-                    <option value="custom">Custom…</option>
-                  </select>
-                  {#if intervalCustom || !isPresetInterval(cfg.interval_secs)}
-                    <input
-                      type="number"
-                      min="1"
-                      class="field w-24"
-                      aria-label="Custom interval in seconds"
-                      bind:value={cfg.interval_secs}
-                    />
-                    <span class="text-muted text-sm">seconds</span>
-                  {/if}
-                </div>
+                <IntervalSelect label="Default check interval" bind:value={cfg.interval_secs} />
               </Field>
             </div>
           </Panel>
@@ -337,18 +269,11 @@
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="border-line bg-canvas flex w-full cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left"
-                aria-expanded={toolsAdvanced}
-                onclick={() => (toolsAdvanced = !toolsAdvanced)}
-              >
-                <span class="text-muted w-4 shrink-0 text-center text-xs" aria-hidden="true"
-                  >{toolsAdvanced ? "▼" : "▶"}</span
-                >
-                <span class="text-sm font-semibold">Program commands</span>
-                <span class="text-muted text-xs">{configuredCommandCount} commands configured</span>
-              </button>
+              <DisclosureButton
+                bind:expanded={toolsAdvanced}
+                label="Program commands"
+                detail="{configuredCommandCount} commands configured"
+              />
 
               {#if toolsAdvanced}
                 <div>
