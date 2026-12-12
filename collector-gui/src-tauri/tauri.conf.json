@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "mem2-collect",
-  "version": "0.1.1",
   "identifier": "io.github.x0k.mem2-collect",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -17,11 +16,12 @@
         "width": 1120,
         "height": 840,
         "minWidth": 760,
-        "minHeight": 560
+        "minHeight": 560,
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 http://localhost:1420; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

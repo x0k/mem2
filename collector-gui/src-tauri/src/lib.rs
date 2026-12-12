@@ -704,6 +704,15 @@ async fn loaded_client(state: &AppState) -> CmdResult<(String, String, reqwest::
         .await
         .map_err(|e| format!("{e:#}"))?
         .map_err(|e| format!("{e:#}"))?;
+    if let Ok(url) = reqwest::Url::parse(&loaded.server_url)
+        && url.scheme() == "http"
+        && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+    {
+        tracing::warn!(
+            url = %loaded.server_url,
+            "sending the API key over plaintext HTTP to a non-loopback host"
+        );
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .user_agent("mem2-collect-gui")
@@ -996,16 +1005,29 @@ pub fn run() {
     };
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A second autostart launch (--hidden) must not pop the
+            // window of the already-running tray instance.
+            if !args.iter().any(|a| a == "--hidden") {
+                show_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![]),
+            Some(vec!["--hidden"]),
         ))
         .manage(state)
         .setup(|app| {
+            // The window starts hidden (tauri.conf.json) so autostart
+            // launches stay in the tray; show it unless launched with
+            // --hidden (autostart) — second-instance launches without
+            // the flag still surface it via show_main_window.
+            if !std::env::args().any(|a| a == "--hidden") {
+                if let Some(window) = app.handle().get_webview_window("main") {
+                    let _ = window.show();
+                }
+            }
             // Route tracing into the log broadcast instead of a console
             // (release builds are GUI-subsystem with no console).
             if let Some(mut rx) = mem2_collect::service::install_log_layer() {
