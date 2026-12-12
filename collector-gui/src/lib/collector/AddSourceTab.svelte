@@ -435,8 +435,10 @@
                     : "border-line hover:border-accent/60",
                 ]}
               >
-                <KindIcon class="text-accent mb-2 block size-5 shrink-0" aria-hidden="true" />
-                <span class="block font-semibold">{entry.title}</span>
+                <span class="flex items-center gap-2">
+                  <KindIcon class="text-accent size-5 shrink-0" aria-hidden="true" />
+                  <span class="font-semibold">{entry.title}</span>
+                </span>
                 <span class="text-muted mt-1 block text-sm">{entry.description}</span>
                 <span class="text-muted mt-2 block text-sm">{humanInterval(entry.interval)}</span>
               </button>
@@ -504,8 +506,10 @@
                       onclick={() => toggleFormat(tile.value)}
                       class="w-full cursor-pointer rounded-lg p-4 text-left transition-colors focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <TileIcon class="text-accent mb-2 block size-5 shrink-0" aria-hidden="true" />
-                      <span class="block font-semibold">{tile.label}</span>
+                      <span class="flex items-center gap-2">
+                        <TileIcon class="text-accent size-5 shrink-0" aria-hidden="true" />
+                        <span class="font-semibold">{tile.label}</span>
+                      </span>
                       <span class="text-muted mt-1 block text-sm"
                         >{tileEnabled(tile.value) ? tile.examples : tile.disabledReason}</span
                       >
