@@ -14,3 +14,10 @@ export const INTERVAL_PRESETS: { value: number; label: string }[] = [
 export function isPresetInterval(seconds: number | null | undefined): boolean {
   return typeof seconds === "number" && INTERVAL_PRESETS.some((p) => p.value === seconds);
 }
+
+/** Lowercase preset label ("every 5 minutes"), or a plain "every N seconds". */
+export function humanInterval(seconds: number): string {
+  const preset = INTERVAL_PRESETS.find((p) => p.value === seconds);
+  if (preset) return preset.label.charAt(0).toLowerCase() + preset.label.slice(1);
+  return `every ${seconds} second${seconds === 1 ? "" : "s"}`;
+}

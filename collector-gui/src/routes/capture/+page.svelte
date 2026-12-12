@@ -1,7 +1,8 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Badge, Button, createTask, Field, Panel, Spinner, Switch, Tabs } from "mem2-ui";
+  import { Alert, Badge, Button, Field, Panel, Spinner, Switch, Tabs } from "mem2-ui";
+  import { createTask } from "mem2-ui/task.svelte.js";
   import { tick } from "svelte";
   import CloudUpload from "~icons/lucide/cloud-upload";
   import FileUp from "~icons/lucide/file-up";
@@ -294,7 +295,7 @@
               </Field>
               <Field
                 label="External ID (optional)"
-                hint="Only needed if another app must find this exact memory again."
+                hint="Leave blank to derive the ID from the URL (or content, with no URL). Set it only if another app must find this exact memory again."
               >
                 <input placeholder="notes/2026-12-12-idea" bind:value={externalId} />
               </Field>

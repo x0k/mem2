@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { Button, Field, IconButton, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
+  import { Button, Field, IconButton, Panel, Spinner, Switch } from "mem2-ui";
+  import { type UiIcon } from "mem2-ui/types.js";
   import { tick } from "svelte";
   import Check from "~icons/lucide/check";
   import FileAudio from "~icons/lucide/file-audio";
@@ -19,9 +20,10 @@
   import BusyLabel from "#lib/collector/BusyLabel.svelte";
   import CheckResultsList from "#lib/collector/CheckResultsList.svelte";
   import DisclosureButton from "#lib/collector/DisclosureButton.svelte";
-  import { INTERVAL_PRESETS } from "#lib/collector/interval";
+  import { humanInterval } from "#lib/collector/interval";
   import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
   import PathField from "#lib/collector/PathField.svelte";
+  import { sourceSubtitle } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
   import { gotoCollectorTab } from "#lib/collector/tab";
   import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
@@ -105,12 +107,6 @@
       interval: 3600,
     },
   ];
-
-  function humanInterval(seconds: number): string {
-    const preset = INTERVAL_PRESETS.find((p) => p.value === seconds);
-    if (preset) return preset.label.charAt(0).toLowerCase() + preset.label.slice(1);
-    return `every ${seconds} second${seconds === 1 ? "" : "s"}`;
-  }
 
   // Deep links may carry ?step=0..2 (0 = source picker).
   const initialStep = Number(page.url.searchParams.get("step")) || 0;
@@ -338,11 +334,12 @@
     return WIZARD_KINDS.find((entry) => entry.kind === wizardKind)?.title ?? wizardKind;
   }
 
-  function wizardSummaryTarget(): string {
-    if (wizardSource.type === "imap") return wizardSource.host || "—";
-    if (wizardSource.type === "youtube_api") return wizardSource.channel_id || "—";
-    if (wizardSource.type === "rss") return wizardSource.url || wizardSource.path || "—";
-    return wizardSource.path || "—";
+  function wizardSummary(): { label: string; target: string } {
+    const target = sourceSubtitle(wizardSource) || "—";
+    if (wizardSource.type === "imap") return { label: "Mail server", target };
+    if (wizardSource.type === "youtube_api") return { label: "Channel ID", target };
+    if (wizardSource.type === "rss") return { label: "Feed URL / path", target };
+    return { label: "Folder to watch", target };
   }
 
   function onFinishWizard(mode: "start" | "finish"): void {
@@ -605,6 +602,7 @@
           {/if}
         </div>
       {:else}
+        {@const summary = wizardSummary()}
         <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <dl class="space-y-2 text-sm">
             <div class="flex flex-wrap gap-2">
@@ -618,16 +616,8 @@
               </dd>
             </div>
             <div class="flex flex-wrap gap-2">
-              <dt class="text-muted w-36 shrink-0">
-                {wizardSource.type === "imap"
-                  ? "Mail server"
-                  : wizardSource.type === "youtube_api"
-                    ? "Channel ID"
-                    : wizardSource.type === "rss"
-                      ? "Feed URL / path"
-                      : "Folder to watch"}
-              </dt>
-              <dd class="min-w-0 font-mono break-all">{wizardSummaryTarget()}</dd>
+              <dt class="text-muted w-36 shrink-0">{summary.label}</dt>
+              <dd class="min-w-0 font-mono break-all">{summary.target}</dd>
             </div>
             <div class="flex flex-wrap gap-2">
               <dt class="text-muted w-36 shrink-0">Check automatically</dt>

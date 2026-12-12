@@ -18,10 +18,16 @@
 // busy/error/notice reporting used by every view. Route pages keep only
 // view-local state (expanded source cards, wizard step, log autoscroll
 // element, ...).
+//
+// Action convention: exported methods are synchronous (void) — they run
+// createTask work internally and report failures via
+// recordFailure/recordLocalError. No async methods are exported; pages
+// never await store actions (use callbacks/tasks instead).
 
-import { createQuery, createTask, waitPrevious, type FailedTask } from "mem2-ui";
+import { createQuery, createTask, waitPrevious, type FailedTask } from "mem2-ui/task.svelte.js";
 import { createContext } from "svelte";
 
+import { sourcePathIsDirectory } from "#lib/collector/sourceKind";
 import {
   appInfo as fetchAppInfo,
   autostartEnabled,
@@ -31,6 +37,7 @@ import {
   downloadAppUpdate,
   getConfig as fetchConfig,
   getConfigText as fetchConfigText,
+  openCollectedFile as openCollectedFileCmd,
   pickDirectory,
   pickFile,
   runCheck,
@@ -674,9 +681,17 @@ export function createAppStore() {
   }
 
   function browseSource(src: SourceConfig): void {
-    const directory =
-      src.type === "folder" || src.type === "maildir" || src.type === "youtube_takeout";
-    browseTask.run(directory, src);
+    browseTask.run(sourcePathIsDirectory(src), src);
+  }
+
+  // Reveal a collected document's local file; failures surface as a toast
+  // (the file may have moved, or the doc came from another machine).
+  // Synchronous per the action convention above: fire-and-forget, errors
+  // are recorded locally instead of propagated to the caller.
+  function openCollectedFile(externalId: string): void {
+    openCollectedFileCmd(externalId).catch((e: unknown) => {
+      recordLocalError(errorMessage(e));
+    });
   }
 
   function toggleAutostart(enabled: boolean): void {
@@ -900,6 +915,7 @@ export function createAppStore() {
     doStop,
     toggleAutostart,
     browseSource,
+    openCollectedFile,
     wizardTestConnection,
     openSettings,
     closeSettings,

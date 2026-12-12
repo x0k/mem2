@@ -2,27 +2,17 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import {
-    Alert,
-    Badge,
-    Button,
-    createQuery,
-    createTask,
-    Panel,
-    PanelHead,
-    Spinner,
-    type UiIcon,
-  } from "mem2-ui";
+  import { Alert, Badge, Button, DocumentCard, Panel, PanelHead, Spinner } from "mem2-ui";
+  import { categoryIcon } from "mem2-ui/category-icons.js";
+  import { formatDateTime } from "mem2-ui/format.js";
+  import { sourceIcon } from "mem2-ui/source-icons.js";
+  import { createQuery, createTask } from "mem2-ui/task.svelte.js";
   import ArrowLeft from "~icons/lucide/arrow-left";
   import ExternalLink from "~icons/lucide/external-link";
   import Globe from "~icons/lucide/globe";
-  import Hourglass from "~icons/lucide/hourglass";
-  import Languages from "~icons/lucide/languages";
   import Layers from "~icons/lucide/layers";
-  import Shapes from "~icons/lucide/shapes";
-  import Tags from "~icons/lucide/tags";
 
-  import DocumentCard, { formatDateTime, hitToCard } from "#lib/DocumentCard.svelte";
+  import { documentCardLabels, hasLocalCollectedSource, hitToCard } from "#lib/documentCard";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientDeleteDocument,
@@ -50,13 +40,6 @@
       label: "Stub",
       description: "Only the row and hashes remain. Nothing about the content is searchable.",
     },
-  };
-
-  // Per-category-kind glyphs, mirroring web's category-icons.ts.
-  const CATEGORY_ICONS: Record<string, UiIcon> = {
-    topic: Tags,
-    durability: Hourglass,
-    language: Languages,
   };
 
   interface DocResult {
@@ -170,6 +153,7 @@
     <p class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</p>
   </Panel>
 {:else if doc}
+  {@const DocSourceIcon = sourceIcon(doc.source_type)}
   <Panel>
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
@@ -177,7 +161,7 @@
           {doc.title || doc.url || "Untitled"}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge><Shapes class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
+          <Badge><DocSourceIcon class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
           <Badge
             variant="custom"
             class="border-line text-muted"
@@ -190,7 +174,7 @@
             <Badge><Globe class="size-3.5" aria-hidden="true" />{doc.domain}</Badge>
           {/if}
           {#each doc.categories ?? [] as category (`${category.kind}:${category.label}`)}
-            {const CategoryIcon = $derived(CATEGORY_ICONS[category.kind] ?? Tags)}
+            {const CategoryIcon = $derived(categoryIcon(category.kind))}
             <Badge title={category.kind}
               ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
             >
@@ -276,7 +260,13 @@
       />
       <div class="mt-3 space-y-3">
         {#each related as hit (hit.document_id)}
-          <DocumentCard {...hitToCard(hit)} />
+          {@const card = hitToCard(hit)}
+          <DocumentCard
+            {...card}
+            labels={documentCardLabels}
+            showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}
+            onOpenFile={(id) => app.openCollectedFile(id)}
+          />
         {/each}
       </div>
     </section>

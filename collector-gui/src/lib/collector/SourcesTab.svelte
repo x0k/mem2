@@ -2,7 +2,9 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Button, createQuery, Field, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
+  import { Alert, Button, Field, Panel, Spinner, Switch } from "mem2-ui";
+  import { createQuery } from "mem2-ui/task.svelte.js";
+  import { type UiIcon } from "mem2-ui/types.js";
   import { tick, untrack } from "svelte";
   import ChevronDown from "~icons/lucide/chevron-down";
   import Folder from "~icons/lucide/folder";
@@ -20,6 +22,13 @@
   import DisclosureButton from "#lib/collector/DisclosureButton.svelte";
   import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
   import PathField from "#lib/collector/PathField.svelte";
+  import {
+    sourceHasLocalPath,
+    sourceKindLabel,
+    sourcePathLabel,
+    sourcePreviewName,
+    sourceSubtitle,
+  } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
   import { getApp, plainStats } from "#lib/store.svelte";
   import {
@@ -31,14 +40,6 @@
 
   const app = getApp();
 
-  const TYPE_LABELS: Record<string, string> = {
-    folder: "Folder",
-    maildir: "Mail folder",
-    rss: "News feed",
-    imap: "Email inbox",
-    youtube_takeout: "YouTube history file",
-    youtube_api: "YouTube channel",
-  };
   const TYPE_ICONS: Record<string, UiIcon> = {
     folder: Folder,
     maildir: Mail,
@@ -48,23 +49,6 @@
     youtube_api: Youtube,
   };
   const RULE_SOURCE_TYPES = ["", "note", "web", "video", "document", "other"];
-
-  function typeLabel(src: SourceConfig): string {
-    return TYPE_LABELS[src.type] ?? src.type;
-  }
-
-  function pathLabel(src: SourceConfig): string {
-    switch (src.type) {
-      case "rss":
-        return "Feed file";
-      case "maildir":
-        return "Mail folder";
-      case "youtube_takeout":
-        return "Takeout file or folder";
-      default:
-        return "Folder to watch";
-    }
-  }
 
   // The add-source wizard lives inline in this tab. Deep links for adding
   // a source open it on mount; in-page "Add a source" buttons just flip
@@ -81,16 +65,18 @@
     return typeof command === "string" && command.trim().length > 0;
   });
   let pendingRemoveIndex = $state<number | null>(null);
+  let confirmDiscard = $state(false);
   let expandedInitialized = false;
 
   // Per-source preview data (item counts + samples from the collector
-  // state file). Refetches when the connection becomes ready and after
-  // a collection run finishes (app.outcomes identity changes then).
+  // state file). Refetches when the connection becomes ready, after a
+  // collection run finishes (app.outcomes identity changes then), and
+  // after a save reloads the config (app.config identity changes then).
   const previewsQuery = createQuery({
     initialValue: [] as SourcePreview[],
-    execute: async (_signal, ready: boolean, _outcomes: unknown) =>
+    execute: async (_signal, ready: boolean, _outcomes: unknown, _config: unknown) =>
       ready ? await sourcePreviews() : [],
-    deps: (): [boolean, unknown] => [app.connectionReady, app.outcomes],
+    deps: (): [boolean, unknown, unknown] => [app.connectionReady, app.outcomes, app.config],
   });
   const previewsByName = $derived.by(
     () => new Map(previewsQuery.current.map((preview) => [preview.name, preview])),
@@ -106,7 +92,7 @@
     return () => clearInterval(timer);
   });
 
-  // Seed the card state once the config arrives (first source open).
+  // Seed the card state once the config arrives (all cards start closed).
   // Also honours a wizard finish request to open the freshly added source.
   $effect(() => {
     const expandIndex = app.expandSourceIndex;
@@ -125,7 +111,7 @@
   function initExpanded(sources: SourceConfig[]): Record<number, boolean> {
     const result: Record<number, boolean> = {};
     (Array.isArray(sources) ? sources : []).forEach((_, i) => {
-      result[i] = i === 0;
+      result[i] = false;
     });
     return result;
   }
@@ -164,6 +150,15 @@
     pendingRemoveIndex = null;
   }
 
+  function discardChangesClick(): void {
+    if (!confirmDiscard) {
+      confirmDiscard = true;
+      return;
+    }
+    confirmDiscard = false;
+    app.discardChanges();
+  }
+
   function addRule(src: SourceConfig): void {
     src.rules ??= [];
     src.rules.push({ ext: [] });
@@ -198,35 +193,6 @@
         value,
       ]),
     );
-  }
-
-  function hasBrowse(src: SourceConfig): boolean {
-    return (
-      src.type === "folder" ||
-      src.type === "maildir" ||
-      src.type === "rss" ||
-      src.type === "youtube_takeout"
-    );
-  }
-
-  function showsPath(src: SourceConfig): boolean {
-    return src.type !== "imap" && src.type !== "youtube_api";
-  }
-
-  function sourceSubtitle(src: SourceConfig): string {
-    if (typeof src?.url === "string" && src.url) return src.url;
-    if (typeof src?.path === "string" && src.path) return src.path;
-    if (src.type === "imap" && typeof src.host === "string" && src.host) return src.host;
-    if (src.type === "youtube_api" && typeof src.channel_id === "string" && src.channel_id)
-      return src.channel_id;
-    return "";
-  }
-
-  // The collector names previews by configured source name, falling back
-  // to `<type>-<n>` (1-based position) for unnamed sources — the same
-  // fallback the card header name uses.
-  function sourcePreviewName(src: SourceConfig, si: number): string {
-    return src.name || `${src.type ?? "folder"}-${si + 1}`;
   }
 
   function previewFor(src: SourceConfig, si: number): SourcePreview | undefined {
@@ -275,7 +241,7 @@
 
   function sourceHeaderSubtitle(src: SourceConfig, si: number): string {
     const location = sourceSubtitle(src);
-    const label = typeLabel(src);
+    const label = sourceKindLabel(src);
     const parts = [location ? `${label} · ${location}` : label];
     const preview = previewFor(src, si);
     if (preview) {
@@ -327,13 +293,18 @@
         <span class="flex-1"></span>
         {#if app.dirty}
           <span class="text-warn text-sm font-medium">Unsaved changes</span>
+          <Button variant="ghost" disabled={app.busy !== null} onclick={discardChangesClick}
+            >{confirmDiscard ? "Confirm discard?" : "Discard changes"}</Button
+          >
         {/if}
         <BusyLabel />
         <Button
           variant="primary"
           disabled={!app.dirty || app.busy !== null}
-          onclick={() => void app.doSaveSettings()}
-          ><Save class="size-4 shrink-0" aria-hidden="true" />Save changes</Button
+          onclick={() => {
+            confirmDiscard = false;
+            void app.doSaveSettings();
+          }}><Save class="size-4 shrink-0" aria-hidden="true" />Save changes</Button
         >
       </div>
     {/if}
@@ -372,11 +343,15 @@
             >
           </p>
           <div class="ml-auto flex flex-wrap items-center gap-2">
-            <Button disabled={app.busy !== null} onclick={() => void app.doRunOnce(false)}
-              >Collect now</Button
+            <Button
+              disabled={app.busy !== null || app.dirty}
+              title={app.dirty ? "Save or discard your changes first" : undefined}
+              onclick={() => void app.doRunOnce(false)}>Collect now</Button
             >
-            <Button disabled={app.busy !== null} onclick={() => void app.doRunOnce(true)}
-              >Preview</Button
+            <Button
+              disabled={app.busy !== null || app.dirty}
+              title={app.dirty ? "Save or discard your changes first" : undefined}
+              onclick={() => void app.doRunOnce(true)}>Preview</Button
             >
             {#if app.daemonRunning}
               <Button
@@ -388,7 +363,8 @@
             {:else}
               <Button
                 variant="primary"
-                disabled={app.busy !== null}
+                disabled={app.busy !== null || app.dirty}
+                title={app.dirty ? "Save or discard your changes first" : undefined}
                 onclick={() => void app.doStart()}
                 ><Play class="size-4 shrink-0" aria-hidden="true" />Turn on automatic collecting</Button
               >
@@ -396,7 +372,11 @@
             <BusyLabel />
           </div>
         </div>
-        <p class="text-muted mt-2 text-xs">Preview shows what would be added — it saves nothing.</p>
+        <p class="text-muted mt-2 text-xs">
+          {app.dirty
+            ? "Save or discard your changes first — collecting runs on the saved configuration."
+            : "Preview shows what would be added — it saves nothing."}
+        </p>
         <Switch
           compact
           class="mt-3"
@@ -412,6 +392,9 @@
       {#each app.config.sources as src, si (si)}
         {const KindIcon = $derived(TYPE_ICONS[src.type] ?? Folder)}
         {const preview = $derived(previewFor(src, si))}
+        {const shownError = $derived(
+          preview?.error && (preview.path ?? null) === (src.path ?? null) ? preview.error : null,
+        )}
         <div class="border-line bg-panel rounded-lg border p-4">
           <button
             type="button"
@@ -427,11 +410,18 @@
             </span>
             <span class="min-w-0 flex-1">
               <span class="block truncate text-[15px] leading-snug font-semibold"
-                >{src.name || typeLabel(src)}</span
+                >{src.name || sourceKindLabel(src)}</span
               >
-              <span class="text-muted block truncate text-sm" title={sourceHeaderSubtitle(src, si)}
-                >{sourceHeaderSubtitle(src, si)}</span
-              >
+              {#if shownError}
+                <span class="text-err block truncate text-sm font-medium" title={shownError}
+                  >{shownError}</span
+                >
+              {:else}
+                <span
+                  class="text-muted block truncate text-sm"
+                  title={sourceHeaderSubtitle(src, si)}>{sourceHeaderSubtitle(src, si)}</span
+                >
+              {/if}
             </span>
             <ChevronDown
               class={[
@@ -444,6 +434,13 @@
 
           {#if expanded[si]}
             <div class="border-line mt-4 space-y-3 border-t pt-4">
+              {#if shownError}
+                <Alert variant="error">
+                  This source can't be collected right now: {shownError}. Fix the path below —
+                  collecting will fail until it exists.
+                </Alert>
+              {/if}
+
               {#if preview && preview.items === 0}
                 <p class="text-muted text-sm">Nothing collected from here yet.</p>
               {/if}
@@ -463,13 +460,13 @@
                 <input bind:value={src.name} placeholder="inbox" />
               </Field>
 
-              {#if showsPath(src)}
+              {#if sourceHasLocalPath(src)}
                 <PathField
                   id="path-{si}"
-                  label={pathLabel(src)}
+                  label={sourcePathLabel(src)}
                   bind:value={src.path}
                   hint="The place mem2 watches for new items. Use Browse to pick it."
-                  browse={hasBrowse(src) ? () => void app.browseSource(src) : undefined}
+                  browse={sourceHasLocalPath(src) ? () => void app.browseSource(src) : undefined}
                 />
               {/if}
 

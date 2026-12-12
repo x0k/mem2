@@ -235,6 +235,10 @@ export interface SourcePreview {
   items: number;
   latestMtimeSecs: number;
   samples: string[];
+  /** The source's local path as written in the saved config, if any. */
+  path?: string | null;
+  /** Local path problem for this source (e.g. its folder was moved), if any. */
+  error?: string | null;
 }
 
 /** Per-source item counts/latest samples from the collector state file. */
@@ -411,4 +415,9 @@ export async function clientCreateDocument(
     body,
     idempotencyKey: idempotencyKey ?? null,
   });
+}
+
+/** Reveal the local file a collected document came from. */
+export async function openCollectedFile(externalId: string): Promise<void> {
+  return invoke<void>("open_collected_file", { externalId });
 }

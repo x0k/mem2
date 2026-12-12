@@ -4,9 +4,7 @@
   import {
     Alert,
     Button,
-    createQuery,
-    createTask,
-    debounce,
+    DocumentCard,
     Field,
     IconButton,
     Panel,
@@ -14,14 +12,22 @@
     SegmentedControl,
     Spinner,
   } from "mem2-ui";
+  import { createQuery, createTask, debounce } from "mem2-ui/task.svelte.js";
+  import { type UiIcon } from "mem2-ui/types.js";
+  import { tick } from "svelte";
+  import Blend from "~icons/lucide/blend";
+  import Sparkles from "~icons/lucide/sparkles";
+  import Type from "~icons/lucide/type";
   import X from "~icons/lucide/x";
 
   import { gotoAddSource } from "#lib/collector/tab";
-  import DocumentCard, {
+  import {
+    documentCardLabels,
+    documentToCard,
+    hasLocalCollectedSource,
     hitToCard,
-    toCardCategory,
     type DocumentCardData,
-  } from "#lib/DocumentCard.svelte";
+  } from "#lib/documentCard";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientListCategories,
@@ -30,7 +36,6 @@
     SOURCE_TYPES,
     type Category,
     type CategoryKind,
-    type Doc,
     type DocumentFilters,
   } from "#lib/tauri";
 
@@ -38,10 +43,10 @@
   const PAGE_SIZE = 20;
 
   type SearchMode = "hybrid" | "text" | "semantic";
-  const SEARCH_MODES: { value: SearchMode; label: string }[] = [
-    { value: "hybrid", label: "Best match" },
-    { value: "text", label: "Exact words" },
-    { value: "semantic", label: "By meaning" },
+  const SEARCH_MODES: { value: SearchMode; label: string; icon: UiIcon }[] = [
+    { value: "hybrid", label: "Best match", icon: Blend },
+    { value: "text", label: "Exact words", icon: Type },
+    { value: "semantic", label: "By meaning", icon: Sparkles },
   ];
 
   const CATEGORY_KIND_DEFS: { kind: CategoryKind; label: string }[] = [
@@ -133,20 +138,6 @@
   });
   const requestKey = $derived(request.key);
 
-  function documentToCard(doc: Doc): DocumentCardData {
-    return {
-      id: doc.id,
-      title: doc.title ?? null,
-      snippet: null,
-      summary: doc.summary ?? null,
-      sourceType: doc.source_type,
-      domain: doc.domain ?? null,
-      url: doc.url ?? null,
-      capturedAt: doc.captured_at,
-      categories: toCardCategory(doc.categories),
-    };
-  }
-
   interface LoadedPage {
     key: string;
     offset: number;
@@ -230,6 +221,9 @@
       return fetchPage(_signal, req, 0, true);
     },
     deps: (): [ListRequest, boolean, number] => [request, app.connectionReady, firstPageToken],
+    onSuccess: () => {
+      void fillViewport();
+    },
   });
 
   const categoriesQuery = createQuery({
@@ -259,6 +253,10 @@
     return [...known, ...extra];
   });
 
+  const LOAD_MARGIN = 400;
+  let sentinel: HTMLDivElement | null = null;
+  let cardsEl = $state<HTMLDivElement | null>(null);
+
   const loadMoreTask = createTask({
     timeoutMs: 120_000,
     execute: async (
@@ -270,8 +268,12 @@
       return { key: req.key, offset, page };
     },
     onSuccess: ({ key, page }) => {
+      const grew = page.cards.filter(
+        (card) => !displayedCards.some((displayed) => displayed.id === card.id),
+      ).length;
       extraPages[key] = [...(extraPages[key] ?? []), page];
       loadMoreError = "";
+      if (grew > 0) void fillViewport();
     },
     onFailure: (failure) => {
       loadMoreError = failureMessage(failure);
@@ -340,42 +342,66 @@
     loadMoreError = "";
     loadMoreTask.run(request, nextOffset);
   }
+  async function fillViewport(): Promise<void> {
+    await tick();
+    if (!sentinel || !cardsEl || !hasMore || loadMoreTask.isProcessing) return;
+    const container = cardsEl.getBoundingClientRect();
+    if (sentinel.getBoundingClientRect().top <= container.bottom + LOAD_MARGIN) {
+      loadMore();
+    }
+  }
+  function observeSentinel(node: HTMLDivElement): () => void {
+    sentinel = node;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { root: cardsEl, rootMargin: `${LOAD_MARGIN}px 0px` },
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      sentinel = null;
+    };
+  }
   function retryFirstPage(): void {
     firstPageToken += 1;
   }
 </script>
 
-<div class="space-y-4">
-  <Panel>
+<div class="absolute inset-0 flex min-h-0 flex-col gap-4">
+  <Panel class="shrink-0">
     <form class="space-y-4" onsubmit={(event) => event.preventDefault()}>
-      <Field label="Search" hint="Ctrl+K focuses this field." forId="client-search">
-        <input
-          id="client-search"
-          type="search"
-          class="field text-base"
-          placeholder="Search your memories…"
-          aria-label="Search memories"
-          bind:value={q}
-        />
-      </Field>
-
       <div class="flex flex-wrap items-start gap-2">
+        <Field label="Search" forId="client-search" class="min-w-64 flex-1">
+          <input
+            id="client-search"
+            type="search"
+            class="field text-base"
+            placeholder="Search your memories… (Ctrl+K)"
+            aria-label="Search memories"
+            bind:value={q}
+          />
+        </Field>
         <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">Mode</span>
+          <span class="text-muted text-[13px]"
+            >{SEARCH_MODES.find((entry) => entry.value === mode)?.label ?? "Mode"}</span
+          >
           <SegmentedControl
             variant="field"
             ariaLabel="Search mode"
             bind:value={mode}
-            disabled={!q.trim()}
             options={SEARCH_MODES.map((entry) => ({
               value: entry.value,
               label: entry.label,
+              icon: entry.icon,
+              iconOnly: true,
             }))}
           />
-          {#if !q.trim()}
-            <span class="text-muted text-xs">Type a query first</span>
-          {/if}
         </div>
+      </div>
+
+      <div class="flex flex-wrap items-start gap-2">
         <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Type">
             <select bind:value={sourceType} aria-label="Type">
@@ -397,15 +423,17 @@
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="text-muted text-[13px]">Clear</span>
-          <IconButton
-            size="md"
-            title="Clear filters"
-            aria-label="Clear filters"
-            disabled={!filtering}
-            onclick={clearFilters}
-          >
-            <X class="size-5" aria-hidden="true" />
-          </IconButton>
+          <div class="flex h-[38px] items-center">
+            <IconButton
+              size="md"
+              title="Clear filters"
+              aria-label="Clear filters"
+              disabled={!filtering}
+              onclick={clearFilters}
+            >
+              <X class="size-5" aria-hidden="true" />
+            </IconButton>
+          </div>
         </div>
       </div>
 
@@ -419,32 +447,30 @@
           >
         </p>
       {:else if categoryGroups.length > 0}
-        <div class="flex flex-col gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
           {#each categoryGroups as group (group.kind)}
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-muted mr-1 ml-4 text-xs font-medium first:ml-0">{group.label}</span>
-              {#each group.items as entry (`${entry.kind}:${entry.label}`)}
-                <button
-                  type="button"
-                  aria-pressed={categorySelected(entry.kind, entry.label)}
-                  onclick={() => toggleCategory(entry.kind, entry.label)}
-                  class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                    categorySelected(entry.kind, entry.label)
-                      ? "border-accent bg-accent text-canvas font-semibold"
-                      : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
-                  }`}
-                >
-                  {entry.label}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
-                </button>
-              {/each}
-            </div>
+            <span class="text-muted mr-1 ml-4 text-xs font-medium first:ml-0">{group.label}</span>
+            {#each group.items as entry (`${entry.kind}:${entry.label}`)}
+              <button
+                type="button"
+                aria-pressed={categorySelected(entry.kind, entry.label)}
+                onclick={() => toggleCategory(entry.kind, entry.label)}
+                class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  categorySelected(entry.kind, entry.label)
+                    ? "border-accent bg-accent text-canvas font-semibold"
+                    : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
+                }`}
+              >
+                {entry.label}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
+              </button>
+            {/each}
           {/each}
         </div>
       {/if}
     </form>
   </Panel>
 
-  <section aria-labelledby="results-title">
+  <section class="flex min-h-0 flex-1 flex-col" aria-labelledby="results-title">
     <PanelHead id="results-title" title={searching ? "Results" : "Latest memories"} />
     {#if searchSummary}
       <p class="text-muted mt-1 text-sm leading-6">{searchSummary}</p>
@@ -467,35 +493,43 @@
     {/if}
 
     {#if displayedCards.length > 0}
-      <div class="mt-3 space-y-3">
+      <div bind:this={cardsEl} class="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto">
         {#each displayedCards as card (card.id)}
           <DocumentCard
             {...card}
+            labels={documentCardLabels}
             {highlightQuery}
             {selectedCategories}
             onCategoryClick={onCardCategoryClick}
+            onDomainClick={(d) => {
+              domain = d;
+            }}
+            selectedDomain={domain}
+            showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}
+            onOpenFile={(id) => app.openCollectedFile(id)}
           />
         {/each}
+        <div {@attach observeSentinel} class="mt-4 mb-6 flex justify-center" aria-live="polite">
+          {#if loadMoreTask.isProcessing}
+            <span class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</span>
+          {:else if loadMoreError && hasMore}
+            <Button onclick={loadMore}>Retry</Button>
+          {:else if hasMore && displayedCards.length > 0}
+            <Button onclick={loadMore}>Load more</Button>
+          {:else if displayedCards.length > 0}
+            <span class="text-muted text-sm">No more results.</span>
+          {/if}
+        </div>
       </div>
     {/if}
 
     {#if loadMoreError}
       <Alert variant="error" class="mt-3">{loadMoreError}</Alert>
     {/if}
-
-    <div class="mt-4 flex justify-start" aria-live="polite">
-      {#if loadMoreTask.isProcessing}
-        <span class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</span>
-      {:else if loadMoreError && hasMore}
-        <Button onclick={loadMore}>Retry</Button>
-      {:else if hasMore && displayedCards.length > 0}
-        <Button onclick={loadMore}>Load more</Button>
-      {/if}
-    </div>
   </section>
 
   {#if showTrueEmpty}
-    <Panel>
+    <Panel class="shrink-0">
       <p class="text-muted text-sm">
         No memories yet. Add text, drop a file, or connect a source to collect automatically.
       </p>

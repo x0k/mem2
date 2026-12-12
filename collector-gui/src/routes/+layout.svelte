@@ -124,13 +124,14 @@
         aria-label="Settings"
         title="Settings"
         onclick={() => app.openSettings()}
-        ><Settings class="size-4 shrink-0" aria-hidden="true" />Settings</Button
       >
+        <Settings class="size-4 shrink-0" aria-hidden="true" />
+      </Button>
     </div>
   </header>
 
-  <main id="main" class="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-    {@render children()}
+  <main id="main" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">{@render children()}</div>
   </main>
 </div>
 

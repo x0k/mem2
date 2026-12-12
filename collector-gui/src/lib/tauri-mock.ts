@@ -246,7 +246,14 @@ export async function capturePath(path: string, dryRun: boolean): Promise<Source
 }
 
 export async function sourcePreviews(): Promise<
-  { name: string; items: number; latestMtimeSecs: number; samples: string[] }[]
+  {
+    name: string;
+    items: number;
+    latestMtimeSecs: number;
+    samples: string[];
+    path: string | null;
+    error: string | null;
+  }[]
 > {
   const nowSecs = Math.floor(Date.now() / 1000);
   return (Array.isArray(mockConfig.sources) ? mockConfig.sources : []).map((src, i) => ({
@@ -254,6 +261,8 @@ export async function sourcePreviews(): Promise<
     items: mockPolled ? 128 - i * 37 : 0,
     latestMtimeSecs: mockPolled ? nowSecs - 3600 * (i + 1) : 0,
     samples: mockPolled ? ["notes/hello-world.md", "docs/report.pdf", "ideas/sourdough.md"] : [],
+    path: src?.path ?? null,
+    error: null,
   }));
 }
 
@@ -552,10 +561,30 @@ export async function clientDeleteDocument(id: string): Promise<DeletedResponse>
   return { deleted: 1 };
 }
 
+// Subset mirror of the Rust proxy's urlcanon derivation, for dev:browser
+// only: scheme/host case, default port and fragment are handled by the
+// URL parser itself; bare hosts get https, root slash is stripped.
+function mockCanonicalUrl(raw: string): string {
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+    url.hash = "";
+    return url.pathname === "/" ? url.href.replace(/\/+$/, "") : url.href;
+  } catch {
+    return raw;
+  }
+}
+
+export async function openCollectedFile(_externalId: string): Promise<void> {
+  // No-op in the browser mock: there is no local filesystem to reveal in.
+}
+
 export async function clientCreateDocument(
   body: CaptureInput,
   idempotencyKey?: string,
 ): Promise<CaptureResult> {
+  if (!body.external_id?.trim() && body.url?.trim()) {
+    body = { ...body, external_id: mockCanonicalUrl(body.url.trim()) };
+  }
   const existing = mockDocs.find(
     (doc) => (body.external_id && doc.external_id === body.external_id) || doc.body === body.body,
   );
@@ -638,6 +667,7 @@ const _mockParity: typeof TauriApi = {
   clientGetDocument,
   clientGetRelated,
   clientDeleteDocument,
+  openCollectedFile,
   clientCreateDocument,
   SOURCE_TYPES,
   defaultConfig,

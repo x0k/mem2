@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { Tabs, type UiIcon } from "mem2-ui";
+  import { Tabs } from "mem2-ui";
+  import { type UiIcon } from "mem2-ui/types.js";
   import FileCode from "~icons/lucide/file-code";
   import FolderOpen from "~icons/lucide/folder-open";
   import ScrollText from "~icons/lucide/scroll-text";
@@ -27,7 +28,7 @@
   });
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col gap-4">
+<div class="absolute inset-0 flex min-h-0 flex-col gap-4">
   <Tabs
     ariaLabel="Collector sections"
     bind:value={() => currentTab, (tab) => gotoCollectorTab(tab)}
