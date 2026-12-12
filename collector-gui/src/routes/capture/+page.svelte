@@ -1,8 +1,8 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { Alert, Badge, Button, createTask, Field, Panel, Spinner, Switch, Tabs } from "mem2-ui";
+  import { tick } from "svelte";
   import CloudUpload from "~icons/lucide/cloud-upload";
   import FileUp from "~icons/lucide/file-up";
   import Folder from "~icons/lucide/folder";
@@ -17,6 +17,7 @@
   import {
     capturePath,
     clientCreateDocument,
+    onPathDrop,
     pickDirectory,
     pickFile,
     SOURCE_TYPES,
@@ -96,6 +97,7 @@
     resetTextForm();
     result = null;
     error = "";
+    void tick().then(() => document.getElementById("capture-body")?.focus());
   }
 
   // File mode (page-local state; nothing here goes through store tasks).
@@ -240,39 +242,19 @@
     dragging = false;
   }
 
-  // Native Tauri drag-and-drop (paths, not browser File objects). Guarded so
-  // browser-mock dev, where there is no webview to listen on, simply has no
-  // drop support instead of crashing.
-  $effect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    try {
-      getCurrentWebview()
-        .onDragDropEvent((event) => {
-          if (event.payload.type === "enter" || event.payload.type === "over") {
-            dragging = true;
-          } else if (event.payload.type === "drop") {
-            dragging = false;
-            addPaths(event.payload.paths);
-          } else {
-            dragging = false;
-          }
-        })
-        .then((fn) => {
-          if (cancelled) fn();
-          else unlisten = fn;
-        })
-        .catch(() => {
-          // Drag-and-drop is unavailable in this environment.
-        });
-    } catch {
-      // Drag-and-drop is unavailable in this environment.
-    }
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  });
+  // Native drag-and-drop (paths, not browser File objects).
+  $effect(() =>
+    onPathDrop((event) => {
+      if (event.payload.type === "enter" || event.payload.type === "over") {
+        dragging = true;
+      } else if (event.payload.type === "drop") {
+        dragging = false;
+        addPaths(event.payload.paths);
+      } else {
+        dragging = false;
+      }
+    }),
+  );
 </script>
 
 <div class="space-y-4">
@@ -312,6 +294,7 @@
             </div>
             <Field label="Body" hint="The text to remember.">
               <textarea
+                id="capture-body"
                 class="min-h-[240px] resize-y"
                 placeholder="Paste or type the text to capture…"
                 bind:value={body}></textarea>

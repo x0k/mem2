@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { Button, Field, IconButton, Panel, Spinner, Switch, type UiIcon } from "mem2-ui";
+  import { tick } from "svelte";
   import Check from "~icons/lucide/check";
   import FileAudio from "~icons/lucide/file-audio";
   import FileImage from "~icons/lucide/file-image";
@@ -22,6 +23,8 @@
   import DisclosureButton from "./DisclosureButton.svelte";
   import { INTERVAL_PRESETS } from "./interval";
   import IntervalSelect from "./IntervalSelect.svelte";
+  import PathField from "./PathField.svelte";
+  import SourceTypeFields from "./SourceTypeFields.svelte";
   import { gotoCollectorTab } from "./tab";
   import { toolReadiness, videoSetupCommand } from "./tools";
 
@@ -112,6 +115,13 @@
   // Deep links may carry ?step=0..2 (0 = source picker).
   const initialStep = Number(page.url.searchParams.get("step")) || 0;
   let wizardStep = $state(initialStep >= 0 && initialStep <= 2 ? initialStep : 0);
+
+  // Step transitions unmount the clicked button; move focus to the new
+  // step's container instead of stranding keyboard users on <body>.
+  async function focusWizardStep(): Promise<void> {
+    await tick();
+    document.querySelector<HTMLElement>("[data-wizard-heading]")?.focus();
+  }
   let wizardSource = $state<SourceConfig>({} as SourceConfig);
   let wizardKind = $state("");
   let selectedFormats = $state<string[]>([]);
@@ -398,7 +408,7 @@
       </div>
 
       {#if wizardStep === 0}
-        <div class="mt-4 space-y-4">
+        <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <p class="text-muted text-sm">
             Choose what mem2 should keep an eye on. You can add more later in Sources.
           </p>
@@ -411,6 +421,7 @@
                 onclick={() => {
                   selectWizardKind(entry);
                   wizardStep = 1;
+                  void focusWizardStep();
                 }}
                 class={[
                   "bg-canvas focus-visible:outline-accent cursor-pointer rounded-lg border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2",
@@ -428,7 +439,7 @@
           </div>
         </div>
       {:else if wizardStep === 1}
-        <div class="mt-4 space-y-4">
+        <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <p class="text-muted text-sm">
             Fill in what mem2 needs to reach this source. Anything else can be changed later in
             Sources.
@@ -439,27 +450,13 @@
           </Field>
 
           {#if wizardKind === "folder" || wizardKind === "vault" || wizardKind === "maildir"}
-            <div>
-              <span id="wizard-path-label" class="text-muted text-[13px]"
-                >{wizardKind === "maildir" ? "Mail folder" : "Folder to watch"}</span
-              >
-              <div class="mt-1.5 flex items-stretch gap-2">
-                <input
-                  class="field min-w-0 flex-1"
-                  aria-labelledby="wizard-path-label"
-                  bind:value={wizardSource.path}
-                  placeholder="~/Documents"
-                />
-                <Button
-                  class="shrink-0 self-stretch"
-                  disabled={app.busy !== null}
-                  onclick={() => void browseWizard()}>Browse…</Button
-                >
-              </div>
-              <p class="text-muted mt-1.5 text-xs leading-5">
-                The place mem2 watches for new items. Use Browse to pick it.
-              </p>
-            </div>
+            <PathField
+              id="wizard-path"
+              label={wizardKind === "maildir" ? "Mail folder" : "Folder to watch"}
+              bind:value={wizardSource.path}
+              hint="The place mem2 watches for new items. Use Browse to pick it."
+              browse={() => void browseWizard()}
+            />
           {:else if wizardKind === "rss"}
             <div class="space-y-3">
               <Field
@@ -468,62 +465,16 @@
               >
                 <input bind:value={wizardSource.url} placeholder="https://example.com/feed.xml" />
               </Field>
-              <div>
-                <span id="wizard-rss-path-label" class="text-muted text-[13px]"
-                  >Local feed file (optional)</span
-                >
-                <div class="mt-1.5 flex items-stretch gap-2">
-                  <input
-                    class="field min-w-0 flex-1"
-                    aria-labelledby="wizard-rss-path-label"
-                    bind:value={wizardSource.path}
-                    placeholder="~/feeds/feed.xml"
-                  />
-                  <Button
-                    class="shrink-0 self-stretch"
-                    disabled={app.busy !== null}
-                    onclick={() => void browseWizard()}>Browse…</Button
-                  >
-                </div>
-              </div>
+              <PathField
+                id="wizard-rss-path"
+                label="Local feed file (optional)"
+                placeholder="~/feeds/feed.xml"
+                bind:value={wizardSource.path}
+                browse={() => void browseWizard()}
+              />
             </div>
-          {:else if wizardKind === "imap"}
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Field label="Mail server" hint="Example: imap.example.com">
-                <input bind:value={wizardSource.host} placeholder="imap.example.com" />
-              </Field>
-              <Field label="Email address or username">
-                <input
-                  bind:value={wizardSource.username}
-                  autocomplete="username"
-                  placeholder="you@example.com"
-                />
-              </Field>
-              <Field
-                label="Password setting"
-                hint="Type the NAME of the setting that holds your mailbox password — not the password itself. Example: MEM2_IMAP_PASSWORD"
-              >
-                <input bind:value={wizardSource.password_env} placeholder="MEM2_IMAP_PASSWORD" />
-              </Field>
-              <Field label="Mailbox name" hint="Usually INBOX">
-                <input bind:value={wizardSource.mailbox} placeholder="INBOX" />
-              </Field>
-            </div>
-          {:else if wizardKind === "youtube_api"}
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Field
-                label="Channel ID"
-                hint="Starts with UC… — copied from the channel's About page."
-              >
-                <input bind:value={wizardSource.channel_id} placeholder="UC…" />
-              </Field>
-              <Field
-                label="YouTube API key setting"
-                hint="Name of the setting holding your YouTube API key — not the key itself. Example: YOUTUBE_API_KEY"
-              >
-                <input bind:value={wizardSource.api_key_env} placeholder="YOUTUBE_API_KEY" />
-              </Field>
-            </div>
+          {:else if wizardKind === "imap" || wizardKind === "youtube_api"}
+            <SourceTypeFields source={wizardSource} />
           {/if}
 
           {#if wizardKind === "folder" || wizardKind === "vault"}
@@ -622,16 +573,25 @@
           {/if}
 
           <div class="border-line flex items-center justify-between border-t pt-4">
-            <Button variant="ghost" onclick={() => (wizardStep = 0)}>Back</Button>
+            <Button
+              variant="ghost"
+              onclick={() => {
+                wizardStep = 0;
+                void focusWizardStep();
+              }}>Back</Button
+            >
             <Button
               variant="primary"
               disabled={!wizardDetailsValid || app.busy !== null}
-              onclick={() => (wizardStep = 2)}>Continue</Button
+              onclick={() => {
+                wizardStep = 2;
+                void focusWizardStep();
+              }}>Continue</Button
             >
           </div>
         </div>
       {:else}
-        <div class="mt-4 space-y-4">
+        <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <dl class="space-y-2 text-sm">
             <div class="flex flex-wrap gap-2">
               <dt class="text-muted w-36 shrink-0">Sending to</dt>
@@ -694,7 +654,13 @@
             <BusyLabel />
           </div>
           <div class="flex justify-start">
-            <Button variant="ghost" onclick={() => (wizardStep = 1)}>Back</Button>
+            <Button
+              variant="ghost"
+              onclick={() => {
+                wizardStep = 1;
+                void focusWizardStep();
+              }}>Back</Button
+            >
           </div>
         </div>
       {/if}

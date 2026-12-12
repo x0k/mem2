@@ -21,6 +21,8 @@
   import BusyLabel from "./BusyLabel.svelte";
   import DisclosureButton from "./DisclosureButton.svelte";
   import IntervalSelect from "./IntervalSelect.svelte";
+  import PathField from "./PathField.svelte";
+  import SourceTypeFields from "./SourceTypeFields.svelte";
 
   const app = getApp();
 
@@ -457,29 +459,13 @@
               </Field>
 
               {#if showsPath(src)}
-                <div>
-                  <span id="path-label-{si}" class="text-muted text-[13px]">{pathLabel(src)}</span>
-                  <div class="mt-1.5 flex items-stretch gap-2">
-                    <input
-                      class="field min-w-0 flex-1"
-                      aria-labelledby="path-label-{si}"
-                      bind:value={src.path}
-                      placeholder="~/Documents"
-                    />
-                    {#if hasBrowse(src)}
-                      <Button
-                        class="shrink-0 self-stretch"
-                        disabled={app.busy !== null}
-                        onclick={() => void app.browseSource(src)}
-                      >
-                        Browse…
-                      </Button>
-                    {/if}
-                  </div>
-                  <p class="text-muted mt-1.5 text-xs leading-5">
-                    The place mem2 watches for new items. Use Browse to pick it.
-                  </p>
-                </div>
+                <PathField
+                  id="path-{si}"
+                  label={pathLabel(src)}
+                  bind:value={src.path}
+                  hint="The place mem2 watches for new items. Use Browse to pick it."
+                  browse={hasBrowse(src) ? () => void app.browseSource(src) : undefined}
+                />
               {/if}
 
               <div class="grid gap-3 sm:grid-cols-2">
@@ -504,59 +490,7 @@
                 </Field>
               {/if}
 
-              {#if src.type === "imap"}
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <Field label="Mail server" hint="Example: imap.example.com">
-                    <input bind:value={src.host} placeholder="imap.example.com" />
-                  </Field>
-                  <Field label="Port" hint="Usually 993 for secure connections, 143 otherwise.">
-                    <input type="number" min="1" max="65535" bind:value={src.port} />
-                  </Field>
-                </div>
-                <Switch
-                  title="Use a secure connection"
-                  description="Encrypt the connection (most servers)."
-                  checked={src.tls === true}
-                  onchange={(value) => (src.tls = value)}
-                />
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <Field label="Email address or username">
-                    <input bind:value={src.username} autocomplete="username" />
-                  </Field>
-                  <Field
-                    label="Password setting"
-                    hint="Type the NAME of the setting that holds your mailbox password — not the password itself. Example: MEM2_IMAP_PASSWORD"
-                  >
-                    <input bind:value={src.password_env} placeholder="MEM2_IMAP_PASSWORD" />
-                  </Field>
-                  <Field label="Mailbox name" hint="Usually INBOX">
-                    <input bind:value={src.mailbox} placeholder="INBOX" />
-                  </Field>
-                  <Field
-                    label="New messages per check"
-                    hint="Maximum to import in one check, so a big backlog doesn't flood mem2 at once."
-                  >
-                    <input type="number" min="1" bind:value={src.max_per_poll} />
-                  </Field>
-                </div>
-              {/if}
-
-              {#if src.type === "youtube_api"}
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <Field
-                    label="Channel ID"
-                    hint="Starts with UC… — copied from the channel's About page."
-                  >
-                    <input bind:value={src.channel_id} placeholder="UC…" />
-                  </Field>
-                  <Field
-                    label="YouTube API key setting"
-                    hint="Name of the setting holding your YouTube API key — not the key itself. Example: YOUTUBE_API_KEY"
-                  >
-                    <input bind:value={src.api_key_env} placeholder="YOUTUBE_API_KEY" />
-                  </Field>
-                </div>
-              {/if}
+              <SourceTypeFields source={src} editor />
 
               <DisclosureButton
                 bind:expanded={

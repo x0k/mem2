@@ -2,11 +2,11 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { Button, Field } from "mem2-ui";
-  import type { Attachment } from "svelte/attachments";
   import PlugZap from "~icons/lucide/plug-zap";
 
   import BusyLabel from "./collector/BusyLabel.svelte";
   import CheckResultsList from "./collector/CheckResultsList.svelte";
+  import { modalDialog } from "./modal";
   import { getApp } from "./store.svelte";
 
   const app = getApp();
@@ -25,20 +25,12 @@
     const saved = await app.completeConnectionSetup();
     if (saved) void goto(resolve("/collector?tab=sources&add=1"), { replace: true });
   }
-
-  const modalDialog: Attachment<HTMLDialogElement> = (element) => {
-    element.showModal();
-    element.querySelector("input")?.focus();
-    return () => {
-      element.close();
-    };
-  };
 </script>
 
 {#if app.showConnectionDialog}
   {const draft = $derived(app.serverDraft)}
   <dialog
-    {@attach modalDialog}
+    {@attach modalDialog("input")}
     aria-labelledby="connection-setup-title"
     oncancel={(event) => event.preventDefault()}
     onclick={(event) => {

@@ -14,6 +14,7 @@
 // resolves types through this file.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 
 export interface AppInfo {
   configPath: string;
@@ -196,6 +197,32 @@ export async function stopDaemon(): Promise<void> {
 
 export async function daemonStatus(): Promise<boolean> {
   return invoke<boolean>("daemon_status");
+}
+
+/// Register a native drag-drop handler; returns a synchronous cleanup
+/// safe as an `$effect` teardown. Registration itself is async in
+/// Tauri, so the cleanup cancels a pending registration too. In
+/// browser-mock dev there is no webview: registration is a no-op.
+export function onPathDrop(handler: (event: { payload: DragDropEvent }) => void): () => void {
+  let cancelled = false;
+  let unlisten: (() => void) | undefined;
+  try {
+    getCurrentWebview()
+      .onDragDropEvent(handler)
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Drag-and-drop is unavailable in this environment.
+      });
+  } catch {
+    // Drag-and-drop is unavailable in this environment.
+  }
+  return () => {
+    cancelled = true;
+    unlisten?.();
+  };
 }
 
 export async function subscribeLogs(cb: (message: StreamMessage) => void): Promise<() => void> {

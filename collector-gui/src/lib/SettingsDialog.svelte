@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Alert, Button, Field, Panel, Spinner } from "mem2-ui";
   import { tick } from "svelte";
-  import type { Attachment } from "svelte/attachments";
   import PlugZap from "~icons/lucide/plug-zap";
   import Server from "~icons/lucide/server";
   import SlidersHorizontal from "~icons/lucide/sliders-horizontal";
@@ -12,6 +11,7 @@
   import DisclosureButton from "./collector/DisclosureButton.svelte";
   import IntervalSelect from "./collector/IntervalSelect.svelte";
   import { gotoCollectorTab } from "./collector/tab";
+  import { modalDialog } from "./modal";
   import { getApp } from "./store.svelte";
 
   const app = getApp();
@@ -143,20 +143,11 @@
     app.closeSettings();
     gotoCollectorTab("yaml");
   }
-
-  // Same lifecycle as ConnectionSetupDialog: open as a native modal on
-  // mount, close on teardown. Reads no reactive state, so it runs once.
-  const modalDialog: Attachment<HTMLDialogElement> = (element) => {
-    element.showModal();
-    return () => {
-      element.close();
-    };
-  };
 </script>
 
 {#if app.settingsOpen}
   <dialog
-    {@attach modalDialog}
+    {@attach modalDialog("input")}
     aria-labelledby="settings-title"
     oncancel={(event) => {
       event.preventDefault();

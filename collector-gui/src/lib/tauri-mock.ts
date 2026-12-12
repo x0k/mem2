@@ -3,6 +3,8 @@
 // vite.config.ts aliases `./tauri` imports to this file when
 // VITE_BROWSER_MOCK=1; production builds exclude it entirely.
 
+import type { DragDropEvent } from "@tauri-apps/api/webview";
+
 import type {
   AppInfo,
   CaptureInput,
@@ -259,6 +261,12 @@ export async function stopDaemon(): Promise<void> {
 
 export async function daemonStatus(): Promise<boolean> {
   return mockDaemonRunning;
+}
+
+export function onPathDrop(_handler: (event: { payload: DragDropEvent }) => void): () => void {
+  // No native drag-drop in browser dev; drop support there is via the
+  // Browse buttons.
+  return () => {};
 }
 
 export async function subscribeLogs(cb: (message: StreamMessage) => void): Promise<() => void> {
@@ -608,6 +616,7 @@ const _mockParity: typeof TauriApi = {
   stopDaemon,
   daemonStatus,
   subscribeLogs,
+  onPathDrop,
   pickDirectory,
   pickFile,
   autostartEnabled,

@@ -2,7 +2,6 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { Button, Toast } from "mem2-ui";
   import Settings from "~icons/lucide/settings";
 
@@ -10,6 +9,7 @@
   import ConnectionSetupDialog from "../lib/ConnectionSetupDialog.svelte";
   import SettingsDialog from "../lib/SettingsDialog.svelte";
   import { createAppStore, setApp } from "../lib/store.svelte";
+  import { onPathDrop } from "../lib/tauri";
 
   const app = setApp(createAppStore());
 
@@ -64,34 +64,15 @@
   });
 
   // Global file drop: queue the dropped paths for the Capture page (which
-  // consumes them) and go there. Guarded so browser-mock dev, with no
-  // Tauri webview, simply has no native drop support.
-  $effect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    try {
-      getCurrentWebview()
-        .onDragDropEvent((event) => {
-          if (event.payload.type === "drop" && event.payload.paths.length > 0) {
-            app.queueCaptureDrop(event.payload.paths);
-            void goto(resolve("/capture"));
-          }
-        })
-        .then((fn) => {
-          if (cancelled) fn();
-          else unlisten = fn;
-        })
-        .catch(() => {
-          // Drag-and-drop is unavailable in this environment.
-        });
-    } catch {
-      // Drag-and-drop is unavailable in this environment.
-    }
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  });
+  // consumes them) and go there.
+  $effect(() =>
+    onPathDrop((event) => {
+      if (event.payload.type === "drop" && event.payload.paths.length > 0) {
+        app.queueCaptureDrop(event.payload.paths);
+        void goto(resolve("/capture"));
+      }
+    }),
+  );
 </script>
 
 <svelte:window
