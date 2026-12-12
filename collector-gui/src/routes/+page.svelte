@@ -424,7 +424,7 @@
                   type="button"
                   aria-pressed={categorySelected(entry.kind, entry.label)}
                   onclick={() => toggleCategory(entry.kind, entry.label)}
-                  class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                  class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
                     categorySelected(entry.kind, entry.label)
                       ? "border-accent bg-accent text-canvas font-semibold"
                       : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"

@@ -22,7 +22,7 @@
   import Shapes from "~icons/lucide/shapes";
   import Tags from "~icons/lucide/tags";
 
-  import DocumentCard, { hitToCard } from "#lib/DocumentCard.svelte";
+  import DocumentCard, { formatDateTime, hitToCard } from "#lib/DocumentCard.svelte";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientDeleteDocument,
@@ -34,16 +34,6 @@
 
   const app = getApp();
   const id = $derived(page.params.id ?? "");
-
-  function formatDateTime(value: string | null | undefined): string {
-    if (!value) return "—";
-    const date = new Date(value);
-    return Number.isNaN(date.getTime())
-      ? value
-      : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
-          date,
-        );
-  }
 
   // Storage-tier labels/descriptions mirror web's tiers.ts + en.json
   // (all tiers share the same muted badge styling).

@@ -22,6 +22,17 @@
     };
   }
 
+  /** Shared capture-date formatting (ambient locale) for cards + detail. */
+  export function formatDateTime(value: string | null | undefined): string {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? value
+      : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
+          date,
+        );
+  }
+
   export interface DocumentCardData {
     id: string;
     title: string | null;
@@ -83,13 +94,7 @@
       .trim();
     return cleaned || summary?.replace(/\s+/g, " ").trim() || null;
   });
-  const formattedDate = $derived.by(() => {
-    if (!capturedAt) return "";
-    const date = new Date(capturedAt);
-    return Number.isNaN(date.getTime())
-      ? capturedAt
-      : new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(date);
-  });
+  const formattedDate = $derived(capturedAt ? formatDateTime(capturedAt) : "");
   const matchedLabel = $derived(
     matched === "both"
       ? "both"
