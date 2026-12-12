@@ -34,6 +34,23 @@
     "post_capture",
   ];
 
+  // Plain labels for the raw capability keys above.
+  const CAPABILITY_LABELS: Record<string, string> = {
+    extract_pdf_text: "PDF text extraction",
+    ocr_image: "Image OCR (tesseract)",
+    ocr_pdf: "PDF OCR (ocrmypdf)",
+    render_pdf_pages: "PDF page rendering",
+    transcribe: "Transcription (whisper)",
+    fetch_subtitles: "Subtitle fetching (yt-dlp)",
+    download_audio: "Audio download (yt-dlp)",
+    extract_audio: "Audio extraction (ffmpeg)",
+    extract_subtitles: "Subtitle extraction",
+    segment_audio: "Audio segmentation",
+    prepare_pdf: "PDF preparation (qpdf)",
+    pre_extract: "Pre-extraction hook",
+    post_capture: "Post-capture hook",
+  };
+
   let toolsAdvanced = $state(false);
 
   // Typed replacement API key for the OS keyring; blank keeps the current
@@ -260,10 +277,21 @@
                   <Field label="Language">
                     <input bind:value={cfg.tools.stt.language} placeholder="en" />
                   </Field>
-                  <Field label="Chunk size (MiB)">
+                  <Field
+                    label="Chunk size (MiB)"
+                    error={cfg.tools.stt.chunk_mb != null &&
+                    (cfg.tools.stt.chunk_mb < 1 || cfg.tools.stt.chunk_mb > 25)
+                      ? "Between 1 and 25"
+                      : undefined}
+                  >
                     <input type="number" min="1" max="25" bind:value={cfg.tools.stt.chunk_mb} />
                   </Field>
-                  <Field label="Chunk duration (seconds)">
+                  <Field
+                    label="Chunk duration (seconds)"
+                    error={cfg.tools.stt.chunk_secs != null && cfg.tools.stt.chunk_secs < 1
+                      ? "At least 1 second"
+                      : undefined}
+                  >
                     <input type="number" min="1" bind:value={cfg.tools.stt.chunk_secs} />
                   </Field>
                 </div>
@@ -284,7 +312,7 @@
                   </p>
                   <div class="mt-2 grid gap-3 sm:grid-cols-2">
                     {#each COMMAND_CAPABILITIES as capability (capability)}
-                      <Field label={capability} class="font-mono [&>span]:text-xs">
+                      <Field label={CAPABILITY_LABELS[capability] ?? capability}>
                         <input
                           id={`tool-command-${capability}`}
                           class="font-mono text-xs"

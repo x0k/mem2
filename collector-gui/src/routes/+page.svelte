@@ -406,7 +406,16 @@
         </div>
       </div>
 
-      {#if categoryGroups.length > 0}
+      {#if categoriesQuery.isFailed}
+        <p class="text-err text-sm">
+          Couldn't load categories.
+          <button
+            type="button"
+            class="cursor-pointer underline underline-offset-2"
+            onclick={() => categoriesQuery.run(app.connectionReady)}>Retry</button
+          >
+        </p>
+      {:else if categoryGroups.length > 0}
         <div class="flex flex-col gap-2">
           {#each categoryGroups as group (group.kind)}
             <div class="flex flex-wrap items-center gap-1.5">

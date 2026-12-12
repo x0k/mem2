@@ -2,7 +2,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { Alert, Badge, Button, createTask, Field, Panel, Spinner, Tabs } from "mem2-ui";
+  import { Alert, Badge, Button, createTask, Field, Panel, Spinner, Switch, Tabs } from "mem2-ui";
   import CloudUpload from "~icons/lucide/cloud-upload";
   import FileUp from "~icons/lucide/file-up";
   import Folder from "~icons/lucide/folder";
@@ -413,15 +413,13 @@
                 ? "Adding…"
                 : "Add files"}
             </Button>
-            <label class="text-muted flex items-center gap-1.5 text-sm">
-              <input
-                type="checkbox"
-                class="accent-accent"
-                bind:checked={fileDryRun}
-                disabled={fileBusy}
-              />
-              Preview — don't save anything
-            </label>
+            <Switch
+              compact
+              title="Preview"
+              description="don't save anything"
+              bind:checked={fileDryRun}
+              disabled={fileBusy}
+            />
             {#if fileBusy}
               <span class="text-muted flex items-center gap-1.5 text-sm">
                 <Spinner />

@@ -267,7 +267,17 @@
     </div>
   </Panel>
 
-  {#if related.length > 0}
+  {#if relatedQuery.error && relatedQuery.error.reason !== "aborted"}
+    <Alert variant="error" class="mt-3">
+      Couldn't load related memories — {failureMessage(relatedQuery.error)}
+      <Button
+        variant="secondary"
+        size="sm"
+        class="ml-2"
+        onclick={() => relatedQuery.run(id, app.connectionReady)}>Retry</Button
+      >
+    </Alert>
+  {:else if related.length > 0}
     <section aria-labelledby="related-title" class="mt-8">
       <PanelHead
         id="related-title"

@@ -38,7 +38,10 @@
 </script>
 
 <Panel title="Logs" class="flex min-h-0 flex-1 flex-col">
-  <p class="text-muted mb-2 text-sm">What the collector has been doing, newest at the bottom.</p>
+  <p class="text-muted mb-2 text-sm">
+    What the collector has been doing, newest at the bottom. Clear only clears the lines shown here
+    — they are not saved anywhere.
+  </p>
   <div class="mb-2 flex flex-wrap items-center gap-2">
     <input
       type="search"
@@ -53,7 +56,6 @@
       size="sm"
       class="shrink-0"
       disabled={app.logLines.length === 0}
-      title="Clears the lines shown here (not saved anywhere)"
       onclick={() => app.clearLogs()}>Clear</Button
     >
     {#if filtering}

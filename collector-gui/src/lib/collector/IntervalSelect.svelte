@@ -48,5 +48,8 @@
       bind:value
     />
     <span class="text-muted text-sm">seconds</span>
+    {#if value != null && value < 5}
+      <span class="text-err text-xs">Minimum 5 seconds</span>
+    {/if}
   {/if}
 </div>

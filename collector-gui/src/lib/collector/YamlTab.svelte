@@ -27,24 +27,30 @@
   let schema = $state<unknown>(null);
   let schemaLoading = $state(true);
   let schemaFailed = $state(false);
+  let schemaAttempt = $state(0);
+
+  async function loadSchema(attempt: number): Promise<void> {
+    schemaLoading = true;
+    schemaFailed = false;
+    try {
+      const result = await configSchema();
+      if (attempt !== schemaAttempt) return;
+      schema = result;
+      schemaLoading = false;
+    } catch {
+      if (attempt !== schemaAttempt) return;
+      schemaFailed = true;
+      schemaLoading = false;
+    }
+  }
 
   $effect(() => {
-    let cancelled = false;
-    configSchema()
-      .then((result) => {
-        if (cancelled) return;
-        schema = result;
-        schemaLoading = false;
-      })
-      .catch(() => {
-        if (cancelled) return;
-        schemaFailed = true;
-        schemaLoading = false;
-      });
-    return () => {
-      cancelled = true;
-    };
+    void loadSchema(schemaAttempt);
   });
+
+  function retrySchema(): void {
+    schemaAttempt++;
+  }
 
   const schemaRoot = $derived(isSchemaNode(schema) ? schema : null);
 
@@ -449,6 +455,7 @@
         </p>
       {:else if schemaFailed || !schemaRoot}
         <p class="text-muted text-sm">Couldn't load the schema reference.</p>
+        <Button variant="secondary" size="sm" class="mt-2" onclick={retrySchema}>Retry</Button>
       {:else}
         <div class="flex min-h-0 flex-1 flex-col">
           <input

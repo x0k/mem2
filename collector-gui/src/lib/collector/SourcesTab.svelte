@@ -368,10 +368,8 @@
             <Button disabled={app.busy !== null} onclick={() => void app.doRunOnce(false)}
               >Collect now</Button
             >
-            <Button
-              disabled={app.busy !== null}
-              title="See what would be added — saves nothing"
-              onclick={() => void app.doRunOnce(true)}>Preview</Button
+            <Button disabled={app.busy !== null} onclick={() => void app.doRunOnce(true)}
+              >Preview</Button
             >
             {#if app.daemonRunning}
               <Button
@@ -391,19 +389,15 @@
             <BusyLabel />
           </div>
         </div>
-        <label
-          class="text-muted mt-3 flex items-center gap-1.5 text-sm"
-          title="Opens mem2-collect in the background when you sign in to this computer."
-        >
-          <input
-            type="checkbox"
-            class="accent-accent"
-            checked={app.autostart}
-            disabled={app.busy !== null}
-            onchange={(event) => void app.toggleAutostart(event.currentTarget.checked)}
-          />
-          Start collecting when I log in
-        </label>
+        <p class="text-muted mt-2 text-xs">Preview shows what would be added — it saves nothing.</p>
+        <Switch
+          compact
+          class="mt-3"
+          title="Start collecting when I log in"
+          description="Opens mem2-collect in the background at sign-in."
+          checked={app.autostart}
+          onchange={(value) => void app.toggleAutostart(value)}
+        />
       </Panel>
     {/if}
 

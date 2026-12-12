@@ -116,7 +116,7 @@
       >
         m2
       </span>
-      <span class="text-xl font-semibold tracking-tight">mem2</span>
+      <h1 class="text-xl font-semibold tracking-tight">mem2</h1>
     </a>
 
     <div class="flex flex-wrap items-center gap-2">
