@@ -8,7 +8,6 @@
     Field,
     IconButton,
     Panel,
-    PanelHead,
     SegmentedControl,
     Spinner,
   } from "mem2-ui";
@@ -369,7 +368,7 @@
   }
 </script>
 
-<div class="absolute inset-0 flex min-h-0 flex-col gap-4">
+<div class="absolute inset-0 flex min-h-0 flex-col gap-3">
   <Panel class="shrink-0">
     <form class="space-y-4" onsubmit={(event) => event.preventDefault()}>
       <div class="flex flex-wrap items-start gap-2">
@@ -470,8 +469,7 @@
     </form>
   </Panel>
 
-  <section class="flex min-h-0 flex-1 flex-col" aria-labelledby="results-title">
-    <PanelHead id="results-title" title={searching ? "Results" : "Latest memories"} />
+  <section class="flex min-h-0 flex-1 flex-col">
     {#if searchSummary}
       <p class="text-muted mt-1 text-sm leading-6">{searchSummary}</p>
     {/if}
@@ -509,7 +507,7 @@
             onOpenFile={(id) => app.openCollectedFile(id)}
           />
         {/each}
-        <div {@attach observeSentinel} class="mt-4 mb-6 flex justify-center" aria-live="polite">
+        <div {@attach observeSentinel} class="mt-4 flex justify-center" aria-live="polite">
           {#if loadMoreTask.isProcessing}
             <span class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</span>
           {:else if loadMoreError && hasMore}
