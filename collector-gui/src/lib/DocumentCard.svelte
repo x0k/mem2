@@ -1,5 +1,13 @@
 <script lang="ts" module>
-  import type { Category, Hit } from "#lib/tauri";
+  import type { Category as GenCategory } from "#lib/api-types/types.gen";
+  import type { Category, CategoryKind, Hit } from "#lib/tauri";
+
+  /** Narrow generated categories (kind: string) to the closed
+   * CategoryKind union at the card boundary; the server only assigns
+   * topic/durability/language (collector categorize KINDS). */
+  export function toCardCategory(categories: GenCategory[] | undefined): Category[] {
+    return (categories ?? []).map((c) => ({ ...c, kind: c.kind as CategoryKind }));
+  }
 
   /** Unified view-model for a document row, whether from a document list
    * summary or a search/related hit. Field names are camelCase; parents
@@ -8,14 +16,14 @@
   export function hitToCard(hit: Hit): DocumentCardData {
     return {
       id: hit.document_id,
-      title: hit.title,
+      title: hit.title ?? null,
       snippet: hit.snippet,
-      summary: hit.summary,
+      summary: hit.summary ?? null,
       sourceType: hit.source_type,
-      domain: hit.domain,
-      url: hit.url,
+      domain: hit.domain ?? null,
+      url: hit.url ?? null,
       capturedAt: hit.captured_at,
-      categories: hit.categories ?? [],
+      categories: toCardCategory(hit.categories),
       matched: hit.matched,
       score: hit.score,
       distance: hit.distance,

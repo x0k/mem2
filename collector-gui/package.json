@@ -11,6 +11,7 @@
     "dev:browser": "pnpm --filter mem2-ui run package && VITE_BROWSER_MOCK=1 vite dev",
     "build": "pnpm --filter mem2-ui run package && vite build",
     "test": "pnpm --filter mem2-ui run package && vitest run",
+    "generate:api": "openapi-ts && oxfmt src/lib/api-types",
     "preview": "vite preview",
     "check": "pnpm --filter mem2-ui run package && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "format": "oxfmt .",
@@ -32,6 +33,7 @@
     "mem2-ui": "workspace:*"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "catalog:",
     "@iconify-json/lucide": "catalog:",
     "@sveltejs/adapter-static": "catalog:",
     "@sveltejs/kit": "catalog:",

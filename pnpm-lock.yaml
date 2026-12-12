@@ -308,6 +308,9 @@ importers:
         specifier: workspace:*
         version: link:../ui
     devDependencies:
+      '@hey-api/openapi-ts':
+        specifier: 'catalog:'
+        version: 0.99.0(magicast@0.5.5)(typescript@6.0.3)
       '@iconify-json/lucide':
         specifier: 'catalog:'
         version: 1.2.165

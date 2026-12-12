@@ -16,6 +16,36 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 
+import type {
+  CaptureInput,
+  CaptureQuality,
+  CaptureResult,
+  Category as GenCategory,
+  CategoryCount as GenCategoryCount,
+  DeletedResponse,
+  Doc,
+  DocBody,
+  FilterQuery,
+  Hit,
+  ListDocumentsResponse,
+  RelatedResponse,
+  SearchResponse,
+} from "#lib/api-types/types.gen";
+
+// HTTP API types are generated from server/openapi.json (see
+// openapi-ts.config.ts / `pnpm generate:api`) — never hand-edit types.gen.ts.
+export type {
+  CaptureInput,
+  CaptureQuality,
+  CaptureResult,
+  DeletedResponse,
+  Doc,
+  Hit,
+  ListDocumentsResponse,
+  RelatedResponse,
+  SearchResponse,
+};
+
 export interface AppInfo {
   configPath: string;
   configExists: boolean;
@@ -286,20 +316,12 @@ export async function setAutostart(enabled: boolean): Promise<void> {
 
 export type CategoryKind = "topic" | "durability" | "language";
 
-export interface Category {
-  kind: CategoryKind;
-  label: string;
-}
-
-export interface CategoryCount {
-  kind: CategoryKind;
-  label: string;
-  count: number;
-}
-
-export interface CategoriesResponse {
-  categories: CategoryCount[];
-}
+// Generated Category/CategoryCount carry `kind: string`; narrow it to
+// the closed CategoryKind union at this boundary (the server only ever
+// assigns these three kinds — see collector categorize KINDS).
+export type Category = Omit<GenCategory, "kind"> & { kind: CategoryKind };
+export type CategoryCount = Omit<GenCategoryCount, "kind"> & { kind: CategoryKind };
+export type CategoriesResponse = { categories: CategoryCount[] };
 
 export type SourceType = "note" | "web" | "video" | "document" | "other";
 
@@ -311,115 +333,17 @@ export const SOURCE_TYPES: { value: SourceType; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 
-export interface DocumentSummary {
-  id: string;
-  seq: number;
-  title: string | null;
-  url: string | null;
-  external_id: string | null;
-  domain: string | null;
-  source_type: string;
-  summary: string | null;
-  categories: Category[];
-  word_count: number;
-  chunk_count: number;
-  embedded: boolean;
-  embedded_count: number;
-  storage_tier: string;
-  captured_at: string;
-  updated_at: string;
-}
+// Document shapes derive from the generated Doc/DocBody (same pattern
+// as web's types.ts): required fields (undefined stripped, nulls kept),
+// categories always present.
+type RequiredFields<T> = { [K in keyof T]-?: Exclude<T[K], undefined> };
+export type DocumentSummary = Omit<RequiredFields<Doc>, "categories"> & { categories: Category[] };
+export type DocumentBody = Omit<RequiredFields<DocBody>, "categories"> & { categories: Category[] };
 
-export interface DocumentBody extends DocumentSummary {
-  body: string | null;
-}
-
-export interface Hit {
-  document_id: string;
-  seq: number;
-  title: string | null;
-  url: string | null;
-  domain: string | null;
-  source_type: string;
-  summary: string | null;
-  categories: Category[];
-  snippet: string;
-  score: number;
-  matched: "text" | "semantic" | "both";
-  distance: number | null;
-  chunk_ordinal: number | null;
-  captured_at: string;
-}
-
-export interface SearchResponse {
-  results: Hit[];
-  total: number;
-  limit: number;
-  offset: number;
-  mode: string;
-  query: string;
-  counts: { both: number; text: number; semantic: number };
-  degraded: boolean;
-  notes: string[];
-  took_ms: number;
-}
-
-export interface ListDocumentsResponse {
-  documents: DocumentSummary[];
-  limit: number;
-  offset: number;
-}
-
-export interface RelatedResponse {
-  document_id: string;
-  limit: number;
-  related: Hit[];
-}
-
-export interface DeletedResponse {
-  deleted: number;
-}
-
-export interface CaptureQuality {
-  chars?: number | null;
-  link_density?: number | null;
-  paragraphs?: number | null;
-  root?: string | null;
-}
-
-export interface CaptureInput {
-  body: string;
-  title?: string | null;
-  url?: string | null;
-  external_id?: string | null;
-  idempotency_key?: string | null;
-  source_type?: string | null;
-  processing?: "prose" | "verbatim" | null;
-  quality?: CaptureQuality | null;
-}
-
-export interface CaptureResult {
-  id: string;
-  seq: number;
-  status: string;
-  duplicate: boolean;
-  matched_by: string;
-  embedded: boolean;
-  chunk_count: number;
-  word_count: number;
-}
-
-/** The filter vocabulary shared by `/search` and `/documents`. */
-export interface DocumentFilters {
-  source_type?: string;
-  domain?: string;
-  since?: string;
-  until?: string;
-  external_id?: string;
-  url?: string;
-  /** Required `kind:label` categories (repeatable). */
-  category?: string[];
-}
+/** The filter vocabulary shared by `/search` and `/documents`, derived
+ * from the generated FilterQuery with nulls stripped (the GUI only
+ * sends present values). */
+export type DocumentFilters = { [K in keyof FilterQuery]?: Exclude<FilterQuery[K], null> };
 
 export interface SearchBody extends DocumentFilters {
   q: string;

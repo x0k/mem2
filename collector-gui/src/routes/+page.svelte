@@ -17,7 +17,11 @@
   import X from "~icons/lucide/x";
 
   import { gotoAddSource } from "#lib/collector/tab";
-  import DocumentCard, { hitToCard, type DocumentCardData } from "#lib/DocumentCard.svelte";
+  import DocumentCard, {
+    hitToCard,
+    toCardCategory,
+    type DocumentCardData,
+  } from "#lib/DocumentCard.svelte";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientListCategories,
@@ -26,8 +30,8 @@
     SOURCE_TYPES,
     type Category,
     type CategoryKind,
+    type Doc,
     type DocumentFilters,
-    type DocumentSummary,
   } from "#lib/tauri";
 
   const app = getApp();
@@ -129,17 +133,17 @@
   });
   const requestKey = $derived(request.key);
 
-  function documentToCard(doc: DocumentSummary): DocumentCardData {
+  function documentToCard(doc: Doc): DocumentCardData {
     return {
       id: doc.id,
-      title: doc.title,
+      title: doc.title ?? null,
       snippet: null,
-      summary: doc.summary,
+      summary: doc.summary ?? null,
       sourceType: doc.source_type,
-      domain: doc.domain,
-      url: doc.url,
+      domain: doc.domain ?? null,
+      url: doc.url ?? null,
       capturedAt: doc.captured_at,
-      categories: doc.categories ?? [],
+      categories: toCardCategory(doc.categories),
     };
   }
 
