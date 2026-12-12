@@ -626,13 +626,11 @@ export function createAppStore() {
     saveSettingsTask.run();
   }
 
-  async function doSaveYaml(): Promise<boolean> {
-    try {
-      await saveYamlTask.runAsync();
-      return true;
-    } catch {
-      return false;
-    }
+  function doSaveYaml(callbacks?: { onDone?: (saved: boolean) => void }): void {
+    saveYamlTask.runAsync().then(
+      () => callbacks?.onDone?.(true),
+      () => callbacks?.onDone?.(false),
+    );
   }
 
   function doReload(): void {
@@ -698,16 +696,24 @@ export function createAppStore() {
     logLines = [];
   }
 
-  async function completeConnectionSetup(): Promise<boolean> {
-    if (!config || !serverDraft.url.trim()) return false;
-    applyServerDraft();
-    if (!(await persistDraftApiKey())) return false;
-    try {
-      await saveSettingsTask.runAsync();
-    } catch {
-      return false;
+  function completeConnectionSetup(callbacks?: { onDone?: (saved: boolean) => void }): void {
+    if (!config || !serverDraft.url.trim()) {
+      callbacks?.onDone?.(false);
+      return;
     }
-    return true;
+    applyServerDraft();
+    void persistDraftApiKey().then(async (persisted) => {
+      if (!persisted) {
+        callbacks?.onDone?.(false);
+        return;
+      }
+      try {
+        await saveSettingsTask.runAsync();
+        callbacks?.onDone?.(true);
+      } catch {
+        callbacks?.onDone?.(false);
+      }
+    });
   }
 
   function invalidateCheck(): void {
@@ -731,25 +737,26 @@ export function createAppStore() {
 
   // Settings counterpart: store a typed key, then clear token_env in the
   // in-memory config so the following save persists the switch to keyring
-  // resolution. Returns false when the keyring write failed (already
-  // reported); the caller should not save then.
-  async function setServerApiKeyValue(key: string): Promise<boolean> {
-    try {
-      await keyringTask.runAsync(key);
-    } catch {
-      return false;
-    }
-    if (config) {
-      config.server ??= {};
-      config.server.token_env = null;
-    }
-    return true;
+  // resolution. Reports false via the callback when the keyring write
+  // failed (already recorded by the task); the caller should not save then.
+  function setServerApiKeyValue(key: string, onDone: (stored: boolean) => void): void {
+    keyringTask.runAsync(key).then(
+      () => {
+        if (config) {
+          config.server ??= {};
+          config.server.token_env = null;
+        }
+        onDone(true);
+      },
+      () => onDone(false),
+    );
   }
 
-  async function wizardTestConnection(): Promise<void> {
+  function wizardTestConnection(): void {
     applyServerDraft();
-    if (!(await persistDraftApiKey())) return;
-    checkQuery.run("draft");
+    void persistDraftApiKey().then((persisted) => {
+      if (persisted) checkQuery.run("draft");
+    });
   }
 
   function finishWizard(

@@ -194,12 +194,16 @@
     }
   });
 
-  async function handleSave(): Promise<void> {
+  function handleSave(): void {
     const text = app.yamlText;
-    if (await app.doSaveYaml()) {
-      savedText = text;
-      confirmReload = false;
-    }
+    app.doSaveYaml({
+      onDone: (saved) => {
+        if (saved) {
+          savedText = text;
+          confirmReload = false;
+        }
+      },
+    });
   }
 
   $effect(() => {
@@ -381,7 +385,7 @@
           class="field min-h-0 flex-1 overflow-hidden p-0 font-mono text-xs"
         ></div>
         <div class="flex flex-wrap items-center gap-2">
-          <Button variant="primary" disabled={app.busy !== null} onclick={() => void handleSave()}>
+          <Button variant="primary" disabled={app.busy !== null} onclick={handleSave}>
             Save file
           </Button>
           {#if confirmReload && isYamlDirty()}

@@ -21,9 +21,12 @@
   // (oncancel) and backdrop clicks are prevented below, and there is
   // no skip affordance — the only way out is completing setup, which
   // flips showConnectionDialog and unmounts the dialog.
-  async function connect(): Promise<void> {
-    const saved = await app.completeConnectionSetup();
-    if (saved) void goto(resolve("/collector?tab=sources&add=1"), { replace: true });
+  function connect(): void {
+    app.completeConnectionSetup({
+      onDone: (saved) => {
+        if (saved) void goto(resolve("/collector?tab=sources&add=1"), { replace: true });
+      },
+    });
   }
 </script>
 
@@ -82,7 +85,7 @@
       {/if}
       <CheckResultsList results={app.checkResults} />
       <div class="flex flex-wrap items-center gap-2">
-        <Button disabled={app.busy !== null} onclick={() => void app.wizardTestConnection()}
+        <Button disabled={app.busy !== null} onclick={() => app.wizardTestConnection()}
           ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test the connection</Button
         >
         <BusyLabel />
@@ -90,7 +93,7 @@
         <Button
           variant="primary"
           disabled={app.busy !== null || !draft.url.trim()}
-          onclick={() => void connect()}>Connect</Button
+          onclick={connect}>Connect</Button
         >
       </div>
     </div>

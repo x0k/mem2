@@ -83,24 +83,32 @@
     app.discardChanges();
   }
 
-  async function saveSettings(): Promise<void> {
+  function saveSettings(): void {
     const key = apiKeyInput.trim();
-    if (key) {
-      if (!(await app.setServerApiKeyValue(key))) return;
-      apiKeyInput = "";
+    if (!key) {
+      app.doSaveSettings();
+      return;
     }
-    app.doSaveSettings();
+    app.setServerApiKeyValue(key, (stored) => {
+      if (!stored) return;
+      apiKeyInput = "";
+      app.doSaveSettings();
+    });
   }
 
   // Same keyring store first, so testing right after typing a new key
   // checks that key (the draft check itself does not save the config).
-  async function testConnection(): Promise<void> {
+  function testConnection(): void {
     const key = apiKeyInput.trim();
-    if (key) {
-      if (!(await app.setServerApiKeyValue(key))) return;
-      apiKeyInput = "";
+    if (!key) {
+      app.checkConnectionDraft();
+      return;
     }
-    app.checkConnectionDraft();
+    app.setServerApiKeyValue(key, (stored) => {
+      if (!stored) return;
+      apiKeyInput = "";
+      app.checkConnectionDraft();
+    });
   }
 
   // On open: reset the armed Discard confirmation, and when aimed at
@@ -209,10 +217,7 @@
                 </Field>
               </div>
               <div>
-                <Button
-                  variant="secondary"
-                  disabled={app.busy !== null}
-                  onclick={() => void testConnection()}
+                <Button variant="secondary" disabled={app.busy !== null} onclick={testConnection}
                   ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test connection</Button
                 >
               </div>
@@ -340,7 +345,7 @@
       <Button
         variant="primary"
         disabled={(!app.dirty && !apiKeyInput.trim()) || app.busy !== null}
-        onclick={() => void saveSettings()}>Save changes</Button
+        onclick={saveSettings}>Save changes</Button
       >
     </div>
   </dialog>
