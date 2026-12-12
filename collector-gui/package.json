@@ -7,7 +7,7 @@
     "#lib/*": "./src/lib/*"
   },
   "scripts": {
-    "dev": "vite dev",
+    "dev": "pnpm --filter mem2-ui run package && vite dev",
     "dev:browser": "pnpm --filter mem2-ui run package && VITE_BROWSER_MOCK=1 vite dev",
     "build": "pnpm --filter mem2-ui run package && vite build",
     "preview": "vite preview",
