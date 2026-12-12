@@ -287,6 +287,13 @@ export function onPathDrop(_handler: (event: { payload: DragDropEvent }) => void
   return () => {};
 }
 
+export async function setWindowTheme(
+  _theme: Parameters<(typeof TauriApi)["setWindowTheme"]>[0],
+): Promise<void> {
+  // No native window chrome in browser dev; the theme still applies via
+  // tokens.css in the webview.
+}
+
 export async function subscribeLogs(cb: (message: StreamMessage) => void): Promise<() => void> {
   mockSubscribers.add(cb);
   return () => {
@@ -657,6 +664,7 @@ const _mockParity: typeof TauriApi = {
   daemonStatus,
   subscribeLogs,
   onPathDrop,
+  setWindowTheme,
   pickDirectory,
   pickFile,
   autostartEnabled,

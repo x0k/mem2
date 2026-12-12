@@ -3,10 +3,11 @@
   import { yaml } from "@codemirror/lang-yaml";
   import { syntaxTree } from "@codemirror/language";
   import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
-  import { EditorState } from "@codemirror/state";
+  import { Compartment, EditorState } from "@codemirror/state";
   import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
   import { Button, Panel, Spinner } from "mem2-ui";
   import { createQuery } from "mem2-ui/task.svelte.js";
+  import { themeManager } from "mem2-ui/theme.svelte.js";
   import { untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import Check from "~icons/lucide/check";
@@ -158,6 +159,42 @@
   // direction mistakes the other's writes for user edits (no sync loops).
   let editorView: EditorView | null = null;
   let lastSyncedFromStore = "";
+  const editorThemeCompartment = new Compartment();
+
+  function editorTheme(dark: boolean) {
+    return EditorView.theme(
+      {
+        "&": {
+          height: "100%",
+          backgroundColor: "transparent",
+          color: "var(--mem2-ink)",
+          fontSize: "12px",
+        },
+        ".cm-scroller": { height: "100%", overflowY: "auto" },
+        // Two-class selectors beat the base theme's light gutter styling.
+        ".cm-lineNumbers .cm-gutter": {
+          backgroundColor: "transparent",
+          color: "var(--mem2-muted)",
+          borderRight: "1px solid var(--mem2-line)",
+        },
+        ".cm-lineNumbers .cm-activeLineGutter": {
+          backgroundColor: "var(--mem2-panel-2)",
+        },
+        ".cm-gutter": {
+          backgroundColor: "transparent",
+          color: "var(--mem2-muted)",
+        },
+        ".cm-activeLineGutter": { backgroundColor: "var(--mem2-panel-2)" },
+        ".cm-activeLine": { backgroundColor: "var(--mem2-panel-2)" },
+        ".cm-selectionBackground": { backgroundColor: "var(--mem2-accent-soft)" },
+        "&.cm-focused .cm-selectionBackground": {
+          backgroundColor: "var(--mem2-accent-soft)",
+        },
+        ".cm-cursor": { borderLeftColor: "var(--mem2-accent)" },
+      },
+      { dark },
+    );
+  }
 
   const editorAttachment: Attachment<HTMLDivElement> = (element) => {
     // untracked: reading app.yamlText to seed the doc must not subscribe
@@ -199,38 +236,9 @@
             app.yamlText = doc;
           }),
           EditorView.contentAttributes.of({ "aria-label": "mem2-collect.yaml" }),
-          EditorView.theme(
-            {
-              "&": {
-                height: "100%",
-                backgroundColor: "transparent",
-                color: "var(--mem2-ink)",
-                fontSize: "12px",
-              },
-              ".cm-scroller": { height: "100%", overflowY: "auto" },
-              // Two-class selectors beat the base theme's light gutter styling.
-              ".cm-lineNumbers .cm-gutter": {
-                backgroundColor: "transparent",
-                color: "var(--mem2-muted)",
-                borderRight: "1px solid var(--mem2-line)",
-              },
-              ".cm-lineNumbers .cm-activeLineGutter": {
-                backgroundColor: "var(--mem2-panel-2)",
-              },
-              ".cm-gutter": {
-                backgroundColor: "transparent",
-                color: "var(--mem2-muted)",
-              },
-              ".cm-activeLineGutter": { backgroundColor: "var(--mem2-panel-2)" },
-              ".cm-activeLine": { backgroundColor: "var(--mem2-panel-2)" },
-              ".cm-selectionBackground": { backgroundColor: "var(--mem2-accent-soft)" },
-              "&.cm-focused .cm-selectionBackground": {
-                backgroundColor: "var(--mem2-accent-soft)",
-              },
-              ".cm-cursor": { borderLeftColor: "var(--mem2-accent)" },
-            },
-            { dark: true },
-          ),
+          // Untracked like the seed text above: a theme change reconfigures
+          // the compartment via the effect below instead of recreating the view.
+          editorThemeCompartment.of(editorTheme(untrack(() => themeManager.isDark))),
         ],
       }),
     });
@@ -254,6 +262,15 @@
     }
     lastSyncedFromStore = text;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  });
+
+  // Theme → editor: editorView is plain (non-reactive), so this keys off
+  // themeManager.isDark only. Before the view exists the attachment above
+  // reads the current value on creation.
+  $effect(() => {
+    const dark = themeManager.isDark;
+    if (!editorView) return;
+    editorView.dispatch({ effects: editorThemeCompartment.reconfigure(editorTheme(dark)) });
   });
 </script>
 

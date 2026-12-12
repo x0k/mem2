@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Button, Field, PanelHead, Spinner } from "mem2-ui";
+  import { Alert, Button, Field, PanelHead, Spinner, ThemeToggle } from "mem2-ui";
   import { type UiIcon } from "mem2-ui/types.js";
   import { tick } from "svelte";
   import AudioLines from "~icons/lucide/audio-lines";
@@ -146,9 +146,7 @@
     force: "Every PDF OCR'd — slower. Needs an OCR command below.",
     skip: "PDFs never OCR'd. Images still are.",
   };
-  const ocrHint = $derived(
-    OCR_HINTS[app.config?.tools.ocr_mode ?? ""] ?? OCR_HINTS[""],
-  );
+  const ocrHint = $derived(OCR_HINTS[app.config?.tools.ocr_mode ?? ""] ?? OCR_HINTS[""]);
 
   const sttDetail = $derived.by(() => {
     const url = app.config?.tools.stt.url ?? "";
@@ -348,6 +346,13 @@
                 </Alert>
               {/if}
               <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <span class="text-muted block text-[13px]">Theme</span>
+                  <ThemeToggle class="mt-1.5 w-full [&>button]:flex-1" />
+                  <p class="text-muted mt-1.5 text-xs leading-5">
+                    System follows your OS appearance; Light or Dark pins the theme.
+                  </p>
+                </div>
                 <Field
                   label="Default check interval"
                   hint="How often sources without their own interval are checked."

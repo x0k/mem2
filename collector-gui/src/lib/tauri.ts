@@ -15,6 +15,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
+import { getCurrentWindow, type Theme } from "@tauri-apps/api/window";
 import {
   disable as disableAutostart,
   enable as enableAutostart,
@@ -288,6 +289,18 @@ export function onPathDrop(handler: (event: { payload: DragDropEvent }) => void)
     cancelled = true;
     unlisten?.();
   };
+}
+
+/// Sync the native window chrome (title bar) with the in-app theme.
+/// `null` lets the OS decide (the "system" preference); an explicit
+/// "light"/"dark" pins the chrome to match the webview. Failure (browser
+/// dev, permission denied) leaves the webview theme standing on its own.
+export async function setWindowTheme(theme: Theme | null): Promise<void> {
+  try {
+    await getCurrentWindow().setTheme(theme);
+  } catch {
+    // No native window to sync in this environment.
+  }
 }
 
 export async function subscribeLogs(cb: (message: StreamMessage) => void): Promise<() => void> {

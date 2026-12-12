@@ -3,6 +3,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Button, Toast } from "mem2-ui";
+  import { themeManager } from "mem2-ui/theme.svelte.js";
   import FolderOpenIcon from "~icons/lucide/folder-open";
   import PlusIcon from "~icons/lucide/plus";
   import SearchIcon from "~icons/lucide/search";
@@ -12,9 +13,14 @@
   import ConnectionSetupDialog from "#lib/ConnectionSetupDialog.svelte";
   import SettingsDialog from "#lib/SettingsDialog.svelte";
   import { createAppStore, setApp } from "#lib/store.svelte";
-  import { onPathDrop } from "#lib/tauri";
+  import { onPathDrop, setWindowTheme } from "#lib/tauri";
+  import { themeAdapter } from "#lib/theme";
 
   const app = setApp(createAppStore());
+
+  // The inline script in app.html already stamped data-theme, so this only
+  // syncs the manager's state and starts persistence.
+  void themeManager.init(themeAdapter);
 
   const NAV_LINKS = [
     { href: "/", label: "Search", icon: SearchIcon },
@@ -64,6 +70,13 @@
     if (!app.notice) return;
     const timer = setTimeout(() => app.dismissSettlement(), 5000);
     return () => clearTimeout(timer);
+  });
+
+  // Native title-bar/chrome follows an explicit in-app choice; under
+  // "system" (null) the OS decides, matching tokens.css.
+  $effect(() => {
+    const preference = themeManager.preference;
+    void setWindowTheme(preference === "system" ? null : preference);
   });
 
   // Global file drop: queue the dropped paths for the Capture page (which
