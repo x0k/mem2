@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Button, Field, Panel, Spinner } from "mem2-ui";
+  import { Alert, Button, Field, PanelHead, Spinner } from "mem2-ui";
   import { type UiIcon } from "mem2-ui/types.js";
   import { tick } from "svelte";
   import AudioLines from "~icons/lucide/audio-lines";
@@ -140,16 +140,15 @@
   let toolsAdvanced = $state(false);
   let sttExpanded = $state(false);
 
-  const ocrHint = $derived.by(() => {
-    switch (app.config?.tools.ocr_mode) {
-      case "force":
-        return "Every PDF is OCR'd, even ones with embedded text — slower, and the OCR text is used when it succeeds. Standalone images are unchanged. Needs an OCR command below.";
-      case "skip":
-        return "PDFs are never OCR'd and use embedded text only, so scanned PDFs may yield no text. Standalone images are still OCR'd.";
-      default:
-        return "Recommended. Scanned PDFs (little embedded text) are OCR'd; PDFs that already have text keep it. Standalone images are still OCR'd. Needs an OCR command below.";
-    }
-  });
+  const OCR_HINTS: Record<string, string> = {
+    "": "Scans only (needs OCR command below). Images always OCR'd.",
+    auto: "Scans only (needs OCR command below). Images always OCR'd.",
+    force: "Every PDF OCR'd — slower. Needs an OCR command below.",
+    skip: "PDFs never OCR'd. Images still are.",
+  };
+  const ocrHint = $derived(
+    OCR_HINTS[app.config?.tools.ocr_mode ?? ""] ?? OCR_HINTS[""],
+  );
 
   const sttDetail = $derived.by(() => {
     const url = app.config?.tools.stt.url ?? "";
@@ -167,10 +166,10 @@
   const apiKeyHint = $derived.by(() => {
     const server = app.config?.server;
     if (server?.__keyringTokenSet)
-      return "A key is stored in your OS keyring. Type a new one to replace it — it takes effect on the next check or run, no restart needed. Leave blank to keep it.";
+      return "Key stored in OS keyring. Type to replace it (applies on next check/run); blank keeps it.";
     if (server?.__tokenLiteralSet)
-      return "A key is saved in the config file. Type a new one to move it into your OS keyring, or leave blank to keep it.";
-    return "Type your server API key to store it in your OS keyring (this device only, never in the config file). Or leave blank to keep using the MEM2_API_KEY environment variable.";
+      return "Key is in the config file. Type a new one to move it to the keyring; blank keeps it.";
+    return "OS keyring only. Blank = MEM2_API_KEY.";
   });
 
   // Two-step Discard: first click arms, second executes (restores the
@@ -267,9 +266,9 @@
     onclick={(event) => {
       if (event.target === event.currentTarget) app.closeSettings();
     }}
-    class="border-line bg-panel text-ink m-auto flex max-h-[90vh] w-[min(94vw,44rem)] flex-col rounded-xl border p-0 shadow-2xl backdrop:bg-black/70"
+    class="border-line bg-panel text-ink m-auto flex max-h-[90vh] w-[min(94vw,58rem)] flex-col rounded-xl border p-0 shadow-2xl backdrop:bg-black/70"
   >
-    <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-3">
+    <div class="flex items-center justify-between gap-3 px-8 pt-5 pb-3">
       <h2 id="settings-title" class="text-lg font-semibold">Settings</h2>
       <Button
         variant="ghost"
@@ -280,7 +279,7 @@
         <X class="size-4 shrink-0" aria-hidden="true" />
       </Button>
     </div>
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+    <div class="min-h-0 flex-1 overflow-y-auto px-8 pb-4">
       {#if !app.config}
         {#if app.loadFailed}
           <p class="text-err text-sm">Couldn't load the configuration.</p>
@@ -292,20 +291,21 @@
         {/if}
       {:else}
         {const cfg = $derived(app.config)}
-        <div class="space-y-4">
-          <Panel
-            title="Connection"
-            description="Used by both the client (search, capture) and the collector."
-            icon={Server}
-          >
-            <div class="space-y-3">
+        <div class="space-y-6">
+          <section>
+            <PanelHead
+              title="Connection"
+              description="Used by both the client (search, capture) and the collector."
+              icon={Server}
+            />
+            <div class="mt-4 space-y-4">
               {#if cfg.server.__tokenLiteralSet}
                 <Alert variant="warning">
                   A literal API token exists in the config file. Paste a key below to move it into
                   your OS keyring, then edit the raw YAML to remove the literal.
                 </Alert>
               {/if}
-              <div class="grid gap-3 sm:grid-cols-2">
+              <div class="grid gap-4 sm:grid-cols-2">
                 <Field label="URL" hint="Base URL of your mem2 server.">
                   <input bind:value={cfg.server.url} placeholder="http://127.0.0.1:8799" />
                 </Field>
@@ -327,37 +327,41 @@
               </div>
               <CheckResultsList results={app.checkResults} />
             </div>
-          </Panel>
+          </section>
 
-          <Panel title="General" icon={SlidersHorizontal}>
-            {#if app.availableUpdate}
-              <Alert variant="info" class="mb-3">
-                <span class="flex flex-wrap items-center gap-2">
-                  <span class="flex-1"
-                    >mem2-collect {app.availableUpdate.version} is available.</span
-                  >
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={app.busy !== null}
-                    onclick={() => app.downloadAvailableUpdate()}>Download and restart</Button
-                  >
-                </span>
-              </Alert>
-            {/if}
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Field
-                label="Default check interval"
-                hint="How often sources without their own interval are checked."
-              >
-                <IntervalSelect label="Default check interval" bind:value={cfg.interval_secs} />
-              </Field>
+          <section>
+            <PanelHead title="General" icon={SlidersHorizontal} />
+            <div class="mt-4">
+              {#if app.availableUpdate}
+                <Alert variant="info" class="mb-3">
+                  <span class="flex flex-wrap items-center gap-2">
+                    <span class="flex-1"
+                      >mem2-collect {app.availableUpdate.version} is available.</span
+                    >
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={app.busy !== null}
+                      onclick={() => app.downloadAvailableUpdate()}>Download and restart</Button
+                    >
+                  </span>
+                </Alert>
+              {/if}
+              <div class="grid gap-4 sm:grid-cols-2">
+                <Field
+                  label="Default check interval"
+                  hint="How often sources without their own interval are checked."
+                >
+                  <IntervalSelect label="Default check interval" bind:value={cfg.interval_secs} />
+                </Field>
+              </div>
             </div>
-          </Panel>
+          </section>
 
-          <Panel title="Tools" icon={Wrench}>
-            <div class="space-y-4">
-              <div class="grid gap-3 sm:grid-cols-2">
+          <section>
+            <PanelHead title="Tools" icon={Wrench} />
+            <div class="mt-4 space-y-5">
+              <div class="grid gap-4 sm:grid-cols-2">
                 <Field label="OCR PDFs" hint={ocrHint}>
                   <select
                     value={cfg.tools.ocr_mode ?? ""}
@@ -386,7 +390,7 @@
                     first and failures fall back to the local "transcribe" program command below.
                     Leave the URL blank to disable it.
                   </p>
-                  <div class="mt-2 grid gap-3 sm:grid-cols-2">
+                  <div class="mt-2 grid gap-4 sm:grid-cols-2">
                     <Field label="API URL">
                       <input
                         bind:value={cfg.tools.stt.url}
@@ -436,51 +440,43 @@
 
               {#if toolsAdvanced}
                 <div>
-                  <p class="text-muted mt-1 text-xs">
+                  <p class="text-muted mt-3 text-xs">
                     One program command per capability, on its own line. Leave a line blank to
                     disable that capability — nothing is auto-detected. Commands run without a
                     shell; the {"{placeholder}"} hints under each line are replaced per run.
                   </p>
-                  <div class="mt-2 space-y-3">
+                  <div class="mt-4 space-y-8">
                     {#each COMMAND_CAPABILITIES as capability (capability)}
                       {const Icon = $derived(CAPABILITY_ICONS[capability] ?? Terminal)}
                       {const configured = $derived(
                         (cfg.tools.commands[capability] ?? "").trim().length > 0,
                       )}
-                      <div class="flex gap-3">
-                        <span
-                          class={[
-                            "bg-canvas flex size-9 shrink-0 items-center justify-center rounded-md border",
-                            configured ? "border-accent text-accent" : "border-line text-muted",
-                          ]}
-                          aria-hidden="true"
+                      <div>
+                        <label
+                          for={`tool-command-${capability}`}
+                          class="text-ink flex items-center gap-1.5 text-sm font-medium"
+                          ><Icon
+                            class={`size-4 shrink-0 ${configured ? "text-accent" : "text-muted"}`}
+                            aria-hidden="true"
+                          />{CAPABILITY_LABELS[capability] ?? capability}</label
                         >
-                          <Icon class="size-4" />
-                        </span>
-                        <div class="min-w-0 flex-1 space-y-1.5">
-                          <label
-                            for={`tool-command-${capability}`}
-                            class="text-muted block text-[13px]"
-                            >{CAPABILITY_LABELS[capability] ?? capability}</label
-                          >
-                          <input
-                            id={`tool-command-${capability}`}
-                            class="border-line bg-canvas text-ink w-full rounded-[7px] border px-3 py-2 font-mono text-xs"
-                            value={cfg.tools.commands[capability] ?? ""}
-                            placeholder={CAPABILITY_EXAMPLES[capability] ?? ""}
-                            oninput={(event) => setCommand(capability, event.currentTarget.value)}
-                          />
-                          <p class="text-muted text-xs leading-5">
-                            {CAPABILITY_PLACEHOLDERS[capability] ?? ""}
-                          </p>
-                        </div>
+                        <input
+                          id={`tool-command-${capability}`}
+                          class="border-line bg-canvas text-ink placeholder:text-ink/65 mt-1.5 w-full min-w-0 rounded-[7px] border px-3 py-2.5 font-mono text-sm"
+                          value={cfg.tools.commands[capability] ?? ""}
+                          placeholder={CAPABILITY_EXAMPLES[capability] ?? ""}
+                          oninput={(event) => setCommand(capability, event.currentTarget.value)}
+                        />
+                        <p class="text-muted mt-2 text-[13px] leading-5">
+                          {CAPABILITY_PLACEHOLDERS[capability] ?? ""}
+                        </p>
                       </div>
                     {/each}
                   </div>
                 </div>
               {/if}
             </div>
-          </Panel>
+          </section>
 
           <div class="flex justify-end">
             <Button variant="ghost" onclick={() => editRawYaml()}>Edit raw YAML instead</Button>
@@ -488,7 +484,7 @@
         </div>
       {/if}
     </div>
-    <div class="border-line flex flex-wrap items-center gap-2 border-t px-6 py-4">
+    <div class="border-line flex flex-wrap items-center gap-2 border-t px-8 py-4">
       {#if app.dirty || apiKeyInput.trim()}
         <span class="text-warn text-sm font-medium">Unsaved changes</span>
         <Button variant="ghost" disabled={app.busy !== null} onclick={discardSettings}

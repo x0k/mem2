@@ -34,17 +34,14 @@ export function sourceKindLabel(src: Pick<SourceConfig, "type">): string {
 }
 
 /** Label for the source's local-path field in the editor. */
+const PATH_LABELS: Record<string, string> = {
+  rss: "Feed file",
+  maildir: "Mail folder",
+  youtube_takeout: "Takeout file or folder",
+};
+
 export function sourcePathLabel(src: Pick<SourceConfig, "type">): string {
-  switch (src.type) {
-    case "rss":
-      return "Feed file";
-    case "maildir":
-      return "Mail folder";
-    case "youtube_takeout":
-      return "Takeout file or folder";
-    default:
-      return "Folder to watch";
-  }
+  return PATH_LABELS[src.type] ?? "Folder to watch";
 }
 
 /**

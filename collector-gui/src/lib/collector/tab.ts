@@ -14,16 +14,5 @@ export function gotoAddSource(): void {
 }
 
 export function gotoCollectorTab(tab: CollectorTab): void {
-  const options = { replace: true, reset: false } as const;
-  switch (tab) {
-    case "logs":
-      void goto(resolve("/collector?tab=logs"), options);
-      break;
-    case "yaml":
-      void goto(resolve("/collector?tab=yaml"), options);
-      break;
-    default:
-      void goto(resolve("/collector?tab=sources"), options);
-      break;
-  }
+  void goto(resolve(`/collector?tab=${tab}`), { replace: true, reset: false });
 }
