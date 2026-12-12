@@ -24,6 +24,7 @@
     type Stats,
   } from "../tauri";
   import AddSourceTab from "./AddSourceTab.svelte";
+  import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
 
   const app = getApp();
 
@@ -54,15 +55,6 @@
   };
   const RULE_SOURCE_TYPES = ["", "note", "web", "video", "document", "other"];
 
-  const INTERVAL_PRESETS: { value: number; label: string }[] = [
-    { value: 300, label: "Every 5 minutes" },
-    { value: 900, label: "Every 15 minutes" },
-    { value: 1800, label: "Every 30 minutes" },
-    { value: 3600, label: "Every hour" },
-    { value: 21600, label: "Every 6 hours" },
-    { value: 86400, label: "Every day" },
-  ];
-
   function typeLabel(src: SourceConfig): string {
     return TYPE_LABELS[src.type] ?? src.type;
   }
@@ -80,14 +72,19 @@
     }
   }
 
-  function isPresetInterval(seconds: number | null | undefined): boolean {
-    return typeof seconds === "number" && INTERVAL_PRESETS.some((p) => p.value === seconds);
-  }
+  // Explicit per-source custom-mode state (see SettingsDialog): deriving
+  // "custom" from the value alone strands the select on "Custom…" with
+  // no input when the current value happens to be a preset.
+  let customInterval = $state<Record<number, boolean>>({});
 
-  function setIntervalPreset(src: SourceConfig, raw: string): void {
+  function setIntervalPreset(src: SourceConfig, index: number, raw: string): void {
     if (raw === "custom") {
-      src.interval_secs ??= 300;
+      // Mode only: materializing a value here would dirty the form (and
+      // pin the source to 300 instead of inheriting the global interval)
+      // before the user types anything.
+      customInterval[index] = true;
     } else {
+      customInterval[index] = false;
       const parsed = Number(raw);
       if (Number.isFinite(parsed)) src.interval_secs = parsed;
     }
@@ -534,17 +531,17 @@
                     <select
                       class="field w-auto shrink-0"
                       aria-label="Check automatically"
-                      value={isPresetInterval(src.interval_secs)
-                        ? String(src.interval_secs)
-                        : "custom"}
-                      onchange={(event) => setIntervalPreset(src, event.currentTarget.value)}
+                      value={customInterval[si] || !isPresetInterval(src.interval_secs)
+                        ? "custom"
+                        : String(src.interval_secs)}
+                      onchange={(event) => setIntervalPreset(src, si, event.currentTarget.value)}
                     >
                       {#each INTERVAL_PRESETS as preset (preset.value)}
                         <option value={String(preset.value)}>{preset.label}</option>
                       {/each}
                       <option value="custom">Custom…</option>
                     </select>
-                    {#if !isPresetInterval(src.interval_secs)}
+                    {#if customInterval[si] || !isPresetInterval(src.interval_secs)}
                       <input
                         type="number"
                         min="1"

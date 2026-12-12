@@ -2,15 +2,27 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { Alert, Button, createTask, Field, Panel, Spinner, Tabs, type FailedTask } from "mem2-ui";
+  import {
+    Alert,
+    Badge,
+    Button,
+    createTask,
+    Field,
+    Panel,
+    Spinner,
+    Tabs,
+    type FailedTask,
+  } from "mem2-ui";
   import CloudUpload from "~icons/lucide/cloud-upload";
   import FileUp from "~icons/lucide/file-up";
   import Folder from "~icons/lucide/folder";
   import Plus from "~icons/lucide/plus";
+  import SettingsIcon from "~icons/lucide/settings";
   import Type from "~icons/lucide/type";
   import Upload from "~icons/lucide/upload";
   import X from "~icons/lucide/x";
 
+  import { toolReadiness } from "../../lib/collector/tools";
   import { getApp, statsSummary } from "../../lib/store.svelte";
   import {
     capturePath,
@@ -102,6 +114,54 @@
   }
 
   // File mode (page-local state; nothing here goes through store tasks).
+  // One card per format group: built-in groups need no tools; tool groups
+  // show readiness from the shared helper (also used by the Add Source
+  // wizard tiles) and deep-link to the exact Settings command field.
+  const formatGroups = $derived.by<
+    { label: string; detail: string; ready: boolean | null; command?: string }[]
+  >(() => {
+    const readiness = toolReadiness(app.config?.tools);
+    const commands = app.config?.tools?.commands ?? {};
+    return [
+      { label: "Notes & text", detail: "Markdown (.md) and plain text (.txt)", ready: null },
+      {
+        label: "Documents",
+        detail: "HTML (.html, .htm), PDFs with a text layer, EPUB, DOCX, ODT",
+        ready: null,
+      },
+      { label: "Email", detail: ".eml messages", ready: null },
+      {
+        label: "YouTube Takeout",
+        detail: "watch-history.json",
+        ready: null,
+      },
+      {
+        label: "Images",
+        detail: "PNG, JPG, WebP, BMP, TIFF — needs OCR (tesseract)",
+        ready: readiness.ocrImage,
+        command: "ocr_image",
+      },
+      {
+        label: "Scanned PDFs",
+        detail: "PDFs without a text layer — needs OCR (ocrmypdf or tesseract)",
+        ready: readiness.ocrPdf,
+        command: "ocr_pdf",
+      },
+      {
+        label: "Audio",
+        detail: "MP3, WAV, FLAC, OGG… — needs transcription (whisper command or STT API)",
+        ready: readiness.audio,
+        command: "transcribe",
+      },
+      {
+        label: "Video",
+        detail: "MP4, MKV, WebM… — needs ffmpeg extraction + transcription, or subtitle extraction",
+        ready: readiness.video,
+        command: commands.extract_audio?.trim() ? "transcribe" : "extract_audio",
+      },
+    ];
+  });
+
   let selectedPaths = $state<string[]>([]);
   let fileResults = $state<FileCaptureResult[]>([]);
   let fileDryRun = $state(false);
@@ -312,9 +372,6 @@
           >
             <CloudUpload class="text-muted mx-auto size-8" aria-hidden="true" />
             <p class="mt-2 font-medium">Drop a file or folder here</p>
-            <p class="text-muted mt-1 text-sm">
-              Documents, PDFs, notes. YouTube Takeout exports are detected automatically.
-            </p>
             <div class="mt-3 flex flex-wrap justify-center gap-2">
               <Button disabled={fileBusy} onclick={() => void browseForFile()}
                 ><Upload class="size-4 shrink-0" aria-hidden="true" />Browse file…</Button
@@ -405,6 +462,33 @@
             </ul>
           {/if}
         </Panel>
+
+        <div class="mt-4 space-y-2">
+          <h3 class="text-sm font-semibold">Supported formats</h3>
+          <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {#each formatGroups as fmt (fmt.label)}
+              <div class="border-line bg-panel space-y-1.5 rounded-md border px-3 py-2 text-sm">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium">{fmt.label}</span>
+                  {#if fmt.ready === null}
+                    <Badge variant="accent">Built-in</Badge>
+                  {:else if fmt.ready}
+                    <Badge variant="accent">Ready</Badge>
+                  {:else}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onclick={() => {
+                        if (fmt.command) app.openSettingsToCommand(fmt.command);
+                      }}><SettingsIcon class="size-4 shrink-0" aria-hidden="true" />Set up</Button
+                    >
+                  {/if}
+                </div>
+                <p class="text-muted">{fmt.detail}</p>
+              </div>
+            {/each}
+          </div>
+        </div>
       {/if}
     {/snippet}
   </Tabs>

@@ -17,7 +17,9 @@
 
   import { getApp } from "../store.svelte";
   import type { SourceConfig } from "../tauri";
+  import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
   import { gotoCollectorTab } from "./tab";
+  import { toolReadiness } from "./tools";
 
   const app = getApp();
 
@@ -97,42 +99,22 @@
     },
   ];
 
-  const INTERVAL_PRESETS: { value: number; label: string }[] = [
-    { value: 300, label: "Every 5 minutes" },
-    { value: 900, label: "Every 15 minutes" },
-    { value: 1800, label: "Every 30 minutes" },
-    { value: 3600, label: "Every hour" },
-    { value: 21600, label: "Every 6 hours" },
-    { value: 86400, label: "Every day" },
-  ];
-
   function humanInterval(seconds: number): string {
-    switch (seconds) {
-      case 300:
-        return "every 5 minutes";
-      case 900:
-        return "every 15 minutes";
-      case 1800:
-        return "every 30 minutes";
-      case 3600:
-        return "every hour";
-      case 21600:
-        return "every 6 hours";
-      case 86400:
-        return "every day";
-      default:
-        return `every ${seconds} seconds`;
-    }
+    const preset = INTERVAL_PRESETS.find((p) => p.value === seconds);
+    if (preset) return preset.label.charAt(0).toLowerCase() + preset.label.slice(1);
+    return `every ${seconds} seconds`;
   }
 
-  function isPresetInterval(seconds: number | null | undefined): boolean {
-    return typeof seconds === "number" && INTERVAL_PRESETS.some((p) => p.value === seconds);
-  }
+  // Explicit custom-mode state (see SettingsDialog): deriving "custom"
+  // from the value alone strands the select on "Custom…" with no input
+  // when the current value happens to be a preset.
+  let wizardIntervalCustom = $state(false);
 
   function setWizardIntervalPreset(raw: string): void {
     if (raw === "custom") {
-      wizardSource.interval_secs ??= 300;
+      wizardIntervalCustom = true;
     } else {
+      wizardIntervalCustom = false;
       const parsed = Number(raw);
       if (Number.isFinite(parsed)) wizardSource.interval_secs = parsed;
     }
@@ -162,9 +144,7 @@
 
   // Tool availability for the format tiles, read reactively from the
   // config so returning from Settings (where tools can be edited)
-  // updates which tiles are enabled.
-  const toolsCommands = $derived(app.config?.tools?.commands ?? {});
-  const sttUrl = $derived(app.config?.tools?.stt?.url ?? "");
+  // updates which tiles are enabled (see tileEnabledByValue below).
 
   const FORMAT_TILES: {
     value: string;
@@ -222,17 +202,13 @@
   // Documents are always enabled (embedded-text extraction is built in);
   // the rest need external tools configured in Settings → Advanced tools.
   const tileEnabledByValue = $derived.by<Record<string, boolean>>(() => {
-    const hasCommand = (name: string): boolean => {
-      const command = toolsCommands[name];
-      return typeof command === "string" && command.trim().length > 0;
-    };
-    const canTranscribe = hasCommand("transcribe") || sttUrl.trim().length > 0;
+    const readiness = toolReadiness(app.config?.tools);
     return {
       notes: true,
       documents: true,
-      videos: hasCommand("extract_subtitles") || (hasCommand("extract_audio") && canTranscribe),
-      images: hasCommand("ocr_image"),
-      audio: canTranscribe,
+      videos: readiness.video,
+      images: readiness.ocrImage,
+      audio: readiness.audio,
     };
   });
 
@@ -307,6 +283,7 @@
       rules: [],
       pdf_passwords: {},
     };
+    wizardIntervalCustom = false;
     switch (entry.kind) {
       case "folder":
         wizardSource = {
@@ -606,7 +583,7 @@
                     {#if !tileEnabled(tile.value)}
                       <div class="px-4 pb-4">
                         <Button
-                          variant="ghost"
+                          variant="secondary"
                           size="sm"
                           onclick={() => {
                             if (tile.command) app.openSettingsToCommand(tile.command);
@@ -624,9 +601,9 @@
             <div class="flex items-center gap-2">
               <select
                 aria-label="Check automatically"
-                value={isPresetInterval(wizardSource.interval_secs)
-                  ? String(wizardSource.interval_secs)
-                  : "custom"}
+                value={wizardIntervalCustom || !isPresetInterval(wizardSource.interval_secs)
+                  ? "custom"
+                  : String(wizardSource.interval_secs)}
                 onchange={(event) => setWizardIntervalPreset(event.currentTarget.value)}
               >
                 {#each INTERVAL_PRESETS as preset (preset.value)}
@@ -634,7 +611,7 @@
                 {/each}
                 <option value="custom">Custom…</option>
               </select>
-              {#if !isPresetInterval(wizardSource.interval_secs)}
+              {#if wizardIntervalCustom || !isPresetInterval(wizardSource.interval_secs)}
                 <input
                   type="number"
                   min="1"
