@@ -18,7 +18,84 @@ use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
 use tokio::sync::{Mutex, broadcast, watch};
 
-type CmdResult<T> = Result<T, String>;
+/// Structured command error serialized to the frontend. `kind` lets
+/// callers distinguish busy/validation/io/http failures without parsing
+/// prose; `path` carries the offending file for io errors.
+#[derive(Debug, Clone, Serialize)]
+pub struct GuiError {
+    kind: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+}
+
+impl GuiError {
+    fn msg(message: impl Into<String>) -> Self {
+        Self {
+            kind: "error",
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    fn busy(message: impl Into<String>) -> Self {
+        Self {
+            kind: "busy",
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    fn validation(message: impl Into<String>) -> Self {
+        Self {
+            kind: "validation",
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    fn http(message: impl Into<String>) -> Self {
+        Self {
+            kind: "http",
+            message: message.into(),
+            path: None,
+        }
+    }
+
+    fn io(path: &Path, e: &std::io::Error) -> Self {
+        Self {
+            kind: "io",
+            message: format!("{e}"),
+            path: Some(path.display().to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for GuiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl From<String> for GuiError {
+    fn from(message: String) -> Self {
+        Self::msg(message)
+    }
+}
+
+impl From<&str> for GuiError {
+    fn from(message: &str) -> Self {
+        Self::msg(message.to_string())
+    }
+}
+
+impl From<anyhow::Error> for GuiError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::msg(format!("{e:#}"))
+    }
+}
+
+type CmdResult<T> = Result<T, GuiError>;
 
 struct AppInner {
     config_path: PathBuf,
@@ -99,19 +176,18 @@ async fn start_daemon_inner(inner: &AppInner, dry_run: bool) -> CmdResult<()> {
     // exactly for the daemon's lifetime and released when it ends.
     // Keeping it in shared state leaks it past a stopped daemon: every
     // later start fails busy and run_once blocks forever.
-    let guard = inner
-        .run_lock
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
+    let guard = inner.run_lock.clone().try_lock_owned().map_err(|_| {
+        GuiError::busy("collector is busy (daemon already running or a run in progress)")
+    })?;
     // Build the service (sync config load incl. keyring lookup) off the
     // async runtime and before taking the daemon lock.
     let config_path = inner.config_path.clone();
     let service = tauri::async_runtime::spawn_blocking(move || {
-        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+        CollectorService::from_config_path(&config_path, dry_run)
+            .map_err(|e| GuiError::msg(format!("{e:#}")))
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     let mut daemon = inner.daemon.lock().await;
     if daemon
         .handle
@@ -209,8 +285,8 @@ fn require_config_file(inner: &AppInner) -> CmdResult<()> {
 /// `__…LiteralSet` flag (so save can restore it from the file), and
 /// `pdf_passwords` values become "" (blank = keep on save).
 fn redacted_config_value(config: &Config) -> CmdResult<Value> {
-    let mut value =
-        serde_json::to_value(config).map_err(|e| format!("serialize config for form: {e}"))?;
+    let mut value = serde_json::to_value(config)
+        .map_err(|e| GuiError::msg(format!("serialize config for form: {e}")))?;
     if let Some(server) = value.get_mut("server").and_then(Value::as_object_mut) {
         redact_literal(server, "token", "__tokenLiteralSet");
         server.insert(
@@ -331,12 +407,13 @@ fn config_from_form_value(value: Value, config_path: &Path) -> CmdResult<Config>
         })
         .unwrap_or_default();
     strip_dunder_flags(&mut value);
-    let mut incoming: Config =
-        serde_json::from_value(value).map_err(|e| format!("invalid config from form: {e}"))?;
+    let mut incoming: Config = serde_json::from_value(value)
+        .map_err(|e| GuiError::validation(format!("invalid config from form: {e}")))?;
     if config_path.exists() {
-        let text = std::fs::read_to_string(config_path)
-            .map_err(|e| format!("read {}: {e:#}", config_path.display()))?;
-        let existing = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
+        let text =
+            std::fs::read_to_string(config_path).map_err(|e| GuiError::io(config_path, &e))?;
+        let existing =
+            Config::parse_unresolved(&text).map_err(|e| GuiError::msg(format!("{e:#}")))?;
         if had_token_flag && incoming.server.token.is_none() {
             incoming.server.token = existing.server.token.clone();
         }
@@ -357,8 +434,7 @@ fn config_base_dir(config_path: &Path) -> PathBuf {
 /// secrets, and a crash mid-write must not truncate it.
 fn persist_config_text(config_path: &Path, text: &str) -> CmdResult<()> {
     if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create {}: {e:#}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| GuiError::io(parent, &e))?;
     }
     let tmp_path = config_path.with_extension("yaml.tmp");
     let write_result = (|| {
@@ -384,7 +460,7 @@ fn persist_config_text(config_path: &Path, text: &str) -> CmdResult<()> {
     })();
     write_result.map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
-        format!("write {}: {e:#}", config_path.display())
+        GuiError::io(config_path, &e)
     })
 }
 
@@ -419,11 +495,11 @@ struct ConfigView {
 async fn get_config(state: tauri::State<'_, AppState>) -> CmdResult<ConfigView> {
     let path = state.config_path.clone();
     let value = tauri::async_runtime::spawn_blocking(move || {
-        let config = load_or_default_config(&path).map_err(|e| format!("{e:#}"))?;
+        let config = load_or_default_config(&path).map_err(|e| GuiError::msg(format!("{e:#}")))?;
         redacted_config_value(&config)
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     Ok(ConfigView { config: value })
 }
 
@@ -434,12 +510,14 @@ async fn save_config(state: tauri::State<'_, AppState>, config: Value) -> CmdRes
         let mut incoming = config_from_form_value(config, &path)?;
         incoming
             .validate_for_edit(&config_base_dir(&path))
-            .map_err(|e| format!("{e:#}"))?;
-        let yaml = incoming.to_yaml().map_err(|e| format!("{e:#}"))?;
+            .map_err(|e| GuiError::msg(format!("{e:#}")))?;
+        let yaml = incoming
+            .to_yaml()
+            .map_err(|e| GuiError::msg(format!("{e:#}")))?;
         persist_config_text(&path, &yaml)
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     get_config(state).await
 }
 
@@ -448,8 +526,7 @@ async fn get_config_text(state: tauri::State<'_, AppState>) -> CmdResult<String>
     if !state.config_path.exists() {
         return Ok(String::new());
     }
-    std::fs::read_to_string(&state.config_path)
-        .map_err(|e| format!("read {}: {e:#}", state.config_path.display()))
+    std::fs::read_to_string(&state.config_path).map_err(|e| GuiError::io(&state.config_path, &e))
 }
 
 #[tauri::command]
@@ -459,14 +536,15 @@ async fn save_config_text(
 ) -> CmdResult<ConfigView> {
     let path = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
-        let mut config = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
+        let mut config =
+            Config::parse_unresolved(&text).map_err(|e| GuiError::msg(format!("{e:#}")))?;
         config
             .validate_for_edit(&config_base_dir(&path))
-            .map_err(|e| format!("{e:#}"))?;
+            .map_err(|e| GuiError::msg(format!("{e:#}")))?;
         persist_config_text(&path, &text)
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     get_config(state).await
 }
 
@@ -482,7 +560,7 @@ fn loaded_from_draft(value: Value, config_path: &Path) -> CmdResult<mem2_collect
     // strip the literal secrets just restored above.
     incoming
         .resolve(&config_base_dir(config_path))
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| GuiError::msg(format!("{e:#}")))
 }
 
 #[tauri::command]
@@ -496,10 +574,10 @@ async fn run_check(
     let path = state.config_path.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || match config {
         Some(value) => loaded_from_draft(value, &path),
-        None => Config::load(&path).map_err(|e| format!("{e:#}")),
+        None => Config::load(&path).map_err(|e| GuiError::msg(format!("{e:#}"))),
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     Ok(CollectorService::run_checks(&loaded).await)
 }
 
@@ -516,10 +594,10 @@ async fn set_server_api_key(key: String) -> CmdResult<()> {
         } else {
             mem2_collect::config::keyring_set_token(key)
         }
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| GuiError::msg(format!("{e:#}")))
     })
     .await
-    .map_err(|e| format!("{e:#}"))?
+    .map_err(|e| GuiError::msg(format!("{e:#}")))?
 }
 
 #[tauri::command]
@@ -528,22 +606,21 @@ async fn run_once(
     dry_run: bool,
 ) -> CmdResult<Vec<mem2_collect::service::SourceOutcome>> {
     require_config_file(state.inner.as_ref())?;
-    let _guard = state
-        .run_lock
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
+    let _guard = state.run_lock.clone().try_lock_owned().map_err(|_| {
+        GuiError::busy("collector is busy (daemon already running or a run in progress)")
+    })?;
     let config_path = state.config_path.clone();
     let mut service = tauri::async_runtime::spawn_blocking(move || {
-        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+        CollectorService::from_config_path(&config_path, dry_run)
+            .map_err(|e| GuiError::msg(format!("{e:#}")))
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     let mut sink = event_sink(state.log_tx.clone());
     service
         .run_once(&mut sink)
         .await
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| GuiError::msg(format!("{e:#}")))
 }
 
 #[tauri::command]
@@ -553,22 +630,21 @@ async fn capture_path(
     dry_run: bool,
 ) -> CmdResult<mem2_collect::service::SourceOutcome> {
     require_config_file(state.inner.as_ref())?;
-    let _guard = state
-        .run_lock
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| "collector is busy (daemon already running or a run in progress)")?;
+    let _guard = state.run_lock.clone().try_lock_owned().map_err(|_| {
+        GuiError::busy("collector is busy (daemon already running or a run in progress)")
+    })?;
     let config_path = state.config_path.clone();
     let mut service = tauri::async_runtime::spawn_blocking(move || {
-        CollectorService::from_config_path(&config_path, dry_run).map_err(|e| format!("{e:#}"))
+        CollectorService::from_config_path(&config_path, dry_run)
+            .map_err(|e| GuiError::msg(format!("{e:#}")))
     })
     .await
-    .map_err(|e| format!("{e:#}"))??;
+    .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     let mut sink = event_sink(state.log_tx.clone());
     service
         .capture_once(Path::new(&path), &mut sink)
         .await
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| GuiError::msg(format!("{e:#}")))
 }
 
 #[derive(Serialize)]
@@ -587,7 +663,9 @@ struct SourcePreview {
 async fn config_schema() -> CmdResult<String> {
     static CACHE: std::sync::OnceLock<CmdResult<String>> = std::sync::OnceLock::new();
     CACHE
-        .get_or_init(|| mem2_collect::config::json_schema().map_err(|e| format!("{e:#}")))
+        .get_or_init(|| {
+            mem2_collect::config::json_schema().map_err(|e| GuiError::msg(format!("{e:#}")))
+        })
         .clone()
 }
 
@@ -601,8 +679,8 @@ async fn source_previews(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Sou
     require_config_file(state.inner.as_ref())?;
     let path = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<Vec<SourcePreview>> {
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{e:#}"))?;
-        let cfg = Config::parse_unresolved(&text).map_err(|e| format!("{e:#}"))?;
+        let text = std::fs::read_to_string(&path).map_err(|e| GuiError::msg(format!("{e:#}")))?;
+        let cfg = Config::parse_unresolved(&text).map_err(|e| GuiError::msg(format!("{e:#}")))?;
         let base_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -619,7 +697,8 @@ async fn source_previews(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Sou
             }
             None => base_dir.join("mem2-collect.state.json"),
         };
-        let loaded = mem2_collect::state::State::load(&state_path).map_err(|e| format!("{e:#}"))?;
+        let loaded = mem2_collect::state::State::load(&state_path)
+            .map_err(|e| GuiError::msg(format!("{e:#}")))?;
         Ok(cfg
             .sources
             .iter()
@@ -659,7 +738,7 @@ async fn source_previews(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Sou
             .collect())
     })
     .await
-    .map_err(|e| format!("{e:#}"))?
+    .map_err(|e| GuiError::msg(format!("{e:#}")))?
 }
 
 /// Folder external ids are `{prefix}:{source}:{relpath}`; preview rows
@@ -735,8 +814,8 @@ async fn loaded_client(state: &AppState) -> CmdResult<(String, String, reqwest::
     let path = state.config_path.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || Config::load(&path))
         .await
-        .map_err(|e| format!("{e:#}"))?
-        .map_err(|e| format!("{e:#}"))?;
+        .map_err(|e| GuiError::msg(format!("{e:#}")))?
+        .map_err(|e| GuiError::msg(format!("{e:#}")))?;
     if let Ok(url) = reqwest::Url::parse(&loaded.server_url)
         && url.scheme() == "http"
         && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
@@ -751,9 +830,9 @@ async fn loaded_client(state: &AppState) -> CmdResult<(String, String, reqwest::
 
 fn client_url(base: &str, segments: &[&str]) -> CmdResult<reqwest::Url> {
     let mut url = reqwest::Url::parse(&format!("{}/", base.trim_end_matches('/')))
-        .map_err(|e| format!("invalid server URL {base:?}: {e}"))?;
+        .map_err(|e| GuiError::validation(format!("invalid server URL {base:?}: {e}")))?;
     url.path_segments_mut()
-        .map_err(|_| format!("server URL cannot be a base: {base:?}"))?
+        .map_err(|_| GuiError::validation(format!("server URL cannot be a base: {base:?}")))?
         .extend(segments.iter().copied());
     Ok(url)
 }
@@ -774,17 +853,17 @@ fn query_pairs(query: &Value) -> CmdResult<Vec<(String, String)>> {
                     match item.as_str() {
                         Some(s) => pairs.push((key.clone(), s.to_string())),
                         None => {
-                            return Err(format!(
+                            return Err(GuiError::validation(format!(
                                 "query parameter {key:?} must be a string or array of strings"
-                            ));
+                            )));
                         }
                     }
                 }
             }
             _ => {
-                return Err(format!(
+                return Err(GuiError::validation(format!(
                     "query parameter {key:?} must be a string, number, boolean, or array of strings"
-                ));
+                )));
             }
         }
     }
@@ -808,17 +887,24 @@ async fn client_request(
     if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
         req = req.header("idempotency-key", key);
     }
-    let mut resp = req.send().await.map_err(|e| format!("{e:#}"))?;
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|e| GuiError::msg(format!("{e:#}")))?;
     let status = resp.status();
     // Cap the buffered body: a broken/malicious server must not be able
     // to OOM the GUI process with an unbounded response.
     const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{e:#}"))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| GuiError::msg(format!("{e:#}")))?
+    {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(format!(
+            return Err(GuiError::http(format!(
                 "server response exceeds {MAX_RESPONSE_BYTES} bytes"
-            ));
+            )));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -828,12 +914,13 @@ async fn client_request(
             .ok()
             .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| text.chars().take(300).collect::<String>());
-        return Err(format!("HTTP {status}: {detail}"));
+        return Err(GuiError::http(format!("HTTP {status}: {detail}")));
     }
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&text).map_err(|e| format!("invalid JSON from server: {e}"))
+    serde_json::from_str(&text)
+        .map_err(|e| GuiError::http(format!("invalid JSON from server: {e}")))
 }
 
 #[tauri::command]
