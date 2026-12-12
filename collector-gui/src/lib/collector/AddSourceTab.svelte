@@ -363,6 +363,7 @@
     <Panel class="relative">
       {#if onCancel}
         <IconButton
+          size="md"
           class="absolute top-3 right-3 z-10 shrink-0"
           aria-label="Close and go back to sources"
           title="Close and go back to sources"

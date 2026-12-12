@@ -11,6 +11,15 @@ export interface ToolReadiness {
   video: boolean;
 }
 
+/// Validation message for an env-var *name* field, or undefined when
+/// blank/valid. Names follow the usual `[A-Za-z_][A-Za-z0-9_]*` shape.
+export function envVarNameError(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
+    ? undefined
+    : "Must be an env var name (letters, digits, underscore)";
+}
+
 /// The Settings command field that unblocks video capture: subtitle
 /// extraction or ffmpeg audio extraction first, then transcription.
 export function videoSetupCommand(tools: ToolsConfig | null | undefined): string {

@@ -124,7 +124,7 @@
         aria-label="Settings"
         title="Settings"
         onclick={() => app.openSettings()}
-        ><Settings class="size-4 shrink-0" aria-hidden="true" /></Button
+        ><Settings class="size-4 shrink-0" aria-hidden="true" />Settings</Button
       >
     </div>
   </header>

@@ -2,6 +2,7 @@
   import { Field, Switch } from "mem2-ui";
 
   import type { SourceConfig } from "../tauri";
+  import { envVarNameError } from "./tools";
 
   // Per-type fields shared by the Add Source wizard (base fields) and
   // the Sources editor (`editor` adds port/TLS/limits).
@@ -14,7 +15,13 @@
       <input bind:value={source.host} placeholder="imap.example.com" />
     </Field>
     {#if editor}
-      <Field label="Port" hint="Usually 993 for secure connections, 143 otherwise.">
+      <Field
+        label="Port"
+        hint="Usually 993 for secure connections, 143 otherwise."
+        error={source.port != null && (source.port < 1 || source.port > 65535)
+          ? "Between 1 and 65535"
+          : undefined}
+      >
         <input type="number" min="1" max="65535" bind:value={source.port} />
       </Field>
     {/if}
@@ -24,6 +31,7 @@
     <Field
       label="Password setting"
       hint="Type the NAME of the setting that holds your mailbox password — not the password itself. Example: MEM2_IMAP_PASSWORD"
+      error={envVarNameError(source.password_env)}
     >
       <input bind:value={source.password_env} placeholder="MEM2_IMAP_PASSWORD" />
     </Field>
@@ -34,6 +42,7 @@
       <Field
         label="New messages per check"
         hint="Maximum to import in one check, so a big backlog doesn't flood mem2 at once."
+        error={source.max_per_poll != null && source.max_per_poll < 1 ? "At least 1" : undefined}
       >
         <input type="number" min="1" bind:value={source.max_per_poll} />
       </Field>
@@ -55,6 +64,7 @@
     <Field
       label="YouTube API key setting"
       hint="Name of the setting holding your YouTube API key — not the key itself. Example: YOUTUBE_API_KEY"
+      error={envVarNameError(source.api_key_env)}
     >
       <input bind:value={source.api_key_env} placeholder="YOUTUBE_API_KEY" />
     </Field>

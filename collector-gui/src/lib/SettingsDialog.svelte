@@ -11,6 +11,7 @@
   import DisclosureButton from "./collector/DisclosureButton.svelte";
   import IntervalSelect from "./collector/IntervalSelect.svelte";
   import { gotoCollectorTab } from "./collector/tab";
+  import { envVarNameError } from "./collector/tools";
   import { modalDialog } from "./modal";
   import { getApp } from "./store.svelte";
 
@@ -262,7 +263,11 @@
                   <Field label="Model">
                     <input bind:value={cfg.tools.stt.model} placeholder="whisper-1" />
                   </Field>
-                  <Field label="API key env var">
+                  <Field
+                    label="API key env var"
+                    hint="Name of the env var holding the STT API key — not the key itself."
+                    error={envVarNameError(cfg.tools.stt.api_key_env)}
+                  >
                     <input bind:value={cfg.tools.stt.api_key_env} placeholder="OPENAI_API_KEY" />
                   </Field>
                   <Field label="Language">

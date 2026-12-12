@@ -175,12 +175,17 @@
   let copiedPath = $state<string | null>(null);
   let copiedPathTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function copyEntryPath(path: string): Promise<void> {
+  async function copyText(text: string): Promise<boolean> {
     try {
-      await navigator.clipboard.writeText(path);
+      await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      return;
+      return false;
     }
+  }
+
+  async function copyEntryPath(path: string): Promise<void> {
+    if (!(await copyText(path))) return;
     copiedPath = path;
     if (copiedPathTimer) clearTimeout(copiedPathTimer);
     copiedPathTimer = setTimeout(() => {
@@ -241,11 +246,7 @@
   }
 
   async function copyYaml(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(app.yamlText);
-    } catch {
-      return;
-    }
+    if (!(await copyText(app.yamlText))) return;
     copied = true;
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {
@@ -472,13 +473,26 @@
               {#each filteredSchemaEntries as entry (entry.path)}
                 <button
                   type="button"
-                  class="hover:bg-panel-2/60 w-full rounded px-1.5 py-1 text-left"
+                  class="group hover:bg-panel-2/60 w-full rounded px-1.5 py-1 text-left"
                   title={`Copy "${entry.path}"`}
                   onclick={() => void copyEntryPath(entry.path)}
                 >
                   <span class="block" style={`padding-left: ${entry.depth * 12}px`}>
                     <span class="flex flex-wrap items-baseline gap-x-2">
                       <span class="text-ink font-mono text-xs font-medium">{entry.path}</span>
+                      <span
+                        class="text-muted ml-auto flex items-center gap-1 text-xs"
+                        aria-live="polite"
+                      >
+                        {#if copiedPath === entry.path}
+                          <Check class="size-3.5" aria-hidden="true" />Copied
+                        {:else}
+                          <Copy
+                            class="size-3.5 opacity-0 transition-opacity group-focus-within:opacity-70 group-hover:opacity-70"
+                            aria-hidden="true"
+                          />
+                        {/if}
+                      </span>
                       {#if entry.typeLabel}
                         <span class="text-muted text-xs">{entry.typeLabel}</span>
                       {/if}
