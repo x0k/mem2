@@ -66,6 +66,20 @@
     return "Type your server API key to store it in your OS keyring (this device only, never in the config file). Or leave blank to keep using the MEM2_API_KEY environment variable.";
   });
 
+  // Two-step Discard: first click arms, second executes (restores the
+  // load/save snapshot, dropping all unsaved form edits).
+  let confirmDiscard = $state(false);
+
+  function discardSettings(): void {
+    if (!confirmDiscard) {
+      confirmDiscard = true;
+      return;
+    }
+    confirmDiscard = false;
+    apiKeyInput = "";
+    app.discardChanges();
+  }
+
   async function saveSettings(): Promise<void> {
     const key = apiKeyInput.trim();
     if (key) {
@@ -91,7 +105,10 @@
   // once the DOM has updated. Clearing the pending focus makes this
   // effect re-run as a no-op, so it cannot loop.
   $effect(() => {
-    if (app.settingsOpen) intervalCustom = false;
+    if (app.settingsOpen) {
+      intervalCustom = false;
+      confirmDiscard = false;
+    }
   });
 
   $effect(() => {
@@ -178,9 +195,14 @@
     </div>
     <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
       {#if !app.config}
-        <p class="text-muted flex items-center gap-2 text-sm">
-          <Spinner /> Loading configuration…
-        </p>
+        {#if app.loadFailed}
+          <p class="text-err text-sm">Couldn't load the configuration.</p>
+          <Button class="mt-2" onclick={() => app.retryLoad()}>Retry</Button>
+        {:else}
+          <p class="text-muted flex items-center gap-2 text-sm">
+            <Spinner /> Loading configuration…
+          </p>
+        {/if}
       {:else}
         {const cfg = $derived(app.config)}
         <div class="space-y-4">
@@ -192,8 +214,8 @@
             <div class="space-y-3">
               {#if cfg.server.__tokenLiteralSet}
                 <Alert variant="warning">
-                  A literal API token exists in the config file. Move it into the environment
-                  variable below and edit the raw YAML to remove the literal.
+                  A literal API token exists in the config file. Paste a key below to move it into
+                  your OS keyring, then edit the raw YAML to remove the literal.
                 </Alert>
               {/if}
               <div class="grid gap-3 sm:grid-cols-2">
@@ -362,6 +384,9 @@
     <div class="border-line flex flex-wrap items-center gap-2 border-t px-6 py-4">
       {#if app.dirty || apiKeyInput.trim()}
         <span class="text-warn text-sm font-medium">Unsaved changes</span>
+        <Button variant="ghost" disabled={app.busy !== null} onclick={discardSettings}
+          >{confirmDiscard ? "Confirm discard?" : "Discard changes"}</Button
+        >
       {/if}
       <span class="flex-1"></span>
       <Button variant="ghost" onclick={() => app.closeSettings()}>Close</Button>

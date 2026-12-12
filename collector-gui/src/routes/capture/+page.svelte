@@ -2,17 +2,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import {
-    Alert,
-    Badge,
-    Button,
-    createTask,
-    Field,
-    Panel,
-    Spinner,
-    Tabs,
-    type FailedTask,
-  } from "mem2-ui";
+  import { Alert, Badge, Button, createTask, Field, Panel, Spinner, Tabs } from "mem2-ui";
   import CloudUpload from "~icons/lucide/cloud-upload";
   import FileUp from "~icons/lucide/file-up";
   import Folder from "~icons/lucide/folder";
@@ -22,8 +12,8 @@
   import Upload from "~icons/lucide/upload";
   import X from "~icons/lucide/x";
 
-  import { toolReadiness } from "../../lib/collector/tools";
-  import { getApp, statsSummary } from "../../lib/store.svelte";
+  import { toolReadiness, videoSetupCommand } from "../../lib/collector/tools";
+  import { errorMessage, failureMessage, getApp, statsSummary } from "../../lib/store.svelte";
   import {
     capturePath,
     clientCreateDocument,
@@ -48,15 +38,6 @@
     if (typeof uuid === "string" && uuid) return uuid;
     return `capture-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
-  function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-  }
-  function failureMessage(failure: FailedTask<unknown>): string {
-    if (failure.reason === "error") return errorMessage(failure.error);
-    if (failure.reason === "timeout") return "The operation timed out — try again.";
-    return "The operation was aborted.";
-  }
-
   let mode = $state<CaptureMode>(page.url.searchParams.get("mode") === "file" ? "file" : "text");
   let title = $state("");
   let url = $state("");
@@ -121,7 +102,6 @@
     { label: string; detail: string; ready: boolean | null; command?: string }[]
   >(() => {
     const readiness = toolReadiness(app.config?.tools);
-    const commands = app.config?.tools?.commands ?? {};
     return [
       { label: "Notes & text", detail: "Markdown (.md) and plain text (.txt)", ready: null },
       {
@@ -157,7 +137,7 @@
         label: "Video",
         detail: "MP4, MKV, WebM… — needs ffmpeg extraction + transcription, or subtitle extraction",
         ready: readiness.video,
-        command: commands.extract_audio?.trim() ? "transcribe" : "extract_audio",
+        command: videoSetupCommand(app.config?.tools),
       },
     ];
   });

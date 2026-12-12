@@ -13,13 +13,12 @@
     PanelHead,
     SegmentedControl,
     Spinner,
-    type FailedTask,
   } from "mem2-ui";
   import X from "~icons/lucide/x";
 
   import { gotoAddSource } from "../lib/collector/tab";
   import DocumentCard, { type DocumentCardData } from "../lib/DocumentCard.svelte";
-  import { getApp } from "../lib/store.svelte";
+  import { failureMessage, getApp } from "../lib/store.svelte";
   import {
     clientListCategories,
     clientListDocuments,
@@ -59,15 +58,6 @@
   // Bumped by Retry to re-run the first-page query for the unchanged key.
   let firstPageToken = $state(0);
   let loadMoreError = $state("");
-
-  function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-  }
-  function failureMessage(failure: FailedTask<unknown>): string {
-    if (failure.reason === "error") return errorMessage(failure.error);
-    if (failure.reason === "timeout") return "The operation timed out — try again.";
-    return "The operation was aborted.";
-  }
 
   function toggleCategory(kind: CategoryKind, label: string): void {
     const entry = `${kind}:${label}`;

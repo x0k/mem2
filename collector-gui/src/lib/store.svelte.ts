@@ -46,15 +46,14 @@ import {
 } from "./tauri";
 
 // ---------------------------------------------------------------------------
-// Pure stateless helpers at module level (no factory state captured, not
-// exported: pages go through the store's getters/methods instead).
+// Pure stateless helpers at module level (no factory state captured).
 // ---------------------------------------------------------------------------
 
-function errorMessage(err: unknown): string {
+export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function failureMessage(failure: FailedTask<unknown>): string {
+export function failureMessage(failure: FailedTask<unknown>): string {
   if (failure.reason === "error") return errorMessage(failure.error);
   if (failure.reason === "timeout") return "The operation timed out — try again.";
   return "The operation was aborted.";
@@ -120,6 +119,10 @@ export function createAppStore() {
   // Drives the per-source "next check" countdown in SourcesTab.
   const lastCollectionAt = $state<Record<string, number>>({});
   let autostart = $state(false);
+  // Set when the initial config load fails; cleared on retry/success.
+  // Views gate on `!config` for their loading state and use this to
+  // show an error + Retry instead of spinning forever.
+  let loadFailed = $state(false);
   let snapshot = $state("");
   let configExists = $state(false);
   let needsConnectionSetup = $state(false);
@@ -147,11 +150,25 @@ export function createAppStore() {
     lastFailure = { message, at: ++settledSeq };
   }
 
+  // One settlement record (the newest of success/failure) plus a
+  // dismissal watermark: dismissing stamps the current sequence number
+  // instead of nulling one side, which would resurrect the older
+  // settlement (e.g. dismissing an error re-showing the prior success).
+  let dismissedSeq = $state(0);
+  const settlement = $derived.by(() => {
+    if (lastSuccess && lastFailure)
+      return lastSuccess.at > lastFailure.at
+        ? { kind: "ok" as const, ...lastSuccess }
+        : { kind: "err" as const, ...lastFailure };
+    if (lastSuccess) return { kind: "ok" as const, ...lastSuccess };
+    if (lastFailure) return { kind: "err" as const, ...lastFailure };
+    return null;
+  });
   const error = $derived(
-    !lastFailure || (lastSuccess && lastSuccess.at > lastFailure.at) ? null : lastFailure.message,
+    settlement?.kind === "err" && settlement.at > dismissedSeq ? settlement.message : null,
   );
   const notice = $derived(
-    lastSuccess && lastSuccess.at > (lastFailure?.at ?? -1) ? lastSuccess.message || null : null,
+    settlement?.kind === "ok" && settlement.at > dismissedSeq ? settlement.message || null : null,
   );
 
   function appendLog(line: string): void {
@@ -429,6 +446,7 @@ export function createAppStore() {
     },
     onSuccess: (result) => {
       if (!result) return;
+      loadFailed = false;
       config = normalizeConfig(result.config);
       configExists = result.appInfo.configExists;
       needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
@@ -440,8 +458,16 @@ export function createAppStore() {
       autostart = result.auto;
       markClean();
     },
-    onFailure: (failure) => recordFailure(failure),
+    onFailure: (failure) => {
+      loadFailed = true;
+      recordFailure(failure);
+    },
   });
+
+  function retryLoad(): void {
+    loadFailed = false;
+    loadQuery.run();
+  }
 
   // Polling query backing the derived `daemonRunning` getter: seeded
   // by the initial load above, then refreshed on every interval tick
@@ -641,12 +667,29 @@ export function createAppStore() {
     captureDrop = null;
   }
 
+  function dismissSettlement(): void {
+    if (settlement) dismissedSeq = settlement.at;
+  }
+
   function dismissError(): void {
-    lastFailure = null;
+    dismissSettlement();
   }
 
   function dismissNotice(): void {
-    lastSuccess = null;
+    dismissSettlement();
+  }
+
+  // Restore the in-memory config from the last clean snapshot (load or
+  // successful save), discarding unsaved form edits.
+  function discardChanges(): void {
+    if (!snapshot) return;
+    try {
+      config = normalizeConfig(JSON.parse(snapshot) as CollectorConfig);
+    } catch {
+      return;
+    }
+    dismissSettlement();
+    invalidateCheck();
   }
 
   function clearLogs(): void {
@@ -789,6 +832,9 @@ export function createAppStore() {
     get dirty() {
       return dirty;
     },
+    get loadFailed() {
+      return loadFailed;
+    },
     // First run (no config file yet, or no server URL in it): the layout
     // shows a blocking connection-setup modal until the user continues
     // with a server URL saved. It cannot be dismissed/skipped.
@@ -828,6 +874,8 @@ export function createAppStore() {
     clearCaptureDrop,
     dismissError,
     dismissNotice,
+    discardChanges,
+    retryLoad,
     clearLogs,
     completeConnectionSetup,
     invalidateCheck,

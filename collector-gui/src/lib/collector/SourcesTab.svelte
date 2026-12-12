@@ -165,23 +165,27 @@
       .filter((part) => part.length > 0);
   }
 
+  // Shift per-index UI records after a removal so each source keeps its
+  // own expanded/advanced/custom-interval state.
+  function reindexRecord(
+    record: Record<number, boolean>,
+    removed: number,
+  ): Record<number, boolean> {
+    const next: Record<number, boolean> = {};
+    for (const [key, value] of Object.entries(record)) {
+      const i = Number(key);
+      if (i < removed) next[i] = value;
+      else if (i > removed) next[i - 1] = value;
+    }
+    return next;
+  }
+
   function removeSource(index: number): void {
     if (!app.config?.sources) return;
     app.config.sources.splice(index, 1);
-    const next: Record<number, boolean> = {};
-    for (const [key, value] of Object.entries(expanded)) {
-      const i = Number(key);
-      if (i < index) next[i] = value;
-      else if (i > index) next[i - 1] = value;
-    }
-    expanded = next;
-    const nextAdvanced: Record<number, boolean> = {};
-    for (const [key, value] of Object.entries(advancedOpen)) {
-      const i = Number(key);
-      if (i < index) nextAdvanced[i] = value;
-      else if (i > index) nextAdvanced[i - 1] = value;
-    }
-    advancedOpen = nextAdvanced;
+    expanded = reindexRecord(expanded, index);
+    advancedOpen = reindexRecord(advancedOpen, index);
+    customInterval = reindexRecord(customInterval, index);
     pendingRemoveIndex = null;
   }
 
@@ -329,9 +333,14 @@
 
 {#if !app.config}
   <Panel>
-    <p class="text-muted flex items-center gap-2 text-sm">
-      <Spinner /> Loading configuration…
-    </p>
+    {#if app.loadFailed}
+      <p class="text-err text-sm">Couldn't load the configuration.</p>
+      <Button class="mt-2" onclick={() => app.retryLoad()}>Retry</Button>
+    {:else}
+      <p class="text-muted flex items-center gap-2 text-sm">
+        <Spinner /> Loading configuration…
+      </p>
+    {/if}
   </Panel>
 {:else}
   <div class="min-h-0 flex-1 space-y-4 overflow-y-auto">

@@ -11,6 +11,12 @@ export interface ToolReadiness {
   video: boolean;
 }
 
+/// The Settings command field that unblocks video capture: subtitle
+/// extraction or ffmpeg audio extraction first, then transcription.
+export function videoSetupCommand(tools: ToolsConfig | null | undefined): string {
+  return tools?.commands?.extract_audio?.trim() ? "transcribe" : "extract_audio";
+}
+
 export function toolReadiness(tools: ToolsConfig | null | undefined): ToolReadiness {
   const commands = tools?.commands ?? {};
   const hasCommand = (name: string): boolean => {

@@ -11,7 +11,6 @@
     Panel,
     PanelHead,
     Spinner,
-    type FailedTask,
     type UiIcon,
   } from "mem2-ui";
   import ArrowLeft from "~icons/lucide/arrow-left";
@@ -24,7 +23,7 @@
   import Tags from "~icons/lucide/tags";
 
   import DocumentCard, { type DocumentCardData } from "../../../lib/DocumentCard.svelte";
-  import { getApp } from "../../../lib/store.svelte";
+  import { failureMessage, getApp } from "../../../lib/store.svelte";
   import {
     clientDeleteDocument,
     clientGetDocument,
@@ -36,14 +35,6 @@
   const app = getApp();
   const id = $derived(page.params.id ?? "");
 
-  function errorMessage(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
-  }
-  function failureMessage(failure: FailedTask<unknown>): string {
-    if (failure.reason === "error") return errorMessage(failure.error);
-    if (failure.reason === "timeout") return "The operation timed out — try again.";
-    return "The operation was aborted.";
-  }
   function formatDateTime(value: string | null | undefined): string {
     if (!value) return "—";
     const date = new Date(value);

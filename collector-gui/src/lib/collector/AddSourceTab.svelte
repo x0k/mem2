@@ -19,7 +19,7 @@
   import type { SourceConfig } from "../tauri";
   import { INTERVAL_PRESETS, isPresetInterval } from "./interval";
   import { gotoCollectorTab } from "./tab";
-  import { toolReadiness } from "./tools";
+  import { toolReadiness, videoSetupCommand } from "./tools";
 
   const app = getApp();
 
@@ -586,7 +586,11 @@
                           variant="secondary"
                           size="sm"
                           onclick={() => {
-                            if (tile.command) app.openSettingsToCommand(tile.command);
+                            const command =
+                              tile.value === "videos"
+                                ? videoSetupCommand(app.config?.tools)
+                                : tile.command;
+                            if (command) app.openSettingsToCommand(command);
                           }}>Add in Settings</Button
                         >
                       </div>

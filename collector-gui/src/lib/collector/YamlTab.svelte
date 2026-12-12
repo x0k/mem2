@@ -364,9 +364,14 @@
 
 {#if !app.config}
   <Panel>
-    <p class="text-muted flex items-center gap-2 text-sm">
-      <Spinner /> Loading configuration…
-    </p>
+    {#if app.loadFailed}
+      <p class="text-err text-sm">Couldn't load the configuration.</p>
+      <Button class="mt-2" onclick={() => app.retryLoad()}>Retry</Button>
+    {:else}
+      <p class="text-muted flex items-center gap-2 text-sm">
+        <Spinner /> Loading configuration…
+      </p>
+    {/if}
   </Panel>
 {:else}
   <div class="flex min-h-0 flex-1 gap-4">
