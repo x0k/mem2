@@ -446,23 +446,25 @@
           >
         </p>
       {:else if categoryGroups.length > 0}
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5">
           {#each categoryGroups as group (group.kind)}
-            <span class="text-muted mr-1 ml-4 text-xs font-medium first:ml-0">{group.label}</span>
-            {#each group.items as entry (`${entry.kind}:${entry.label}`)}
-              <button
-                type="button"
-                aria-pressed={categorySelected(entry.kind, entry.label)}
-                onclick={() => toggleCategory(entry.kind, entry.label)}
-                class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
-                  categorySelected(entry.kind, entry.label)
-                    ? "border-accent bg-accent text-canvas font-semibold"
-                    : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
-                }`}
-              >
-                {entry.label}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
-              </button>
-            {/each}
+            <div class="flex flex-wrap items-center justify-center gap-1.5">
+              <span class="text-muted mr-1 text-xs font-medium">{group.label}</span>
+              {#each group.items as entry (`${entry.kind}:${entry.label}`)}
+                <button
+                  type="button"
+                  aria-pressed={categorySelected(entry.kind, entry.label)}
+                  onclick={() => toggleCategory(entry.kind, entry.label)}
+                  class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                    categorySelected(entry.kind, entry.label)
+                      ? "border-accent bg-accent text-canvas font-semibold"
+                      : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
+                  }`}
+                >
+                  {entry.label}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
+                </button>
+              {/each}
+            </div>
           {/each}
         </div>
       {/if}
