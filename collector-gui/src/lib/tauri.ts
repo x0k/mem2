@@ -15,6 +15,13 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
+import {
+  disable as disableAutostart,
+  enable as enableAutostart,
+  isEnabled as autostartIsEnabled,
+} from "@tauri-apps/plugin-autostart";
+import { open } from "@tauri-apps/plugin-dialog";
+import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 
 import type {
   CaptureInput,
@@ -190,6 +197,22 @@ export async function runCheck(config?: CollectorConfig | null): Promise<CheckRe
   return invoke<CheckResult[]>("run_check", { config: config ?? null });
 }
 
+export interface AvailableUpdate {
+  version: string;
+  body?: string | null;
+}
+
+export async function checkAppUpdate(): Promise<AvailableUpdate | null> {
+  const update = await checkForUpdate();
+  return update ? { version: update.version, body: update.body ?? null } : null;
+}
+
+export async function downloadAppUpdate(): Promise<void> {
+  const update = await checkForUpdate();
+  if (update) await update.downloadAndInstall();
+  await invoke("restart_app");
+}
+
 export async function setServerApiKey(key: string): Promise<void> {
   return invoke("set_server_api_key", { key });
 }
@@ -281,7 +304,6 @@ export async function subscribeLogs(cb: (message: StreamMessage) => void): Promi
 }
 
 async function pickPath(directory: boolean): Promise<string | null> {
-  const { open } = await import("@tauri-apps/plugin-dialog");
   const result: unknown = await open({ directory, multiple: false });
   if (Array.isArray(result)) return typeof result[0] === "string" ? result[0] : null;
   return typeof result === "string" ? result : null;
@@ -296,14 +318,12 @@ export async function pickFile(): Promise<string | null> {
 }
 
 export async function autostartEnabled(): Promise<boolean> {
-  const { isEnabled } = await import("@tauri-apps/plugin-autostart");
-  return isEnabled();
+  return autostartIsEnabled();
 }
 
 export async function setAutostart(enabled: boolean): Promise<void> {
-  const { enable, disable } = await import("@tauri-apps/plugin-autostart");
-  if (enabled) await enable();
-  else await disable();
+  if (enabled) await enableAutostart();
+  else await disableAutostart();
 }
 
 // ---------------------------------------------------------------------------

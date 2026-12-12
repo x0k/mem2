@@ -25,8 +25,10 @@ import { createContext } from "svelte";
 import {
   appInfo as fetchAppInfo,
   autostartEnabled,
+  checkAppUpdate,
   daemonStatus,
   defaultConfig,
+  downloadAppUpdate,
   getConfig as fetchConfig,
   getConfigText as fetchConfigText,
   pickDirectory,
@@ -40,6 +42,7 @@ import {
   startDaemon,
   stopDaemon,
   subscribeLogs,
+  type AvailableUpdate,
   type CollectorConfig,
   type SourceConfig,
   type SourceOutcome,
@@ -145,6 +148,9 @@ export function createAppStore() {
   let loadFailed = $state(false);
   let snapshot = $state("");
   let needsConnectionSetup = $state(false);
+  // Set by the silent background update check after load; consumed by
+  // the Settings update banner.
+  let availableUpdate = $state<AvailableUpdate | null>(null);
   let settingsOpen = $state(false);
   let settingsFocusCommand = $state<string | null>(null);
   let captureDrop = $state<{ paths: string[]; at: number } | null>(null);
@@ -400,6 +406,24 @@ export function createAppStore() {
     onFailure: (failure) => recordFailure(failure),
   });
 
+  // Silent background update check: no busy label and no failure toast
+  // (offline / no release yet is normal); a found update lands in
+  // `availableUpdate` for the Settings banner.
+  const checkUpdateTask = createTask({
+    timeoutMs: 30_000,
+    execute: async () => checkAppUpdate(),
+    onSuccess: (update) => {
+      availableUpdate = update;
+    },
+  });
+
+  const downloadUpdateTask = createTask({
+    timeoutMs: 600_000,
+    execute: async () => downloadAppUpdate(),
+    onSuccess: () => recordSuccess("Update installed."),
+    onFailure: (failure) => recordFailure(failure),
+  });
+
   // Save-only task: the follow-up (start polling / run once) is kicked
   // off from onSuccess, so a failure here always means the save itself
   // failed and the appended source rolls back unconditionally.
@@ -475,6 +499,7 @@ export function createAppStore() {
       daemonStatusQuery.current = result.running;
       autostart = result.auto;
       markClean();
+      checkUpdateTask.run();
     },
     onFailure: (failure) => {
       loadFailed = true;
@@ -554,6 +579,7 @@ export function createAppStore() {
     label: () => string | null;
   }[] = [
     { task: keyringTask, label: () => "Storing API key" },
+    { task: downloadUpdateTask, label: () => "Downloading update" },
     { task: checkQuery, label: () => "Checking connection" },
     {
       task: runQuery,
@@ -622,6 +648,10 @@ export function createAppStore() {
 
   function doStart(): void {
     startTask.run();
+  }
+
+  function downloadAvailableUpdate(): void {
+    downloadUpdateTask.run();
   }
 
   function doStop(): void {
@@ -834,6 +864,9 @@ export function createAppStore() {
     get dirty() {
       return dirty;
     },
+    get availableUpdate() {
+      return availableUpdate;
+    },
     get loadFailed() {
       return loadFailed;
     },
@@ -863,6 +896,7 @@ export function createAppStore() {
     doReload,
     doRunOnce,
     doStart,
+    downloadAvailableUpdate,
     doStop,
     toggleAutostart,
     browseSource,

@@ -7,6 +7,7 @@ import type { DragDropEvent } from "@tauri-apps/api/webview";
 
 import type {
   AppInfo,
+  AvailableUpdate,
   CaptureInput,
   CaptureResult,
   CategoriesResponse,
@@ -166,6 +167,14 @@ export async function saveConfigText(text: string): Promise<{ config: CollectorC
   mockConfigText = text;
   mockConfig = parsed as CollectorConfig;
   return { config: mockConfigView() };
+}
+
+export async function checkAppUpdate(): Promise<AvailableUpdate | null> {
+  return mockFlag("update-available") ? { version: "9.9.9-mock", body: null } : null;
+}
+
+export async function downloadAppUpdate(): Promise<void> {
+  // No-op in browser dev (no installable bundle to restart into).
 }
 
 export async function setServerApiKey(key: string): Promise<void> {
@@ -608,6 +617,8 @@ const _mockParity: typeof TauriApi = {
   saveConfigText,
   runCheck,
   setServerApiKey,
+  checkAppUpdate,
+  downloadAppUpdate,
   runOnce,
   capturePath,
   sourcePreviews,

@@ -226,6 +226,21 @@
           </Panel>
 
           <Panel title="General" icon={SlidersHorizontal}>
+            {#if app.availableUpdate}
+              <Alert variant="info" class="mb-3">
+                <span class="flex flex-wrap items-center gap-2">
+                  <span class="flex-1"
+                    >mem2-collect {app.availableUpdate.version} is available.</span
+                  >
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={app.busy !== null}
+                    onclick={() => app.downloadAvailableUpdate()}>Download and restart</Button
+                  >
+                </span>
+              </Alert>
+            {/if}
             <div class="grid gap-3 sm:grid-cols-2">
               <Field
                 label="Default check interval"

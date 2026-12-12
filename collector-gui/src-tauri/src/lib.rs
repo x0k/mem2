@@ -585,6 +585,13 @@ async fn run_check(
 /// keyring. The value never touches the config file; config loads fall
 /// back to the keyring entry (see `load_from_str`), so it takes effect
 /// on the next check/run without restarting the app or the daemon.
+/// Relaunch the app in place after an updater install (the frontend
+/// calls this once downloadAndInstall completes).
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
+}
+
 #[tauri::command]
 async fn set_server_api_key(key: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1153,6 +1160,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(|app| {
             // The window starts hidden (tauri.conf.json) so autostart
@@ -1210,6 +1218,7 @@ pub fn run() {
             save_config_text,
             run_check,
             set_server_api_key,
+            restart_app,
             run_once,
             capture_path,
             source_previews,

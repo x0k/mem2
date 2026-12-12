@@ -385,6 +385,63 @@ jobs:
           fail_on_unmatched_files: true
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
 
+  # Desktop GUI bundles, attached to the release created above by
+  # tauri-action (which also emits the updater signatures + latest.json
+  # the in-app updater polls). Unsigned: no Authenticode/Developer ID
+  # certificates — see collector-gui/README.md "Code signing".
+  # Requires the TAURI_SIGNING_PRIVATE_KEY secret (minisign keypair;
+  # the public half is embedded in tauri.conf.json).
+  gui:
+    needs: [version, release]
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged == true &&
+      github.event.pull_request.head.ref == 'release')
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest
+            args: --target universal-apple-darwin
+          - platform: ubuntu-24.04
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: gui-${{ matrix.platform }}
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v${{ needs.version.outputs.version }}
+          releaseName: mem2 v${{ needs.version.outputs.version }}
+          releaseBody: ""
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+          args: ${{ matrix.args }}
+          projectPath: ./collector-gui
+
   # Publish the docs for the commit that was just released, after the release
   # itself succeeded. The `github-pages` environment only allows deployments
   # from `main`, so dispatch docs.yml on `main` and pass the new tag as the ref

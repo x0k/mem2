@@ -89,8 +89,17 @@ Bundles are currently **unsigned**, and no CI job builds them at all
   regenerate from a 1024px master for crisp icons.
 - **Linux:** no signing convention for deb/rpm/AppImage.
 
-Updater signing (`TAURI_SIGNING_PRIVATE_KEY`) is not needed — the app
-has no updater plugin.
+Updater signing is separate from OS code signing: the in-app updater
+(`tauri-plugin-updater`, endpoint
+`https://github.com/x0k/mem2/releases/latest/download/latest.json`)
+verifies update bundles against the minisign public key embedded in
+`tauri.conf.json`. The matching private key lives only in the
+`TAURI_SIGNING_PRIVATE_KEY` GitHub secret (empty password), which the
+release workflow's `gui` job uses via `tauri-action` to sign updater
+artifacts and generate `latest.json`. Lose that key and already-
+installed apps will reject future updates — back it up somewhere
+outside the repo; rotating it means installed apps stop updating
+until they get a build with the new public key.
 
 ## Config and secrets
 
