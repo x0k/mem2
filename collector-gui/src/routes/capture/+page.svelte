@@ -151,7 +151,33 @@
   let selectedPaths = $state<string[]>([]);
   let fileResults = $state<FileCaptureResult[]>([]);
   let fileDryRun = $state(false);
-  let fileBusy = $state(false);
+  // File capture as a task (same pattern as text capture above): the
+  // loop pushes per-file results live into fileResults; onSuccess drops
+  // succeeded paths from the selection (failures stay for retry).
+  const fileCaptureTask = createTask({
+    timeoutMs: 3_600_000,
+    execute: async (_signal: AbortSignal, paths: string[], dryRun: boolean) => {
+      fileResults = [];
+      for (const path of paths) {
+        try {
+          const outcome = await capturePath(path, dryRun);
+          fileResults.push({ path, ok: true, outcome });
+        } catch (err) {
+          fileResults.push({ path, ok: false, error: errorMessage(err) });
+        }
+      }
+    },
+    onSuccess: (_result, _paths, dryRun) => {
+      if (!dryRun) {
+        const failed = new Set(fileResults.filter((r) => !r.ok).map((r) => r.path));
+        selectedPaths = selectedPaths.filter((p) => failed.has(p));
+      }
+    },
+    onFailure: (failure) => {
+      fileError = failureMessage(failure);
+    },
+  });
+  const fileBusy = $derived(fileCaptureTask.isProcessing);
   let fileError = $state("");
   let dragging = $state(false);
 
@@ -198,29 +224,10 @@
     }
   }
 
-  async function captureFiles(): Promise<void> {
+  function captureFiles(): void {
     if (selectedPaths.length === 0 || fileBusy || !app.connectionReady) return;
-    fileBusy = true;
     fileError = "";
-    fileResults = [];
-    try {
-      for (const path of [...selectedPaths]) {
-        try {
-          const outcome = await capturePath(path, fileDryRun);
-          fileResults.push({ path, ok: true, outcome });
-        } catch (err) {
-          fileResults.push({ path, ok: false, error: errorMessage(err) });
-        }
-      }
-      // Succeeded paths leave the selection (failures stay for retry);
-      // on a preview run nothing was saved, so keep everything.
-      if (!fileDryRun) {
-        const failed = new Set(fileResults.filter((r) => !r.ok).map((r) => r.path));
-        selectedPaths = selectedPaths.filter((p) => failed.has(p));
-      }
-    } finally {
-      fileBusy = false;
-    }
+    fileCaptureTask.run([...selectedPaths], fileDryRun);
   }
 
   function onDragOver(event: DragEvent): void {
@@ -390,7 +397,7 @@
             <Button
               variant="primary"
               disabled={selectedPaths.length === 0 || fileBusy || !app.connectionReady}
-              onclick={() => void captureFiles()}
+              onclick={captureFiles}
             >
               <Plus class="size-4 shrink-0" aria-hidden="true" />{fileBusy
                 ? "Adding…"
