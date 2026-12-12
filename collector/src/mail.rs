@@ -26,10 +26,10 @@ impl ParsedMail {
 
     /// Full capture text: headers, body, then extracted attachment text.
     /// `passwords_for` selects PDF passwords per attachment filename.
-    pub async fn body_text(
+    pub async fn body_text<F: Fn(&str) -> Vec<String> + Send + Sync>(
         &self,
         tools: &Tools,
-        passwords_for: &dyn Fn(&str) -> Vec<String>,
+        passwords_for: &F,
     ) -> Result<String> {
         let mut out = self.body.clone();
         for (name, mime, bytes) in &self.attachments {
