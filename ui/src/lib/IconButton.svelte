@@ -22,7 +22,7 @@
 <button
   {type}
   class={[
-    "inline-grid cursor-pointer place-items-center rounded-md border border-transparent bg-transparent text-muted transition-colors hover:bg-panel-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45",
+    "text-muted hover:bg-panel-2 hover:text-ink focus-visible:outline-accent inline-grid cursor-pointer place-items-center rounded-md border border-transparent bg-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default disabled:opacity-45",
     sizes[size],
     extra,
   ]}

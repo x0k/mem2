@@ -28,7 +28,7 @@
   }: Props = $props();
 </script>
 
-<section class={["rounded-lg border border-line bg-panel p-4 text-ink", extra]}>
+<section class={["border-line bg-panel text-ink rounded-lg border p-4", extra]}>
   {#if title || description || actions}
     <div class="mb-3">
       <PanelHead title={title ?? ""} {description} {icon} {headingLevel} {actions} />

@@ -20,7 +20,7 @@
   role="status"
   aria-label={accessibleLabel}
   class={[
-    "inline-block shrink-0 animate-spin rounded-full border-2 border-muted/35 border-t-accent align-middle",
+    "border-muted/35 border-t-accent inline-block shrink-0 animate-spin rounded-full border-2 align-middle",
     extra,
   ]}
   style:width="{size}px"

@@ -52,7 +52,7 @@
       {#if Icon}<Icon class={iconClasses[headingLevel]} aria-hidden="true" />{/if}{title}
     </svelte:element>
     {#if children || description}
-      <p class="mt-1 text-sm leading-6 text-muted">
+      <p class="text-muted mt-1 text-sm leading-6">
         {#if children}{@render children()}{:else}{description}{/if}
       </p>
     {/if}

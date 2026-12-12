@@ -45,7 +45,7 @@
 <div
   class={[
     "mem2-flow-node",
-    "w-[210px] rounded-[11px] p-[10px_12px_12px] text-xs text-ink shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition-[border-color,box-shadow] duration-[120ms]",
+    "text-ink w-[210px] rounded-[11px] p-[10px_12px_12px] text-xs shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition-[border-color,box-shadow] duration-[120ms]",
     selected && "selected",
     terminal && "terminal",
     extra,
@@ -65,13 +65,13 @@
   </div>
 
   {#if summary}
-    <div class="mt-1 text-[11px] leading-[1.35] text-muted [overflow-wrap:anywhere]">
+    <div class="text-muted mt-1 text-[11px] leading-[1.35] [overflow-wrap:anywhere]">
       {summary}
     </div>
   {/if}
 
   {#if kindLabel}
-    <div class="mt-[3px] text-[9px] tracking-[0.05em] text-faint uppercase">
+    <div class="text-faint mt-[3px] text-[9px] tracking-[0.05em] uppercase">
       {kindLabel}
     </div>
   {/if}
@@ -80,7 +80,7 @@
     <div class="mt-2 grid gap-[3px]">
       {#each outputs as output (output.id)}
         <div class="relative flex min-h-4 items-center justify-between py-px">
-          <span class="min-w-0 truncate pr-1.5 text-[10px] tracking-[0.02em] text-ink/80 uppercase">
+          <span class="text-ink/80 min-w-0 truncate pr-1.5 text-[10px] tracking-[0.02em] uppercase">
             {output.label}
           </span>
           <Handle

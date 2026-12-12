@@ -34,7 +34,7 @@
 
 <div
   class={[
-    "fixed right-6 bottom-6 z-[100] flex w-[min(440px,calc(100vw-32px))] items-start gap-[9px] rounded-[10px] border bg-panel-2 p-[12px_13px] text-xs leading-[18px] text-ink shadow-[0_16px_44px_rgba(0,0,0,0.45)]",
+    "bg-panel-2 text-ink fixed right-6 bottom-6 z-[100] flex w-[min(440px,calc(100vw-32px))] items-start gap-[9px] rounded-[10px] border p-[12px_13px] text-xs leading-[18px] shadow-[0_16px_44px_rgba(0,0,0,0.45)]",
     borderClass,
   ]}
   role="status"
@@ -52,7 +52,7 @@
        keep the compact dismiss look and its error-coloured hover. -->
   <button
     type="button"
-    class="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent text-muted transition-colors hover:bg-err/15 hover:text-err"
+    class="text-muted hover:bg-err/15 hover:text-err grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent transition-colors"
     aria-label={uiString(localeManager.locale, "dismiss")}
     onclick={ondismiss}
   >
