@@ -109,11 +109,9 @@
     return `every ${seconds} second${seconds === 1 ? "" : "s"}`;
   }
 
-  // Old `?step=` values counted the removed server step first (1 = source
-  // picker), so shift valid old values down one; anything else (including
-  // the old server step 0 and out-of-range values) starts at the picker.
+  // Deep links may carry ?step=0..2 (0 = source picker).
   const initialStep = Number(page.url.searchParams.get("step")) || 0;
-  let wizardStep = $state(initialStep >= 1 && initialStep <= 3 ? initialStep - 1 : 0);
+  let wizardStep = $state(initialStep >= 0 && initialStep <= 2 ? initialStep : 0);
   let wizardSource = $state<SourceConfig>({} as SourceConfig);
   let wizardKind = $state("");
   let selectedFormats = $state<string[]>([]);
@@ -330,7 +328,7 @@
     return wizardSource.path || "—";
   }
 
-  function onFinishWizard(mode: "start" | "run-once" | "finish"): void {
+  function onFinishWizard(mode: "start" | "finish"): void {
     if (!app.config || !wizardKind) return;
     app.finishWizard(wizardSource, mode, {
       onDone: (saved) => {

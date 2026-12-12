@@ -788,19 +788,6 @@ async fn client_request(
 }
 
 #[tauri::command]
-async fn client_health(state: tauri::State<'_, AppState>) -> CmdResult<Value> {
-    client_request(
-        &state,
-        reqwest::Method::GET,
-        &["health"],
-        Vec::new(),
-        None,
-        None,
-    )
-    .await
-}
-
-#[tauri::command]
 async fn client_search(state: tauri::State<'_, AppState>, body: Value) -> CmdResult<Value> {
     client_request(
         &state,
@@ -1080,7 +1067,6 @@ pub fn run() {
             start_daemon,
             stop_daemon,
             daemon_status,
-            client_health,
             client_search,
             client_list_documents,
             client_list_categories,

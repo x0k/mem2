@@ -89,7 +89,9 @@
   }
 </script>
 
-<article class="card-sm focus-within:border-accent/60 relative flex gap-3">
+<article
+  class="card-sm focus-within:border-accent/60 focus-within:outline-accent relative flex gap-3 focus-within:outline-2 focus-within:outline-offset-2"
+>
   <span
     role="img"
     aria-label={sourceType}

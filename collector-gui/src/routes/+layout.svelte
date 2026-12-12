@@ -22,6 +22,9 @@
   let { children } = $props();
 
   function isActive(href: string): boolean {
+    // Document detail pages belong to Search.
+    if (href === "/")
+      return page.url.pathname === "/" || page.url.pathname.startsWith("/document/");
     return page.url.pathname === href;
   }
 
@@ -31,7 +34,13 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k")) return;
-    if (app.showConnectionDialog) return;
+    if (app.showConnectionDialog || app.settingsOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest("input, textarea, select, [contenteditable]") &&
+      target.id !== "client-search"
+    )
+      return;
     event.preventDefault();
     if (page.url.pathname === "/") {
       requestAnimationFrame(focusSearch);

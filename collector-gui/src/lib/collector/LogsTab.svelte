@@ -17,13 +17,22 @@
       : app.logLines;
   });
 
-  // Auto-scroll the log view whenever new lines arrive.
+  // Stick to the bottom only while the reader is near it; scrolling up
+  // to read history must not be yanked back down by new lines.
+  let stickToBottom = $state(true);
+
+  function onLogsScroll(): void {
+    const el = logsEl;
+    if (!el) return;
+    stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
+
   $effect(() => {
     const count = app.logLines.length;
     const el = logsEl;
-    if (!el || count === 0) return;
+    if (!el || count === 0 || !stickToBottom) return;
     void tick().then(() => {
-      el.scrollTop = el.scrollHeight;
+      if (stickToBottom) el.scrollTop = el.scrollHeight;
     });
   });
 </script>
@@ -68,6 +77,7 @@
   {:else}
     <pre
       bind:this={logsEl}
+      onscroll={onLogsScroll}
       class="border-line bg-canvas min-h-0 flex-1 overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5 whitespace-pre-wrap">{filteredLines.join(
         "\n",
       )}</pre>

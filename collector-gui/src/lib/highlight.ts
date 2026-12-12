@@ -80,11 +80,3 @@ export function registerHighlight(node: HTMLElement, query: string): () => void 
     schedule();
   };
 }
-
-/// The first range a query matches in `root`, for scrolling the detail page.
-export function firstMatchRange(root: Node, query: string): Range | null {
-  const match = pattern(query);
-  if (!match) return null;
-  for (const range of rangesIn(root, match)) return range;
-  return null;
-}

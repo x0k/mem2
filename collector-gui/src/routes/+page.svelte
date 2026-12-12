@@ -363,7 +363,7 @@
   <Panel>
     <form class="space-y-4" onsubmit={(event) => event.preventDefault()}>
       <div class="flex flex-col gap-1.5">
-        <span class="text-muted text-[13px]">Search</span>
+        <span class="text-muted text-[13px]">Search <span class="text-xs">(Ctrl+K)</span></span>
         <input
           id="client-search"
           type="search"
@@ -381,11 +381,15 @@
             variant="field"
             ariaLabel="Search mode"
             bind:value={mode}
+            disabled={!q.trim()}
             options={SEARCH_MODES.map((entry) => ({
               value: entry.value,
               label: entry.label,
             }))}
           />
+          {#if !q.trim()}
+            <span class="text-muted text-xs">Type a query first</span>
+          {/if}
         </div>
         <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Type">

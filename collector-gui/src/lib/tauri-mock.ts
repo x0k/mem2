@@ -14,7 +14,6 @@ import type {
   DocumentBody,
   DocumentFilters,
   DocumentSummary,
-  Health,
   Hit,
   ListDocumentsQuery,
   ListDocumentsResponse,
@@ -25,6 +24,7 @@ import type {
   Stats,
   StreamMessage,
 } from "./tauri";
+import type * as TauriApi from "./tauri";
 
 const MOCK_AUTOSTART_KEY = "mem2-collect-autostart";
 
@@ -32,6 +32,20 @@ let mockDaemonRunning = false;
 
 // In-memory stand-in for the OS keyring entry (see setServerApiKey).
 let mockKeyringKey: string | null = null;
+
+// Failure toggles for exercising error paths in browser dev:
+// ?mock=cancel-picks|fail-keyring|fail-autostart (comma-separated ok).
+const mockParams =
+  typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search)
+    : new URLSearchParams();
+function mockFlag(name: string): boolean {
+  return (mockParams.get("mock") ?? "").split(",").includes(name);
+}
+
+// Preview counts stay zero until the first mock poll, like the real
+// backend's empty state for never-collected sources.
+let mockPolled = false;
 
 function mockConfigView(): CollectorConfig {
   const cfg = clone(mockConfig);
@@ -90,6 +104,7 @@ function mockSourceNames(): string[] {
 }
 
 function mockPollSequence(totalDelayMs: number): SourceOutcome[] {
+  mockPolled = true;
   const running = mockSourceNames();
   const outcomes: SourceOutcome[] = running.map((source) => ({ source, stats: { ...MOCK_STATS } }));
   mockEmit({ kind: "poll-started", source: running[0] ?? "inbox" });
@@ -129,36 +144,67 @@ export async function saveConfig(config: CollectorConfig): Promise<{ config: Col
 }
 
 export async function getConfigText(): Promise<string> {
-  return mockConfigText;
+  return mockConfigExists ? mockConfigText : "";
 }
 
 export async function saveConfigText(text: string): Promise<{ config: CollectorConfig }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("invalid config: mock expects JSON (the real backend parses YAML)");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("invalid config: expected an object");
+  }
   mockConfigExists = true;
   mockConfigText = text;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (parsed && typeof parsed === "object") mockConfig = parsed as CollectorConfig;
-  } catch {
-    // The mock text is YAML-flavoured; keep the structured mock config
-    // when it is not JSON, until a real backend parses it.
-  }
-  return { config: clone(mockConfig) };
+  mockConfig = parsed as CollectorConfig;
+  return { config: mockConfigView() };
 }
 
 export async function setServerApiKey(key: string): Promise<void> {
+  if (mockFlag("fail-keyring")) throw new Error("mock keyring unavailable");
   mockKeyringKey = key.trim() ? key : null;
 }
 
-export async function runCheck(_config?: CollectorConfig | null): Promise<CheckResult[]> {
-  return [
-    { label: "config", ok: true, message: "mock config parsed" },
+export async function runCheck(config?: CollectorConfig | null): Promise<CheckResult[]> {
+  const effective = config ?? mockConfig;
+  const sources = Array.isArray(effective.sources) ? effective.sources : [];
+  const names = sources.map((s, i) => s?.name ?? `${s?.type ?? "folder"}-${i + 1}`);
+  const url = effective.server?.url?.trim() ?? "";
+  const hasToken = !!(
+    effective.server?.token?.trim() ||
+    effective.server?.token_env?.trim() ||
+    mockKeyringKey
+  );
+  const urlOk = /^https?:\/\/.+/.test(url);
+  const results: CheckResult[] = [
     {
-      label: "server",
+      label: "config",
       ok: true,
-      message: "mock server reachable at " + String(mockConfig.server?.url ?? ""),
+      message: `${sources.length} source(s) [${names.join(", ")}]`,
     },
-    { label: "token env", ok: true, message: "mock token env resolved" },
+    {
+      label: `mem2 server ${url}`,
+      ok: urlOk && hasToken,
+      message: !urlOk
+        ? "invalid server URL"
+        : !hasToken
+          ? "no mem2 API key configured"
+          : `reachable at ${url}`,
+    },
   ];
+  const sttUrl = effective.tools?.stt?.url?.trim();
+  if (sttUrl) {
+    const sttOk = /^https?:\/\//.test(sttUrl);
+    results.push({
+      label: "stt api",
+      ok: sttOk,
+      message: sttOk ? "reachable (HTTP 200)" : "invalid STT URL",
+    });
+  }
+  return results;
 }
 
 export async function runOnce(dryRun: boolean): Promise<SourceOutcome[]> {
@@ -191,9 +237,9 @@ export async function sourcePreviews(): Promise<
   const nowSecs = Math.floor(Date.now() / 1000);
   return (Array.isArray(mockConfig.sources) ? mockConfig.sources : []).map((src, i) => ({
     name: src?.name ?? `${src?.type ?? "folder"}-${i + 1}`,
-    items: 128 - i * 37,
-    latestMtimeSecs: nowSecs - 3600 * (i + 1),
-    samples: ["notes/hello-world.md", "docs/report.pdf", "ideas/sourdough.md"],
+    items: mockPolled ? 128 - i * 37 : 0,
+    latestMtimeSecs: mockPolled ? nowSecs - 3600 * (i + 1) : 0,
+    samples: mockPolled ? ["notes/hello-world.md", "docs/report.pdf", "ideas/sourdough.md"] : [],
   }));
 }
 
@@ -220,11 +266,11 @@ export async function subscribeLogs(cb: (message: StreamMessage) => void): Promi
 }
 
 export async function pickDirectory(): Promise<string | null> {
-  return "~/Documents";
+  return mockFlag("cancel-picks") ? null : "~/Documents";
 }
 
 export async function pickFile(): Promise<string | null> {
-  return "~/Documents/example.md";
+  return mockFlag("cancel-picks") ? null : "~/Documents/example.md";
 }
 
 export async function autostartEnabled(): Promise<boolean> {
@@ -236,6 +282,7 @@ export async function autostartEnabled(): Promise<boolean> {
 }
 
 export async function setAutostart(enabled: boolean): Promise<void> {
+  if (mockFlag("fail-autostart")) throw new Error("mock autostart failure");
   try {
     localStorage.setItem(MOCK_AUTOSTART_KEY, enabled ? "1" : "0");
   } catch {
@@ -402,30 +449,6 @@ export async function configSchema(): Promise<unknown> {
   };
 }
 
-export async function clientHealth(): Promise<Health> {
-  return {
-    ok: true,
-    version: "0.1.1 (mock)",
-    schema_version: 1,
-    auth_mode: "static",
-    token_required: true,
-    db_backend: "sqlite",
-    embedding_model: "bge-m3 (mock)",
-    embedding_dim: 1024,
-    oidc_issuer: null,
-    oidc_client_id: null,
-    counts: {
-      documents: mockDocs.length,
-      chunks: mockDocs.reduce((sum, doc) => sum + doc.chunk_count, 0),
-      embedded: mockDocs.reduce((sum, doc) => sum + doc.embedded_count, 0),
-      pending: 0,
-      failed: 0,
-      dead: 0,
-      running: 0,
-    },
-  };
-}
-
 export async function clientSearch(body: SearchBody): Promise<SearchResponse> {
   const query = body.q.trim().toLowerCase();
   const matchedDocs = mockFiltered(body).filter(
@@ -562,3 +585,36 @@ export async function clientCreateDocument(
     word_count: doc.word_count,
   };
 }
+
+// Compile-time parity with the real backend contract: adding, removing,
+// or re-signaturing a command in tauri.ts without updating this mock
+// fails `svelte-check` instead of surfacing at browser-dev runtime.
+const _mockParity: typeof TauriApi = {
+  appInfo,
+  getConfig,
+  saveConfig,
+  getConfigText,
+  saveConfigText,
+  runCheck,
+  setServerApiKey,
+  runOnce,
+  capturePath,
+  sourcePreviews,
+  configSchema,
+  startDaemon,
+  stopDaemon,
+  daemonStatus,
+  subscribeLogs,
+  pickDirectory,
+  pickFile,
+  autostartEnabled,
+  setAutostart,
+  clientSearch,
+  clientListDocuments,
+  clientListCategories,
+  clientGetDocument,
+  clientGetRelated,
+  clientDeleteDocument,
+  clientCreateDocument,
+};
+void _mockParity;

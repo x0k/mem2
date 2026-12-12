@@ -137,7 +137,6 @@ export function createAppStore() {
   // show an error + Retry instead of spinning forever.
   let loadFailed = $state(false);
   let snapshot = $state("");
-  let configExists = $state(false);
   let needsConnectionSetup = $state(false);
   let settingsOpen = $state(false);
   let settingsFocusCommand = $state<string | null>(null);
@@ -200,12 +199,7 @@ export function createAppStore() {
   }
 
   async function reloadConfigAndYaml(): Promise<void> {
-    const [info, cfgRes, text] = await Promise.all([
-      fetchAppInfo(),
-      fetchConfig(),
-      fetchConfigText(),
-    ]);
-    configExists = info.configExists;
+    const [cfgRes, text] = await Promise.all([fetchConfig(), fetchConfigText()]);
     config = normalizeConfig(cfgRes.config ?? {});
     yamlText = text;
     markClean();
@@ -272,7 +266,6 @@ export function createAppStore() {
       const current = config;
       if (!current) return;
       const res = await saveConfig(current);
-      configExists = true;
       config = normalizeConfig(res.config ?? current);
       yamlText = await fetchConfigText();
       markClean();
@@ -288,7 +281,6 @@ export function createAppStore() {
     timeoutMs: 120_000,
     execute: async (_signal: AbortSignal) => {
       const res = await saveConfigText(yamlText);
-      configExists = true;
       config = normalizeConfig(res.config ?? {});
       yamlText = await fetchConfigText();
       markClean();
@@ -390,11 +382,7 @@ export function createAppStore() {
   // failed and the appended source rolls back unconditionally.
   const finishWizardTask = createTask({
     timeoutMs: 3_600_000,
-    execute: async (
-      _signal: AbortSignal,
-      source: SourceConfig,
-      _mode: "start" | "run-once" | "finish",
-    ) => {
+    execute: async (_signal: AbortSignal, source: SourceConfig, _mode: "start" | "finish") => {
       const cfg = config;
       if (!cfg) return false;
       source.rules ??= [];
@@ -416,7 +404,6 @@ export function createAppStore() {
       cfg.sources ??= [];
       cfg.sources.push(source);
       const res = await saveConfig(cfg);
-      configExists = true;
       config = normalizeConfig(res.config ?? cfg);
       yamlText = await fetchConfigText();
       markClean();
@@ -429,7 +416,6 @@ export function createAppStore() {
       checkQuery.clear();
       checkQuery.current = undefined;
       if (mode === "start") startTask.run();
-      else if (mode === "run-once") runQuery.run("run-once");
     },
     onFailure: (_failure, source) => {
       recordFailure(_failure);
@@ -461,7 +447,6 @@ export function createAppStore() {
       if (!result) return;
       loadFailed = false;
       config = normalizeConfig(result.config);
-      configExists = result.appInfo.configExists;
       needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
       seedServerDraft();
       yamlText = result.text;
@@ -534,7 +519,7 @@ export function createAppStore() {
   // load, daemon polling) are deliberately absent — they never count
   // as busy. `autostartTask` is scanned too but has no label (its
   // checkbox stays enabled while toggling). `finishWizardTask` is
-  // included so the wizard's save/start/run-once spinner keeps working.
+  // included so the wizard's save/start spinner keeps working.
   // ---------------------------------------------------------------------------
 
   const busyTasks = [
@@ -585,11 +570,7 @@ export function createAppStore() {
     }
     if (task === finishWizardTask) {
       const mode = (task.state as unknown as { args?: unknown[] }).args?.[1];
-      return mode === "start"
-        ? "Turning on collecting"
-        : mode === "run-once"
-          ? "Collecting now"
-          : "Saving source";
+      return mode === "start" ? "Turning on collecting" : "Saving source";
     }
     return BUSY_LABELS.get(task) ?? null;
   }
@@ -769,7 +750,7 @@ export function createAppStore() {
 
   function finishWizard(
     source: SourceConfig,
-    mode: "start" | "run-once" | "finish",
+    mode: "start" | "finish",
     callbacks?: { onDone?: (saved: boolean) => void },
   ): void {
     if (!config || !source) {
@@ -794,9 +775,6 @@ export function createAppStore() {
     set yamlText(text: string) {
       yamlText = text;
     },
-    get appInfo() {
-      return loadQuery.current?.appInfo ?? null;
-    },
     get busy() {
       return busy;
     },
@@ -808,9 +786,6 @@ export function createAppStore() {
     },
     get checkResults() {
       return checkQuery.current ?? [];
-    },
-    get lastCheckOk() {
-      return lastCheckOk;
     },
     get wizardChecked() {
       return lastCheckOk;
@@ -832,9 +807,6 @@ export function createAppStore() {
     },
     get serverDraft() {
       return serverDraft;
-    },
-    get configExists() {
-      return configExists;
     },
     get expandSourceIndex() {
       return expandSourceIndex;
@@ -878,7 +850,6 @@ export function createAppStore() {
     toggleAutostart,
     browseSource,
     wizardTestConnection,
-    applyServerDraft,
     openSettings,
     closeSettings,
     openSettingsToCommand,

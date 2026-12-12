@@ -57,6 +57,7 @@
     onSuccess: (out) => {
       result = out;
       error = "";
+      resetTextForm();
     },
     onFailure: (failure) => {
       result = null;
@@ -83,15 +84,18 @@
     };
     captureTask.run(payload, idempotencyKey);
   }
-  function captureAnother(): void {
+  function resetTextForm(): void {
     title = "";
     url = "";
     sourceType = "note";
     externalId = "";
     body = "";
+    idempotencyKey = newIdempotencyKey();
+  }
+  function captureAnother(): void {
+    resetTextForm();
     result = null;
     error = "";
-    idempotencyKey = newIdempotencyKey();
   }
 
   // File mode (page-local state; nothing here goes through store tasks).
@@ -206,6 +210,12 @@
           fileResults.push({ path, ok: false, error: errorMessage(err) });
         }
       }
+      // Succeeded paths leave the selection (failures stay for retry);
+      // on a preview run nothing was saved, so keep everything.
+      if (!fileDryRun) {
+        const failed = new Set(fileResults.filter((r) => !r.ok).map((r) => r.path));
+        selectedPaths = selectedPaths.filter((p) => failed.has(p));
+      }
     } finally {
       fileBusy = false;
     }
@@ -216,7 +226,12 @@
     dragging = true;
   }
 
-  function onDragLeave(): void {
+  function onDragLeave(event: DragEvent): void {
+    // Moving between children of the dropzone fires dragleave with a
+    // relatedTarget still inside — don't flicker the highlight.
+    const current = event.currentTarget as HTMLElement | null;
+    if (current && event.relatedTarget instanceof Node && current.contains(event.relatedTarget))
+      return;
     dragging = false;
   }
 

@@ -264,28 +264,6 @@ export interface CategoriesResponse {
   categories: CategoryCount[];
 }
 
-export interface Health {
-  ok: boolean;
-  version: string;
-  schema_version: number;
-  auth_mode: string;
-  token_required: boolean;
-  db_backend: string;
-  embedding_model: string;
-  embedding_dim: number;
-  oidc_issuer: string | null;
-  oidc_client_id: string | null;
-  counts: {
-    documents: number;
-    chunks: number;
-    embedded: number;
-    pending: number;
-    failed: number;
-    dead: number;
-    running: number;
-  } | null;
-}
-
 export type SourceType = "note" | "web" | "video" | "document" | "other";
 
 export interface DocumentSummary {
@@ -397,10 +375,6 @@ export interface SearchBody extends DocumentFilters {
 export interface ListDocumentsQuery extends DocumentFilters {
   limit: number;
   offset: number;
-}
-
-export async function clientHealth(): Promise<Health> {
-  return invoke<Health>("client_health");
 }
 
 export async function clientSearch(body: SearchBody): Promise<SearchResponse> {
