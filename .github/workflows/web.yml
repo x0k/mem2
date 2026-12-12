@@ -29,6 +29,7 @@ jobs:
       - run: pnpm --filter mem2-web run check
       - run: pnpm --filter mem2-web run lint
       - run: pnpm --filter mem2-web run build
+      - run: pnpm --filter mem2-collector-gui run verify
       - run: pnpm --filter mem2-docs run verify
       # The extension build compiles `urlcanon` to WebAssembly and inlines it.
       - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1

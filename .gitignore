@@ -6,6 +6,9 @@ target/
 # `web/src` directly.
 node_modules/
 .pnpm-store/
+dist/
+dist-firefox/
+.svelte-kit/
 web/dist/
 extension/dist/
 extension/dist-firefox/
@@ -21,6 +24,7 @@ docs/.astro/
 # Paraglide/inlang project state (the settings.json + paraglide.config.mjs in
 # each project.inlang/ are tracked; the generated catalogs under src/**/paraglide/
 # carry their own .gitignore from the compiler).
+paraglide/
 web/project.inlang/cache/
 web/project.inlang/.lix/
 web/project.inlang/.meta.json
