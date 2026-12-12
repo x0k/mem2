@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Alert, Button, createQuery, Panel } from "mem2-ui";
+  import { Alert, Button, Panel } from "mem2-ui";
+  import { createQuery } from "mem2-ui/task.svelte.js";
 
   import { deleteAllDocuments, getHealth, getMe, resetDeferredReviews } from "#lib/api-client.ts";
   import { clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";

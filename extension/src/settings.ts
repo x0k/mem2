@@ -4,6 +4,9 @@
 // functions in adapters/ deliberately do not import anything: they are
 // serialised into the page by chrome.scripting.
 
+import { canonicalize } from "mem2-ui/urlcanon.js";
+
+import { normalizeHostname, parseUrl } from "./serverUrl";
 import type {
   AuthBlock,
   LastCapture,
@@ -16,7 +19,8 @@ import type {
   UrlPatternInput,
   UrlTest,
 } from "./types";
-import { canonicalize } from "./urlcanon";
+
+export { parseUrl };
 
 export const SETTINGS_KEY = "mem2.settings";
 export const LAST_KEY = "mem2.last";
@@ -969,16 +973,6 @@ async function clearAuthBlockIfChanged(key: string, serverUrl: string): Promise<
   }
 }
 
-export function parseUrl(raw: unknown): URL | null {
-  try {
-    const url = new URL(String(raw || ""));
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url;
-  } catch (_) {
-    return null;
-  }
-}
-
 /// Canonical key for page identity and the "already captured" map.
 ///
 /// Uses the shared `urlcanon` crate, so the key this extension sends as
@@ -992,9 +986,7 @@ export function normalizedUrl(raw: unknown): string {
 }
 
 export function isPrivateHost(hostname: string): boolean {
-  const host = String(hostname || "")
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "");
+  const host = normalizeHostname(hostname);
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
     return true;
   }

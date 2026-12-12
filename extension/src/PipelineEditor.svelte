@@ -1,15 +1,10 @@
 <script lang="ts">
-  import {
-    Background,
-    ConnectionMode,
-    Controls,
-    SvelteFlow,
-    type Connection,
-    type Edge,
-  } from "@xyflow/svelte";
+  import { Background, ConnectionMode, Controls, SvelteFlow, type Edge } from "@xyflow/svelte";
   import { Button, IconButton } from "mem2-ui";
+  import { createFlowEditor } from "mem2-ui/flow.js";
 
   import "@xyflow/svelte/style.css";
+  import { fileFromEvent } from "./fileInput";
   import FlowFit from "./FlowFit.svelte";
   import { icons, nodeIcons } from "./icons";
   import { m } from "./paraglide/messages.js";
@@ -83,19 +78,26 @@
     if (relabelled.some((edge, index) => edge !== edges[index])) edges = relabelled;
   });
 
-  function selectNode(id: string | null): void {
-    nodes = nodes.map((node) =>
-      Boolean(node.selected) === (node.id === id) ? node : { ...node, selected: node.id === id },
-    );
-  }
-
-  function updateNode(patch: Partial<PipelineNodeModel>): void {
-    if (!selected || !selectedNode) return;
-    const id = selected.id;
-    // A patch never changes the node's kind; the cast keeps the union member.
-    const updated = { ...selectedNode, ...patch } as PipelineNodeModel;
-    nodes = nodes.map((node) => (node.id === id ? { ...node, data: { node: updated } } : node));
-  }
+  const {
+    selectNode,
+    updateNode,
+    removeSelected,
+    isValidConnection,
+    beforeConnect,
+    addNode: addFlowNode,
+  } = createFlowEditor<PipelineNodeModel, FlowNode>({
+    getNodes: () => nodes,
+    setNodes: (next) => {
+      nodes = next;
+    },
+    getEdges: () => edges,
+    setEdges: (next) => {
+      edges = next;
+    },
+    outputsFor,
+    flowEdgeFor,
+    isPinned: isPinnedNode,
+  });
 
   function updatePatterns(value: string): void {
     updateNode({ patterns: value.split(/\r?\n/).map((line) => line.trim()) });
@@ -112,71 +114,25 @@
   }
 
   function addNode(kind: PipelineNodeModel["kind"]): void {
-    const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
-    const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
-    nodes = [
-      ...nodes.map((entry) => (entry.selected ? { ...entry, selected: false } : entry)),
-      {
-        id: node.id,
-        type: "pipeline",
-        position: node.position,
-        data: { node },
-        selected: true,
+    addFlowNode(
+      (position) => {
+        const node = newNode(kind, position);
+        return {
+          id: node.id,
+          type: "pipeline",
+          position: node.position,
+          data: { node },
+          selected: true,
+        };
       },
-    ];
-    if (addMenu) addMenu.open = false;
-  }
-
-  function removeSelected(): void {
-    const node = selected;
-    if (!node || isPinnedNode(node.data.node)) return;
-    nodes = nodes.filter((entry) => entry.id !== node.id);
-    edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
-  }
-
-  function isValidConnection(connection: Connection | Edge): boolean {
-    if (!connection.source || !connection.target) return false;
-    if (connection.source === connection.target) return false;
-    const source = nodes.find((node) => node.id === connection.source);
-    const target = nodes.find((node) => node.id === connection.target);
-    if (!source || !target) return false;
-    if (target.data.node.kind === "entry") return false;
-    if (!connection.sourceHandle) return false;
-    if (!outputsFor(source.data.node).some((output) => output.id === connection.sourceHandle)) {
-      return false;
-    }
-    return !edges.some(
-      (edge) =>
-        edge.source === connection.source && (edge.sourceHandle || "") === connection.sourceHandle,
-    );
-  }
-
-  // Svelte Flow adds the edge itself before calling `onconnect`, so decorating
-  // or rejecting a connection has to happen in `onbeforeconnect`; adding it in
-  // `onconnect` would store every edge twice.
-  function beforeConnect(connection: Connection): Edge | null {
-    if (!isValidConnection(connection)) return null;
-    const source = connection.source;
-    const target = connection.target;
-    const handle = connection.sourceHandle;
-    if (!source || !target || !handle) return null;
-    const sourceNode = nodes.find((node) => node.id === source);
-    if (!sourceNode) return null;
-    return flowEdgeFor(
-      {
-        id: `${source}-${handle}-${target}`,
-        source,
-        target,
-        sourceHandle: handle,
+      () => {
+        if (addMenu) addMenu.open = false;
       },
-      sourceNode.data.node,
     );
   }
 
   function onRegistryFile(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files && input.files[0];
-    input.value = "";
+    const file = fileFromEvent(event);
     if (file && onuploadregistry) onuploadregistry(file);
   }
 </script>

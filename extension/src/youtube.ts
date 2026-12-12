@@ -22,64 +22,11 @@ export interface YouTubeDocumentInfo {
   error?: string;
 }
 
-const YOUTUBE_HOSTS = new Set([
-  "youtube.com",
-  "www.youtube.com",
-  "m.youtube.com",
-  "music.youtube.com",
-  "youtu.be",
-  "www.youtu.be",
-  "youtube-nocookie.com",
-  "www.youtube-nocookie.com",
-]);
+// URL helpers live in mem2-ui (shared with the web app's seek links);
+// re-exported here so existing extension imports keep working.
+import { canonicalWatchUrl } from "mem2-ui/youtube.js";
 
-function validVideoId(value: unknown): string | null {
-  const id = String(value || "").trim();
-  return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
-}
-
-/// True for any YouTube page, not just a video.
-export function isYouTubeUrl(raw: unknown): boolean {
-  try {
-    const url = new URL(String(raw || ""));
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      YOUTUBE_HOSTS.has(url.hostname.toLowerCase())
-    );
-  } catch (_) {
-    return false;
-  }
-}
-
-/// Extracts the 11-character video id from watch, shorts, live, embed and
-/// youtu.be URLs. Returns null for YouTube home/search/channel pages.
-export function youtubeVideoId(raw: unknown): string | null {
-  let url: URL;
-  try {
-    url = new URL(String(raw || ""));
-  } catch (_) {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-
-  const host = url.hostname.toLowerCase();
-  if (host === "youtu.be" || host === "www.youtu.be") {
-    return validVideoId(url.pathname.split("/").filter(Boolean)[0]);
-  }
-  if (!isYouTubeUrl(url.href)) return null;
-
-  if (url.pathname === "/watch") {
-    return validVideoId(url.searchParams.get("v"));
-  }
-  const match = url.pathname.match(/^\/(shorts|live|embed)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/);
-  return match ? match[2] : null;
-}
-
-/// Canonical watch URL, so youtube.com/watch, youtu.be and /shorts/ for the same
-/// video dedupe to one document on the server.
-export function canonicalWatchUrl(videoId: string): string {
-  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
-}
+export { canonicalWatchUrl, isYouTubeUrl, youtubeVideoId } from "mem2-ui/youtube.js";
 
 export function formatDuration(totalSeconds: unknown): string {
   const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));

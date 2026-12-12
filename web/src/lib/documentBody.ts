@@ -6,6 +6,8 @@
 // headings, and reformats video chapter lists and transcripts. YouTube time
 // marks become links that seek to that second in the video.
 
+import { youtubeVideoId } from "mem2-ui/youtube.js";
+
 import { m } from "./paraglide/messages.js";
 
 export interface Segment {
@@ -42,27 +44,6 @@ const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
 /// gaps between them don't reliably mean a pause.
 const TRANSCRIPT_MAX_CHARS = 500;
 const TRANSCRIPT_PARAGRAPH_SECONDS = 60;
-
-/// The YouTube video id, or null for other URLs and non-YouTube hosts.
-export function youtubeVideoId(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.replace(/^(www|m|music)\./, "");
-    if (host === "youtu.be") {
-      return parsed.pathname.split("/").filter(Boolean)[0] ?? null;
-    }
-    if (host === "youtube.com") {
-      const id = parsed.searchParams.get("v");
-      if (id) return id;
-      const path = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/?#]+)/);
-      if (path) return path[1];
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
 
 function secondsOf(timecode: string): number | null {
   const parts = timecode.split(":").map(Number);

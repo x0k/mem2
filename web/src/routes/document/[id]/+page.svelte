@@ -2,21 +2,20 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Badge, Button, createQuery, createTask, Panel, PanelHead } from "mem2-ui";
+  import { Alert, Badge, Button, DocumentCard, Panel, PanelHead } from "mem2-ui";
+  import { categoryIcon } from "mem2-ui/category-icons.js";
+  import { firstMatchRange } from "mem2-ui/highlight.js";
+  import { sourceIcon } from "mem2-ui/source-icons.js";
+  import { createQuery, createTask } from "mem2-ui/task.svelte.js";
   import Globe from "~icons/lucide/globe";
   import Layers from "~icons/lucide/layers";
-  import Shapes from "~icons/lucide/shapes";
-  import Tags from "~icons/lucide/tags";
 
   import { deleteDocument, getDocument, getRelatedDocuments } from "#lib/api-client.ts";
   import { failureText, isUnauthorized } from "#lib/api.ts";
-  import { hitCard } from "#lib/cards.ts";
-  import { categoryIcons } from "#lib/category-icons.ts";
+  import { hitCard, toDocumentCardData, webDocumentCardLabels } from "#lib/cards.ts";
   import DocumentBody from "#lib/components/DocumentBody.svelte";
-  import MemoryCard from "#lib/components/MemoryCard.svelte";
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { formatDateTime } from "#lib/format.ts";
-  import { firstMatchRange } from "#lib/highlight.ts";
   import { ExternalLink } from "#lib/icons.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { getLocale } from "#lib/paraglide/runtime.js";
@@ -97,6 +96,7 @@
 {:else if loading && !doc}
   <p class="text-muted text-sm">{m.list_loading()}</p>
 {:else if doc}
+  {@const DocSourceIcon = sourceIcon(doc.source_type)}
   <Panel>
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
@@ -104,7 +104,7 @@
           {doc.title || doc.url || doc.id}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge><Shapes class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
+          <Badge><DocSourceIcon class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
           <Badge
             variant="custom"
             class={tier.badge}
@@ -120,7 +120,7 @@
             <Badge><Globe class="size-3.5" aria-hidden="true" />{doc.domain}</Badge>
           {/if}
           {#each doc.categories ?? [] as category (category.kind)}
-            {const CategoryIcon = $derived(categoryIcons[category.kind] ?? Tags)}
+            {const CategoryIcon = $derived(categoryIcon(category.kind))}
             <Badge title={category.kind}
               ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
             >
@@ -200,7 +200,11 @@
       />
       <div class="mt-3 space-y-3">
         {#each related as hit (hit.document_id)}
-          <MemoryCard item={hitCard(hit)} />
+          <DocumentCard
+            {...toDocumentCardData(hitCard(hit))}
+            labels={webDocumentCardLabels}
+            formatDate={formatDateTime}
+          />
         {/each}
       </div>
     </section>

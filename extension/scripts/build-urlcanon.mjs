@@ -1,9 +1,12 @@
-// Compiles the shared `urlcanon` crate to WebAssembly and copies the module into
-// `extension/src/`, where `urlcanon.ts` imports it with Vite's `?inline` query.
+// Compiles the shared `urlcanon` crate to WebAssembly and copies the module
+// into `ui/src/lib/`, where the shared `mem2-ui/urlcanon.js` loader imports
+// it with Vite's `?inline` query.
 //
-// The module is generated, not committed: `scripts/build.mjs` calls
-// `buildUrlcanon` before bundling, so a normal build, `dev` and the release
-// always compile the crate in the working tree. To rebuild it by itself:
+// The generated module is committed there (the web app consumes it with no
+// Rust toolchain), but this build still recompiles it in place before
+// bundling, so the extension always ships the current crate — and a crate
+// change shows up as a dirty `ui/src/lib/urlcanon.wasm` to commit. To rebuild
+// it by itself:
 //
 //   pnpm --filter mem2-extension run urlcanon:build
 //
@@ -23,7 +26,7 @@ import { fileURLToPath } from "node:url";
 const extension = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(extension, "..");
 const built = resolve(root, "target/wasm32-unknown-unknown/wasm/urlcanon.wasm");
-const generated = resolve(extension, "src/urlcanon.wasm");
+const generated = resolve(root, "ui/src/lib/urlcanon.wasm");
 
 export function buildUrlcanon() {
   // rustc names the wasm linker `lld` by default; every lld package also ships

@@ -9,6 +9,7 @@
   } from "mem2-ui";
   import { onMount } from "svelte";
 
+  import { errorText } from "./errors";
   import { icons } from "./icons";
   import { m } from "./paraglide/messages.js";
   import { getLocale } from "./paraglide/runtime.js";
@@ -359,7 +360,7 @@
         // The capture succeeded; a failure to refresh the summary is harmless.
       }
     } catch (error) {
-      setResult(String((error as Error).message || error), "err");
+      setResult(errorText(error), "err");
     } finally {
       busy = false;
     }
@@ -373,7 +374,7 @@
       await send({ type: "highlight", tabId: id });
       window.close();
     } catch (error) {
-      setResult(String((error as Error).message || error), "err");
+      setResult(errorText(error), "err");
       busy = false;
     }
   }
@@ -409,7 +410,7 @@
         );
       }
     } catch (error) {
-      setResult(String((error as Error).message || error), "err");
+      setResult(errorText(error), "err");
     } finally {
       busy = false;
     }
@@ -441,7 +442,7 @@
         }
       }
     } catch (error) {
-      setResult(String((error as Error).message || error), "err");
+      setResult(errorText(error), "err");
     } finally {
       busy = false;
     }
@@ -463,7 +464,7 @@
     try {
       status = await send({ type: "status" });
     } catch (error) {
-      setStatus(String((error as Error).message || error), "err");
+      setStatus(errorText(error), "err");
       return;
     }
 
@@ -493,14 +494,14 @@
       renderPreview(response.preview);
     } catch (error) {
       setStatus(m.popup_page_cannot_be_read(), "err");
-      setResult(String((error as Error).message || error), "err");
+      setResult(errorText(error), "err");
       renderLast(status.last);
     }
   }
 
   onMount(() => {
     init().catch((error) => {
-      setStatus(String((error as Error).message || error), "err");
+      setStatus(errorText(error), "err");
     });
   });
 </script>

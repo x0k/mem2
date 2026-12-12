@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { Alert, Button, createTask, Panel } from "mem2-ui";
+  import { Alert, Button, Panel } from "mem2-ui";
+  import { createTask } from "mem2-ui/task.svelte.js";
+  import { canonicalize } from "mem2-ui/urlcanon.js";
 
   import { m } from "#lib/paraglide/messages.js";
 
@@ -37,11 +39,13 @@
       error = m.capture_empty_error();
       return;
     }
+    const trimmedUrl = url.trim();
     const payload: CaptureInput = {
       body,
       source_type: captureType,
       title: title.trim() || undefined,
-      url: url.trim() || undefined,
+      url: trimmedUrl || undefined,
+      external_id: trimmedUrl ? (canonicalize(trimmedUrl) ?? trimmedUrl) : undefined,
     };
     captureTask.run(payload);
   }

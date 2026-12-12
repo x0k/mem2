@@ -3,6 +3,7 @@
   import { Button, LanguageToggle, Tabs, ThemeToggle, Toast } from "mem2-ui";
   import { onMount } from "svelte";
 
+  import { errorText } from "./errors";
   import { icons, type UiIcon } from "./icons";
   import { mem2Health, mem2Me } from "./mem2-client";
   import AboutPanel from "./options/AboutPanel.svelte";
@@ -18,6 +19,7 @@
     type FlowNode,
   } from "./pipeline-ui";
   import { MAX_REGISTRY_BYTES, readRegistries, registryFromFile, saveRegistries } from "./policy";
+  import { isLoopbackHost, parseServerOrigin } from "./serverUrl";
   import {
     DEFAULT_SETTINGS,
     defaultPipeline,
@@ -83,8 +85,7 @@
       return "";
     }
     if (url.protocol !== "http:") return "";
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "";
+    if (isLoopbackHost(url.hostname)) return "";
     return m.options_insecure_hint();
   });
   // The graph is the source of truth while it is being edited: SvelteFlow
@@ -193,7 +194,7 @@
   }
 
   function handleError(error: unknown): void {
-    setStatus(String((error as Error).message || error), "err");
+    setStatus(errorText(error), "err");
   }
 
   function guard(task: () => Promise<void> | void): void {
@@ -202,25 +203,23 @@
 
   /// Parses and normalises the entered URL. mem2 serves its API at the root, so
   /// a path prefix is rejected rather than silently producing /base/capture.
+  /// Parsing is delegated to `parseServerOrigin`; this wrapper maps its
+  /// problem kinds to the localized messages shown here.
   function parseServer(): string {
-    const raw = server.trim().replace(/\/+$/, "");
-    if (!raw) throw new Error(m.options_enter_server_url());
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch (error) {
-      throw new Error(m.options_invalid_url(), { cause: error });
+    const result = parseServerOrigin(server);
+    if ("origin" in result) return result.origin;
+    switch (result.problem) {
+      case "empty":
+        throw new Error(m.options_enter_server_url());
+      case "invalid":
+        throw new Error(m.options_invalid_url(), { cause: result.cause });
+      case "scheme":
+        throw new Error(m.options_server_url_scheme());
+      case "base-only":
+        throw new Error(m.options_server_url_base_only());
+      case "origin-only":
+        throw new Error(m.options_server_url_origin_only());
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new Error(m.options_server_url_scheme());
-    }
-    if (url.username || url.password || url.search || url.hash) {
-      throw new Error(m.options_server_url_base_only());
-    }
-    if (url.pathname !== "/" && url.pathname !== "") {
-      throw new Error(m.options_server_url_origin_only());
-    }
-    return url.origin;
   }
 
   function numberField(
@@ -372,7 +371,7 @@
         await autoPushSettings();
       } catch (error) {
         syncError = m.options_settings_sync_failed({
-          error: String((error as Error).message || error),
+          error: errorText(error),
         });
       }
     }
@@ -461,11 +460,11 @@
       testResult = {
         ok: false,
         title: m.options_connection_failed(),
-        detail: String((error as Error).message || error),
+        detail: errorText(error),
       };
       setStatus(
         m.options_connection_check_failed({
-          error: String((error as Error).message || error),
+          error: errorText(error),
         }),
         "err",
       );
@@ -563,7 +562,7 @@
     } catch (error) {
       throw new Error(
         m.options_backup_pipeline_invalid({
-          error: String((error as Error).message || error),
+          error: errorText(error),
         }),
         {
           cause: error,

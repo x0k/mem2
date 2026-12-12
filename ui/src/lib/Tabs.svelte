@@ -1,6 +1,7 @@
 <script lang="ts" generics="V extends string">
   import type { Snippet } from "svelte";
 
+  import { firstEnabledIndex, lastEnabledIndex, nextEnabledIndex } from "./rovingTabindex";
   import type { UiIcon } from "./types";
 
   // Labelled tab strip (APG tabs pattern, automatic activation): a
@@ -58,16 +59,16 @@
     let targetIndex: number;
     switch (event.key) {
       case "ArrowRight":
-        targetIndex = (index + 1) % options.length;
+        targetIndex = nextEnabledIndex(options.length, index, 1, () => false);
         break;
       case "ArrowLeft":
-        targetIndex = (index - 1 + options.length) % options.length;
+        targetIndex = nextEnabledIndex(options.length, index, -1, () => false);
         break;
       case "Home":
-        targetIndex = 0;
+        targetIndex = firstEnabledIndex(options.length, () => false);
         break;
       case "End":
-        targetIndex = options.length - 1;
+        targetIndex = lastEnabledIndex(options.length, () => false);
         break;
       default:
         return;

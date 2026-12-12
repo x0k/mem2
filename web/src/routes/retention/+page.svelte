@@ -2,6 +2,7 @@
   import { beforeNavigate, goto } from "$app/navigation";
   import type { Edge } from "@xyflow/svelte";
   import { Alert, Button, Panel } from "mem2-ui";
+  import { createFlowEditor } from "mem2-ui/flow.js";
   import { onMount } from "svelte";
 
   import { getConsolidation, putConsolidation, resetConsolidation } from "#lib/api-client.ts";
@@ -12,10 +13,12 @@
     NODE_GROUPS,
     canonicalPolicy,
     defaultPolicy,
+    flowEdgeFor,
     flowFromPolicy,
     kindLabel,
     newNode,
     normalisePolicy,
+    outputsFor,
     policyFromFlow,
     validatePolicy,
     type FlowNode,
@@ -46,22 +49,36 @@
   let actionError = $state("");
   let status = $state("");
   let menuOpen = $state(false);
+  const { addNode: addFlowNode } = createFlowEditor<PolicyNode, FlowNode>({
+    getNodes: () => nodes,
+    setNodes: (next) => {
+      nodes = next;
+    },
+    getEdges: () => edges,
+    setEdges: (next) => {
+      edges = next;
+    },
+    outputsFor,
+    flowEdgeFor,
+    isPinned: (node) => node.kind === "entry",
+  });
   function addNode(kind: PolicyNode["kind"]): void {
-    const selected = nodes.find((node) => node.selected);
-    const base = selected?.position || nodes[nodes.length - 1]?.position || { x: 0, y: 120 };
-    const node = newNode(kind, { x: base.x + 280, y: base.y + 140 });
-    nodes = [
-      ...nodes.map((entry) => (entry.selected ? { ...entry, selected: false } : entry)),
-      {
-        id: node.id,
-        type: "policy",
-        position: node.position,
-        ariaLabel: kindLabel(kind),
-        data: { node },
-        selected: true,
+    addFlowNode(
+      (position) => {
+        const node = newNode(kind, position);
+        return {
+          id: node.id,
+          type: "policy",
+          position: node.position,
+          ariaLabel: kindLabel(kind),
+          data: { node },
+          selected: true,
+        };
       },
-    ];
-    if (menuOpen) menuOpen = false;
+      () => {
+        menuOpen = false;
+      },
+    );
   }
   function apply(policy: Policy): void {
     const flow = flowFromPolicy(policy);

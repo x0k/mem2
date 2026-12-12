@@ -4,7 +4,8 @@
 // `pipeline.ts`, not this file, so the SvelteFlow dependency never reaches the
 // MV3 bundle.
 
-import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
+import type { Edge, Node } from "@xyflow/svelte";
+import { cleanStringList, decorateFlowEdge } from "mem2-ui/flow.js";
 
 import { m } from "./paraglide/messages.js";
 import {
@@ -196,28 +197,13 @@ export function flowFromPipeline(pipeline: Pipeline): {
   };
 }
 
-// Colours are theme tokens, not hexes: the pastel dark-mode values would
-// vanish on the light canvas, while the tokens carry a light variant.
-function edgeStyle(handle: string): string {
-  if (handle === "else" || handle === "fail" || handle === "skip") return "stroke:var(--mem2-warn)";
-  if (handle === "match" || handle === "keep" || handle === "pass") return "stroke:var(--mem2-ok)";
-  if (handle === "unsure") return "stroke:#8b5cf6";
-  return "stroke:var(--mem2-accent)";
-}
-
 /** Converts one stored edge to SvelteFlow, with a readable label and colour. */
 export function flowEdgeFor(edge: PipelineEdge, source?: PipelineNode): Edge {
-  const handle = edge.sourceHandle || "";
-  return {
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    sourceHandle: handle || null,
-    label: source ? handleLabel(source, handle) : handle || undefined,
-    labelStyle: "fill:var(--mem2-muted);font-size:10px;font-weight:600",
-    style: edgeStyle(handle),
-    markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
-  };
+  return decorateFlowEdge(edge, source ? handleLabel(source, edge.sourceHandle || "") : undefined, {
+    ok: ["match", "keep", "pass"],
+    warn: ["else", "fail", "skip"],
+    unsure: "unsure",
+  });
 }
 
 export function pipelineFromFlow(nodes: FlowNode[], edges: Edge[]): Pipeline {
@@ -267,7 +253,7 @@ export function normalisePipeline(pipeline: Pipeline): Pipeline {
     ...pipeline,
     nodes: pipeline.nodes.map((node) => {
       if (node.kind === "url") {
-        return { ...node, patterns: cleanList(node.patterns) };
+        return { ...node, patterns: cleanStringList(node.patterns) };
       }
       if (node.kind === "skip") {
         return { ...node, reason: String(node.reason || "").trim() };
@@ -326,8 +312,4 @@ export function canonicalPipeline(pipeline: Pipeline): string {
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return JSON.stringify({ nodes, edges });
-}
-
-function cleanList(value: string[]): string[] {
-  return [...new Set(value.map((entry) => String(entry).trim()).filter(Boolean))];
 }

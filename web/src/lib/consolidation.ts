@@ -6,6 +6,7 @@
 // Types only: this module is imported by unit tests and by the server-side
 // validation mirror, so it must not pull the SvelteFlow runtime into Node.
 import type { Edge, Node } from "@xyflow/svelte";
+import { cleanStringList, decorateFlowEdge } from "mem2-ui/flow.js";
 
 import { m } from "#lib/paraglide/messages.js";
 
@@ -336,7 +337,7 @@ export function nodeSummary(node: PolicyNode): string {
     case "entry":
       return m.policy_summary_entry();
     case "domain": {
-      const domains = cleanList(node.domains ?? []).map((domain) =>
+      const domains = cleanStringList(node.domains ?? []).map((domain) =>
         domain.replace(/^\./, "").toLowerCase(),
       );
       if (!domains.length) return m.policy_summary_no_domains();
@@ -344,17 +345,17 @@ export function nodeSummary(node: PolicyNode): string {
       return `${domains[0]} +${domains.length - 1}`;
     }
     case "url": {
-      const paths = cleanList(node.paths ?? []);
+      const paths = cleanStringList(node.paths ?? []);
       if (!paths.length) return m.policy_summary_no_url_parts();
       if (paths.length === 1) return paths[0];
       return `${paths[0]} +${paths.length - 1}`;
     }
     case "source": {
-      const types = cleanList(node.sourceTypes ?? []);
+      const types = cleanStringList(node.sourceTypes ?? []);
       return types.length ? types.join(", ") : m.policy_summary_no_source_types();
     }
     case "category": {
-      const labels = cleanList(node.categoryLabels ?? []);
+      const labels = cleanStringList(node.categoryLabels ?? []);
       const kind = (node.categoryKind ?? "durability").trim().toLowerCase();
       if (!labels.length) return m.policy_summary_no_category_labels({ kind });
       return `${kind}: ${labels[0]}${labels.length > 1 ? ` +${labels.length - 1}` : ""}`;
@@ -696,10 +697,6 @@ function randomId(): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function cleanList(values: string[]): string[] {
-  return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
-}
-
 /** Drops empties and duplicates after the caller normalises each value. */
 function distinct(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
@@ -928,27 +925,11 @@ export function flowFromPolicy(policy: Policy): { nodes: FlowNode[]; edges: Edge
 }
 
 export function flowEdgeFor(edge: PolicyEdge, source?: PolicyNode): Edge {
-  const handle = edge.sourceHandle ?? "";
-  return {
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    sourceHandle: handle || null,
-    label: source ? handleLabel(source, handle) : handle || undefined,
-    labelStyle: "fill:var(--mem2-muted);font-size:10px;font-weight:600",
-    style: edgeStyle(handle),
-    // `MarkerType.ArrowClosed`; the literal avoids a runtime import.
-    markerEnd: { type: "arrowclosed", width: 14, height: 14 },
-  };
-}
-
-// Colours are theme tokens, not hexes: the pastel dark-mode values would
-// vanish on the light canvas, while the tokens carry a light variant.
-function edgeStyle(handle: string): string {
-  if (handle === MATCH || handle === KEEP) return "stroke:var(--mem2-ok)";
-  if (handle === ELSE || handle === DEMOTE) return "stroke:var(--mem2-warn)";
-  if (handle === UNSURE) return "stroke:#8b5cf6";
-  return "stroke:var(--mem2-accent)";
+  return decorateFlowEdge(edge, source ? handleLabel(source, edge.sourceHandle ?? "") : undefined, {
+    ok: [MATCH, KEEP],
+    warn: [ELSE, DEMOTE],
+    unsure: UNSURE,
+  });
 }
 
 export function policyFromFlow(nodes: FlowNode[], edges: Edge[]): Policy {

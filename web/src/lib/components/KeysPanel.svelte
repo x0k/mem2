@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Alert, Badge, Button, createQuery, createTask, Panel } from "mem2-ui";
+  import { Alert, Badge, Button, Panel } from "mem2-ui";
+  import { createQuery, createTask } from "mem2-ui/task.svelte.js";
 
   import { m } from "#lib/paraglide/messages.js";
 

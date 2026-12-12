@@ -1,6 +1,7 @@
+import { youtubeVideoId } from "mem2-ui/youtube.js";
 import { describe, expect, it } from "vitest";
 
-import { parseDocumentBody, youtubeVideoId, type BodyBlock, type Segment } from "./documentBody";
+import { parseDocumentBody, type BodyBlock, type Segment } from "./documentBody";
 
 const VIDEO_URL = "https://www.youtube.com/watch?v=9uJ6dYq9Jyw";
 
@@ -53,18 +54,23 @@ describe("youtubeVideoId", () => {
     ["https://www.youtube.com/watch?v=9uJ6dYq9Jyw&t=30", "9uJ6dYq9Jyw"],
     ["https://youtu.be/9uJ6dYq9Jyw?t=4", "9uJ6dYq9Jyw"],
     ["https://www.youtube.com/shorts/abc_DEF-123", "abc_DEF-123"],
-    ["https://www.youtube.com/embed/abc123", "abc123"],
-    ["https://www.youtube.com/live/abc123?feature=share", "abc123"],
-    ["https://music.youtube.com/watch?v=abc123", "abc123"],
-    ["https://m.youtube.com/watch?v=abc123", "abc123"],
+    ["https://www.youtube.com/embed/abc12345678", "abc12345678"],
+    ["https://www.youtube.com/live/abc12345678?feature=share", "abc12345678"],
+    ["https://music.youtube.com/watch?v=abc12345678", "abc12345678"],
+    ["https://m.youtube.com/watch?v=abc12345678", "abc12345678"],
+    ["https://www.youtube-nocookie.com/embed/abc12345678", "abc12345678"],
+    ["https://www.youtu.be/abc12345678", "abc12345678"],
   ])("reads %s", (url, expected) => {
     expect(youtubeVideoId(url)).toBe(expected);
   });
 
   it.each([
-    "https://example.com/watch?v=abc123",
+    "https://example.com/watch?v=abc12345678",
     "https://www.youtube.com/watch",
+    "https://www.youtube.com/watch?v=abc123",
     "https://youtu.be/",
+    "https://youtu.be/abc123",
+    "https://www.youtube.com/feed?v=abc12345678",
     "not a url",
     "",
     null,

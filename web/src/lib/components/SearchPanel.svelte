@@ -1,13 +1,6 @@
 <script lang="ts">
-  import {
-    createQuery,
-    debounce,
-    Field,
-    IconButton,
-    Panel,
-    PanelHead,
-    SegmentedControl,
-  } from "mem2-ui";
+  import { Field, IconButton, Panel, PanelHead, SegmentedControl } from "mem2-ui";
+  import { createQuery, debounce } from "mem2-ui/task.svelte.js";
   import Blend from "~icons/lucide/blend";
   import Columns2 from "~icons/lucide/columns-2";
   import Power from "~icons/lucide/power";

@@ -23,6 +23,42 @@
       "types": "./dist/theme.svelte.d.ts",
       "default": "./dist/theme.svelte.js"
     },
+    "./flow.js": {
+      "types": "./dist/flow.d.ts",
+      "default": "./dist/flow.js"
+    },
+    "./category-icons.js": {
+      "types": "./dist/category-icons.d.ts",
+      "default": "./dist/category-icons.js"
+    },
+    "./source-icons.js": {
+      "types": "./dist/source-icons.d.ts",
+      "default": "./dist/source-icons.js"
+    },
+    "./task.svelte.js": {
+      "types": "./dist/task.svelte.d.ts",
+      "default": "./dist/task.svelte.js"
+    },
+    "./types.js": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./youtube.js": {
+      "types": "./dist/youtube.d.ts",
+      "default": "./dist/youtube.js"
+    },
+    "./urlcanon.js": {
+      "types": "./dist/urlcanon.d.ts",
+      "default": "./dist/urlcanon.js"
+    },
+    "./highlight.js": {
+      "types": "./dist/highlight.d.ts",
+      "default": "./dist/highlight.js"
+    },
+    "./format.js": {
+      "types": "./dist/format.d.ts",
+      "default": "./dist/format.js"
+    },
     "./locale.js": {
       "types": "./dist/locale.d.ts",
       "default": "./dist/locale.js"
@@ -43,6 +79,7 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "eslint . --max-warnings=0",
+    "urlcanon:build": "node scripts/build-urlcanon.mjs",
     "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run package"
   },
   "devDependencies": {

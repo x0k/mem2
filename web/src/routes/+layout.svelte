@@ -1,7 +1,9 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { LanguageToggle, ThemeToggle, localeManager, themeManager } from "mem2-ui";
+  import { LanguageToggle, ThemeToggle } from "mem2-ui";
+  import { localeManager } from "mem2-ui/locale.svelte.js";
+  import { themeManager } from "mem2-ui/theme.svelte.js";
 
   import ConfirmDialog from "#lib/ConfirmDialog.svelte";
   import { localeAdapter } from "#lib/locale.ts";
