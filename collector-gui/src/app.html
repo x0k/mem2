@@ -15,6 +15,21 @@
       } catch {
         document.documentElement.dataset.theme = "system";
       }
+      // Stamp the language before first paint, mirroring the Paraglide
+      // strategy chain (project.inlang/paraglide.config.mjs): the stored
+      // PARAGLIDE_LOCALE localStorage value, then the webview's first
+      // supported preferred language. The layout re-stamps from
+      // getLocale() once the app boots.
+      try {
+        var locale = window.localStorage.getItem("PARAGLIDE_LOCALE");
+        if (locale !== "en" && locale !== "ru") {
+          var languages = window.navigator.languages || [window.navigator.language || ""];
+          locale = languages.some((tag) => tag.toLowerCase().startsWith("ru")) ? "ru" : "en";
+        }
+        document.documentElement.lang = locale;
+      } catch {
+        document.documentElement.lang = "en";
+      }
     </script>
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
     <title>mem2</title>

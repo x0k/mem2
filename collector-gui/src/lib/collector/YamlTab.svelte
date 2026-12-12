@@ -16,6 +16,7 @@
 
   import BusyLabel from "#lib/collector/BusyLabel.svelte";
   import { flattenSchema, isSchemaNode, type SchemaEntry } from "#lib/collector/schemaReference";
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
   import { configSchema } from "#lib/tauri";
 
@@ -221,7 +222,7 @@
                     from: node.from,
                     to: node.to,
                     severity: "error",
-                    message: "YAML syntax error",
+                    message: m.yaml_syntax_error(),
                   });
                 }
               },
@@ -277,11 +278,12 @@
 {#if !app.config}
   <Panel>
     {#if app.loadFailed}
-      <p class="text-err text-sm">Couldn't load the configuration.</p>
-      <Button class="mt-2" onclick={() => app.retryLoad()}>Retry</Button>
+      <p class="text-err text-sm">{m.yaml_config_load_failed()}</p>
+      <Button class="mt-2" onclick={() => app.retryLoad()}>{m.yaml_retry()}</Button>
     {:else}
       <p class="text-muted flex items-center gap-2 text-sm">
-        <Spinner /> Loading configuration…
+        <Spinner />
+        {m.yaml_loading_configuration()}
       </p>
     {/if}
   </Panel>
@@ -290,9 +292,7 @@
     <Panel title="mem2-collect.yaml" class="flex min-h-0 min-w-[380px] flex-1 flex-col">
       <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         <p class="text-muted text-xs">
-          For experts: the whole settings file in one place. Most changes are easier in Sources and
-          Settings. Saving here keeps your comments; saving from forms rewrites the file and drops
-          comments.
+          {m.yaml_hint()}
         </p>
         <div
           {@attach editorAttachment}
@@ -301,22 +301,22 @@
         ></div>
         <div class="flex flex-wrap items-center gap-2">
           <Button variant="primary" disabled={app.busy !== null} onclick={handleSave}>
-            Save file
+            {m.yaml_save_file()}
           </Button>
           {#if confirmReload && isYamlDirty()}
             <Button
               variant="danger-ghost"
               disabled={app.busy !== null}
-              onclick={confirmReloadDiscard}>Discard unsaved changes?</Button
+              onclick={confirmReloadDiscard}>{m.yaml_discard_unsaved_changes()}</Button
             >
             <Button
               variant="ghost"
               disabled={app.busy !== null}
-              onclick={() => (confirmReload = false)}>Keep editing</Button
+              onclick={() => (confirmReload = false)}>{m.yaml_keep_editing()}</Button
             >
           {:else}
             <Button disabled={app.busy !== null} onclick={handleReloadClick}
-              >Reload from disk</Button
+              >{m.yaml_reload_from_disk()}</Button
             >
           {/if}
           <Button
@@ -326,16 +326,16 @@
             onclick={() => void copyYaml()}
           >
             {#if copied}
-              <Check class="size-4 shrink-0" aria-hidden="true" />Copied{:else}<Copy
+              <Check class="size-4 shrink-0" aria-hidden="true" />{m.yaml_copied()}{:else}<Copy
                 class="size-4 shrink-0"
                 aria-hidden="true"
-              />Copy{/if}
+              />{m.yaml_copy()}{/if}
           </Button>
           <Button variant="ghost" size="sm" disabled={app.busy !== null} onclick={downloadYaml}>
-            <Download class="size-4 shrink-0" aria-hidden="true" />Download
+            <Download class="size-4 shrink-0" aria-hidden="true" />{m.yaml_download()}
           </Button>
           {#if isYamlDirty()}
-            <span class="text-muted text-xs">Unsaved changes</span>
+            <span class="text-muted text-xs">{m.yaml_unsaved_changes()}</span>
           {/if}
           <BusyLabel />
         </div>
@@ -343,35 +343,38 @@
     </Panel>
 
     <Panel
-      title="Config reference"
-      description="Every setting in mem2-collect.yaml, in plain words."
+      title={m.yaml_schema_reference_title()}
+      description={m.yaml_schema_reference_description()}
       class="flex min-h-0 min-w-72 flex-1 flex-col"
     >
       {#if schemaLoading}
         <p class="text-muted flex items-center gap-2 text-sm">
-          <Spinner /> Loading…
+          <Spinner />
+          {m.yaml_loading()}
         </p>
       {:else if schemaFailed || !schemaRoot}
-        <p class="text-muted text-sm">Couldn't load the schema reference.</p>
-        <Button variant="secondary" size="sm" class="mt-2" onclick={retrySchema}>Retry</Button>
+        <p class="text-muted text-sm">{m.yaml_schema_load_failed()}</p>
+        <Button variant="secondary" size="sm" class="mt-2" onclick={retrySchema}
+          >{m.yaml_retry()}</Button
+        >
       {:else}
         <div class="flex min-h-0 flex-1 flex-col">
           <input
             type="search"
             class="field mb-2 w-full shrink-0"
-            placeholder="Find a setting…"
-            aria-label="Find a setting"
+            placeholder={m.yaml_schema_search_placeholder()}
+            aria-label={m.yaml_schema_search_aria_label()}
             bind:value={schemaFilter}
           />
           <div class="min-h-0 flex-1 overflow-y-auto">
             {#if filteredSchemaEntries.length === 0}
-              <p class="text-muted text-sm">No settings match.</p>
+              <p class="text-muted text-sm">{m.yaml_schema_no_matches()}</p>
             {:else}
               {#each filteredSchemaEntries as entry (entry.path)}
                 <button
                   type="button"
                   class="group hover:bg-panel-2/60 w-full rounded px-1.5 py-1 text-left"
-                  title={`Copy "${entry.path}"`}
+                  title={m.yaml_schema_copy_path_title({ path: entry.path })}
                   onclick={() => void copyEntryPath(entry.path)}
                 >
                   <span class="block" style={`padding-left: ${entry.depth * 12}px`}>
@@ -382,7 +385,7 @@
                         aria-live="polite"
                       >
                         {#if copiedPath === entry.path}
-                          <Check class="size-3.5" aria-hidden="true" />Copied
+                          <Check class="size-3.5" aria-hidden="true" />{m.yaml_copied()}
                         {:else}
                           <Copy
                             class="size-3.5 opacity-0 transition-opacity group-focus-within:opacity-70 group-hover:opacity-70"
@@ -394,7 +397,7 @@
                         <span class="text-muted text-xs">{entry.typeLabel}</span>
                       {/if}
                       {#if entry.required}
-                        <span class="text-muted text-[10px]">required</span>
+                        <span class="text-muted text-[10px]">{m.yaml_schema_required()}</span>
                       {/if}
                       {#if copiedPath === entry.path}
                         <Check class="text-accent size-3.5 shrink-0" aria-hidden="true" />

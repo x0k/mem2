@@ -1,3 +1,4 @@
+import { m } from "#lib/paraglide/messages.js";
 import type { ToolsConfig } from "#lib/tauri";
 
 // External-tool readiness for capture formats, mirroring the backend
@@ -15,9 +16,7 @@ export interface ToolReadiness {
 /// blank/valid. Names follow the usual `[A-Za-z_][A-Za-z0-9_]*` shape.
 export function envVarNameError(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
-    ? undefined
-    : "Must be an env var name (letters, digits, underscore)";
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? undefined : m.sources_env_var_name_error();
 }
 
 /// The Settings command field that unblocks video capture: subtitle

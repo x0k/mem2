@@ -21,12 +21,15 @@
 
   import { gotoAddSource } from "#lib/collector/tab";
   import {
-    documentCardLabels,
+    buildDocumentCardLabels,
+    categoryKindLabel,
     documentToCard,
     hasLocalCollectedSource,
     hitToCard,
+    sourceTypeLabel,
     type DocumentCardData,
   } from "#lib/documentCard";
+  import { m } from "#lib/paraglide/messages.js";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientListCategories,
@@ -42,16 +45,17 @@
   const PAGE_SIZE = 20;
 
   type SearchMode = "hybrid" | "text" | "semantic";
-  const SEARCH_MODES: { value: SearchMode; label: string; icon: UiIcon }[] = [
-    { value: "hybrid", label: "Best match", icon: Blend },
-    { value: "text", label: "Exact words", icon: Type },
-    { value: "semantic", label: "By meaning", icon: Sparkles },
+  // Label fns are invoked in the template so they re-evaluate on a locale flip.
+  const SEARCH_MODES: { value: SearchMode; label: () => string; icon: UiIcon }[] = [
+    { value: "hybrid", label: () => m.search_mode_best_match(), icon: Blend },
+    { value: "text", label: () => m.search_mode_exact_words(), icon: Type },
+    { value: "semantic", label: () => m.search_mode_by_meaning(), icon: Sparkles },
   ];
 
-  const CATEGORY_KIND_DEFS: { kind: CategoryKind; label: string }[] = [
-    { kind: "topic", label: "Topic" },
-    { kind: "durability", label: "Durability" },
-    { kind: "language", label: "Language" },
+  const CATEGORY_KIND_DEFS: { kind: CategoryKind }[] = [
+    { kind: "topic" },
+    { kind: "durability" },
+    { kind: "language" },
   ];
 
   let q = $state("");
@@ -236,7 +240,8 @@
   const usedCategories = $derived(categoriesQuery.current?.categories ?? []);
   const categoryGroups = $derived.by(() => {
     const known = CATEGORY_KIND_DEFS.map((def) => ({
-      ...def,
+      kind: def.kind,
+      label: categoryKindLabel(def.kind),
       items: usedCategories.filter((entry) => entry.kind === def.kind),
     })).filter((group) => group.items.length > 0);
     const knownKinds = CATEGORY_KIND_DEFS.map((def) => def.kind as string);
@@ -313,18 +318,19 @@
   const searchSummary = $derived.by(() => {
     if (!searching || !lastPage || typeof lastPage.total !== "number") return "";
     const degradedNote = lastPage.degraded
-      ? ` · degraded${lastPage.notes.length > 0 ? `: ${lastPage.notes.join("; ")}` : ""}`
+      ? lastPage.notes.length > 0
+        ? m.search_summary_degraded_notes({ notes: lastPage.notes.join("; ") })
+        : m.search_summary_degraded()
       : "";
-    const took = typeof lastPage.tookMs === "number" ? ` · took ${lastPage.tookMs} ms` : "";
-    return `${lastPage.total} result${lastPage.total === 1 ? "" : "s"}${took}${degradedNote}`;
+    const took =
+      typeof lastPage.tookMs === "number" ? m.search_took_ms({ tookMs: lastPage.tookMs }) : "";
+    return `${m.search_results_summary({ count: lastPage.total })}${took}${degradedNote}`;
   });
   const searchNotes = $derived(
     searching && lastPage && !lastPage.degraded ? (lastPage.notes ?? []) : [],
   );
   const emptyText = $derived(
-    searching || filtering
-      ? "No memories match. Clear the filters or try different words."
-      : "No memories yet.",
+    searching || filtering ? m.search_empty_no_match() : m.search_empty_no_memories(),
   );
   const showEmpty = $derived(
     app.connectionReady &&
@@ -372,27 +378,28 @@
   <Panel class="shrink-0">
     <form class="space-y-4" onsubmit={(event) => event.preventDefault()}>
       <div class="flex flex-wrap items-start gap-2">
-        <Field label="Search" forId="client-search" class="min-w-64 flex-1">
+        <Field label={m.search_label()} forId="client-search" class="min-w-64 flex-1">
           <input
             id="client-search"
             type="search"
             class="field text-base"
-            placeholder="Search your memories… (Ctrl+K)"
-            aria-label="Search memories"
+            placeholder={m.search_placeholder()}
+            aria-label={m.search_input_aria_label()}
             bind:value={q}
           />
         </Field>
         <div class="flex flex-col gap-1.5">
           <span class="text-muted text-[13px]"
-            >{SEARCH_MODES.find((entry) => entry.value === mode)?.label ?? "Mode"}</span
+            >{SEARCH_MODES.find((entry) => entry.value === mode)?.label() ??
+              m.search_mode_label_fallback()}</span
           >
           <SegmentedControl
             variant="field"
-            ariaLabel="Search mode"
+            ariaLabel={m.search_mode_aria_label()}
             bind:value={mode}
             options={SEARCH_MODES.map((entry) => ({
               value: entry.value,
-              label: entry.label,
+              label: entry.label(),
               icon: entry.icon,
               iconOnly: true,
             }))}
@@ -402,31 +409,35 @@
 
       <div class="flex flex-wrap items-start gap-2">
         <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Type">
-            <select bind:value={sourceType} aria-label="Type">
-              <option value="">Any</option>
+          <Field label={m.search_type_label()}>
+            <select bind:value={sourceType} aria-label={m.search_type_label()}>
+              <option value="">{m.search_type_any()}</option>
               {#each SOURCE_TYPES as source (source.value)}
-                <option value={source.value}>{source.label}</option>
+                <option value={source.value}>{sourceTypeLabel(source.value)}</option>
               {/each}
             </select>
           </Field>
-          <Field label="Domain">
-            <input placeholder="example.org" aria-label="Domain" bind:value={domain} />
+          <Field label={m.search_domain_label()}>
+            <input
+              placeholder="example.org"
+              aria-label={m.search_domain_label()}
+              bind:value={domain}
+            />
           </Field>
-          <Field label="Captured after">
-            <input type="date" aria-label="Captured after" bind:value={since} />
+          <Field label={m.search_captured_after_label()}>
+            <input type="date" aria-label={m.search_captured_after_label()} bind:value={since} />
           </Field>
-          <Field label="Captured before">
-            <input type="date" aria-label="Captured before" bind:value={until} />
+          <Field label={m.search_captured_before_label()}>
+            <input type="date" aria-label={m.search_captured_before_label()} bind:value={until} />
           </Field>
         </div>
         <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">Clear</span>
+          <span class="text-muted text-[13px]">{m.search_clear_label()}</span>
           <div class="flex h-[38px] items-center">
             <IconButton
               size="md"
-              title="Clear filters"
-              aria-label="Clear filters"
+              title={m.search_clear_filters()}
+              aria-label={m.search_clear_filters()}
               disabled={!filtering}
               onclick={clearFilters}
             >
@@ -438,11 +449,11 @@
 
       {#if categoriesQuery.isFailed}
         <p class="text-err text-sm">
-          Couldn't load categories.
+          {m.search_categories_load_failed()}
           <button
             type="button"
             class="cursor-pointer underline underline-offset-2"
-            onclick={() => categoriesQuery.run(app.connectionReady)}>Retry</button
+            onclick={() => categoriesQuery.run(app.connectionReady)}>{m.search_retry()}</button
           >
         </p>
       {:else if categoryGroups.length > 0}
@@ -482,11 +493,12 @@
     {#if firstPageError}
       <Alert variant="error" class="mt-3">
         {firstPageError}
-        <Button size="sm" class="ml-2" onclick={retryFirstPage}>Retry</Button>
+        <Button size="sm" class="ml-2" onclick={retryFirstPage}>{m.search_retry()}</Button>
       </Alert>
     {:else if firstLoading}
       <p class="text-muted mt-3 flex items-center gap-2 text-sm">
-        <Spinner /> Loading…
+        <Spinner />
+        {m.search_loading()}
       </p>
     {:else if showEmpty && !showTrueEmpty}
       <p class="text-muted mt-3 text-sm leading-6">{emptyText}</p>
@@ -497,7 +509,7 @@
         {#each displayedCards as card (card.id)}
           <DocumentCard
             {...card}
-            labels={documentCardLabels}
+            labels={buildDocumentCardLabels()}
             {highlightQuery}
             {selectedCategories}
             onCategoryClick={onCardCategoryClick}
@@ -511,13 +523,15 @@
         {/each}
         <div {@attach observeSentinel} class="mt-4 flex justify-center" aria-live="polite">
           {#if loadMoreTask.isProcessing}
-            <span class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</span>
+            <span class="text-muted flex items-center gap-2 text-sm"
+              ><Spinner /> {m.search_loading()}</span
+            >
           {:else if loadMoreError && hasMore}
-            <Button onclick={loadMore}>Retry</Button>
+            <Button onclick={loadMore}>{m.search_retry()}</Button>
           {:else if hasMore && displayedCards.length > 0}
-            <Button onclick={loadMore}>Load more</Button>
+            <Button onclick={loadMore}>{m.search_load_more()}</Button>
           {:else if displayedCards.length > 0}
-            <span class="text-muted text-sm">No more results.</span>
+            <span class="text-muted text-sm">{m.search_no_more_results()}</span>
           {/if}
         </div>
       </div>
@@ -531,14 +545,16 @@
   {#if showTrueEmpty}
     <Panel class="shrink-0">
       <p class="text-muted text-sm">
-        No memories yet. Add text, drop a file, or connect a source to collect automatically.
+        {m.search_empty_panel_description()}
       </p>
       <div class="mt-3 flex flex-wrap gap-2">
         <Button variant="primary" onclick={() => void goto(resolve("/capture"))}
-          >Capture text</Button
+          >{m.search_empty_capture_text()}</Button
         >
-        <Button onclick={() => void goto(resolve("/capture?mode=file"))}>Drop a file</Button>
-        <Button onclick={() => gotoAddSource()}>Add a source</Button>
+        <Button onclick={() => void goto(resolve("/capture?mode=file"))}
+          >{m.search_empty_drop_file()}</Button
+        >
+        <Button onclick={() => gotoAddSource()}>{m.search_empty_add_source()}</Button>
       </div>
     </Panel>
   {/if}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from "mem2-ui";
 
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
@@ -31,7 +32,7 @@
     <input class="field min-w-0 flex-1" aria-labelledby="{id}-label" bind:value {placeholder} />
     {#if browse}
       <Button class="shrink-0 self-stretch" disabled={app.busy !== null} onclick={browse}
-        >Browse…</Button
+        >{m.pathfield_browse()}</Button
       >
     {/if}
   </div>

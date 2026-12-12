@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 
+import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
@@ -34,6 +35,10 @@ const mockTauriPlugin: Plugin = {
 export default defineConfig({
   clearScreen: false,
   plugins: [
+    // Compiler options (outdir, strategy) live in
+    // project.inlang/paraglide.config.mjs, shared with the CLI compile
+    // step that check/test run before typechecking.
+    paraglideVitePlugin({ project: "./project.inlang" }),
     mockTauriPlugin,
     tailwindcss(),
     // Icons are compiled on demand from the installed iconify JSON set,

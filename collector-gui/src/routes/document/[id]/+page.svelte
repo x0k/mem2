@@ -5,6 +5,7 @@
   import { Alert, Badge, Button, DocumentCard, Panel, PanelHead, Spinner } from "mem2-ui";
   import { categoryIcon } from "mem2-ui/category-icons.js";
   import { formatDateTime } from "mem2-ui/format.js";
+  import { localeManager } from "mem2-ui/locale.svelte.js";
   import { sourceIcon } from "mem2-ui/source-icons.js";
   import { createQuery, createTask } from "mem2-ui/task.svelte.js";
   import ArrowLeft from "~icons/lucide/arrow-left";
@@ -12,7 +13,14 @@
   import Globe from "~icons/lucide/globe";
   import Layers from "~icons/lucide/layers";
 
-  import { documentCardLabels, hasLocalCollectedSource, hitToCard } from "#lib/documentCard";
+  import {
+    buildDocumentCardLabels,
+    categoryKindLabel,
+    hasLocalCollectedSource,
+    hitToCard,
+    sourceTypeLabel,
+  } from "#lib/documentCard";
+  import { m } from "#lib/paraglide/messages.js";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
     clientDeleteDocument,
@@ -27,20 +35,20 @@
 
   // Storage-tier labels/descriptions mirror web's tiers.ts + en.json
   // (all tiers share the same muted badge styling).
-  const TIER_INFO: Record<string, { label: string; description: string }> = {
+  const TIER_INFO = $derived.by<Record<string, { label: string; description: string }>>(() => ({
     full: {
-      label: "Full",
-      description: "Original text, word index and vectors. Search finds it both ways.",
+      label: m.doc_tier_full_label(),
+      description: m.doc_tier_full_description(),
     },
     semantic: {
-      label: "Semantic only",
-      description: "Text is gone; vectors still answer meaning-based searches. Irreversible.",
+      label: m.doc_tier_semantic_label(),
+      description: m.doc_tier_semantic_description(),
     },
     stub: {
-      label: "Stub",
-      description: "Only the row and hashes remain. Nothing about the content is searchable.",
+      label: m.doc_tier_stub_label(),
+      description: m.doc_tier_stub_description(),
     },
-  };
+  }));
 
   interface DocResult {
     documentId: string;
@@ -142,7 +150,7 @@
 
 <div class="mb-4 text-sm">
   <a href={resolve("/")} class="inline-flex items-center gap-1.5"
-    ><ArrowLeft class="size-4 shrink-0" aria-hidden="true" />All memories</a
+    ><ArrowLeft class="size-4 shrink-0" aria-hidden="true" />{m.doc_back_to_all_memories()}</a
   >
 </div>
 
@@ -150,7 +158,7 @@
   <Alert variant="error">{loadError}</Alert>
 {:else if loading}
   <Panel>
-    <p class="text-muted flex items-center gap-2 text-sm"><Spinner /> Loading…</p>
+    <p class="text-muted flex items-center gap-2 text-sm"><Spinner /> {m.doc_loading()}</p>
   </Panel>
 {:else if doc}
   {@const DocSourceIcon = sourceIcon(doc.source_type)}
@@ -158,15 +166,22 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h1 class="text-lg font-semibold break-words">
-          {doc.title || doc.url || "Untitled"}
+          {doc.title || doc.url || m.doc_untitled()}
         </h1>
         <div class="text-muted mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-          <Badge><DocSourceIcon class="size-3.5" aria-hidden="true" />{doc.source_type}</Badge>
+          <Badge
+            ><DocSourceIcon class="size-3.5" aria-hidden="true" />{sourceTypeLabel(
+              doc.source_type,
+            )}</Badge
+          >
           <Badge
             variant="custom"
             class="border-line text-muted"
             title={tier.description}
-            aria-label={`Storage tier: ${tier.label}. ${tier.description}`}
+            aria-label={m.doc_storage_tier_aria_label({
+              label: tier.label,
+              description: tier.description,
+            })}
           >
             <Layers class="size-3.5" aria-hidden="true" />{tier.label}
           </Badge>
@@ -175,17 +190,20 @@
           {/if}
           {#each doc.categories ?? [] as category (`${category.kind}:${category.label}`)}
             {const CategoryIcon = $derived(categoryIcon(category.kind))}
-            <Badge title={category.kind}
+            <Badge title={categoryKindLabel(category.kind)}
               ><CategoryIcon class="size-3.5" aria-hidden="true" />{category.label}</Badge
             >
           {/each}
           <span>{formatDateTime(doc.captured_at)}</span>
-          <span>· {doc.word_count} {doc.word_count === 1 ? "word" : "words"}</span>
+          <span>· {m.doc_word_count({ count: doc.word_count })}</span>
           <span
-            >· {doc.embedded_count.toLocaleString()}/{doc.chunk_count.toLocaleString()} embedded</span
+            >· {m.doc_embedded_ratio({
+              embedded: doc.embedded_count.toLocaleString(localeManager.locale),
+              total: doc.chunk_count.toLocaleString(localeManager.locale),
+            })}</span
           >
           {#if !doc.embedded}
-            <Badge variant="warn">not fully embedded</Badge>
+            <Badge variant="warn">{m.doc_not_fully_embedded()}</Badge>
           {/if}
         </div>
       </div>
@@ -195,7 +213,7 @@
           rel="external noopener noreferrer"
           target="_blank"
           class="focus-visible:outline-accent border-line bg-panel-2 text-ink hover:border-accent inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
-          ><ExternalLink class="h-4 w-4" aria-hidden="true" />Open original</a
+          ><ExternalLink class="h-4 w-4" aria-hidden="true" />{m.doc_open_original()}</a
         >
       {/if}
     </div>
@@ -210,29 +228,31 @@
       <p class="mt-5 text-sm leading-7 break-words whitespace-pre-wrap">{doc.body}</p>
     {:else}
       <p class="text-muted mt-5 text-sm leading-6">
-        The full text is no longer stored at this tier.{doc.summary
-          ? " The summary above is all that remains."
-          : ""}
+        {m.doc_text_not_stored()}{doc.summary ? m.doc_text_not_stored_summary_suffix() : ""}
       </p>
     {/if}
 
     <div class="border-line mt-6 border-t pt-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="text-sm font-semibold">Danger zone</h2>
+          <h2 class="text-sm font-semibold">{m.doc_danger_zone()}</h2>
           <p class="text-muted mt-1 text-sm">
-            This permanently deletes this memory from your server.
+            {m.doc_danger_zone_description()}
           </p>
         </div>
         {#if confirmingDelete}
           <div class="flex flex-wrap items-center gap-2">
             <Button variant="danger" disabled={deleting} onclick={confirmDelete}>
-              {deleting ? "Deleting…" : "Confirm delete"}
+              {deleting ? m.doc_deleting() : m.doc_confirm_delete()}
             </Button>
-            <Button variant="ghost" disabled={deleting} onclick={cancelDelete}>Keep</Button>
+            <Button variant="ghost" disabled={deleting} onclick={cancelDelete}
+              >{m.doc_keep()}</Button
+            >
           </div>
         {:else}
-          <Button variant="danger" disabled={deleting} onclick={startDelete}>Delete memory</Button>
+          <Button variant="danger" disabled={deleting} onclick={startDelete}
+            >{m.doc_delete_memory()}</Button
+          >
         {/if}
       </div>
       {#if shownDeleteError}
@@ -243,27 +263,27 @@
 
   {#if relatedQuery.error && relatedQuery.error.reason !== "aborted"}
     <Alert variant="error" class="mt-3">
-      Couldn't load related memories — {failureMessage(relatedQuery.error)}
+      {m.doc_related_load_failed({ message: failureMessage(relatedQuery.error) })}
       <Button
         variant="secondary"
         size="sm"
         class="ml-2"
-        onclick={() => relatedQuery.run(id, app.connectionReady)}>Retry</Button
+        onclick={() => relatedQuery.run(id, app.connectionReady)}>{m.doc_retry()}</Button
       >
     </Alert>
   {:else if related.length > 0}
     <section aria-labelledby="related-title" class="mt-8">
       <PanelHead
         id="related-title"
-        title="Related memories"
-        description="Closest to this one by meaning, from stored embeddings."
+        title={m.doc_related_title()}
+        description={m.doc_related_description()}
       />
       <div class="mt-3 space-y-3">
         {#each related as hit (hit.document_id)}
           {@const card = hitToCard(hit)}
           <DocumentCard
             {...card}
-            labels={documentCardLabels}
+            labels={buildDocumentCardLabels()}
             showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}
             onOpenFile={(id) => app.openCollectedFile(id)}
           />

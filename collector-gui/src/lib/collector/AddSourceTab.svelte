@@ -27,6 +27,7 @@
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
   import { gotoCollectorTab } from "#lib/collector/tab";
   import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
   import type { SourceConfig, SourceKind } from "#lib/tauri";
 
@@ -34,11 +35,11 @@
 
   let { onDone, onCancel }: { onDone?: () => void; onCancel?: () => void } = $props();
 
-  const WIZARD_STEPS = [
-    { n: 1, label: "Source" },
-    { n: 2, label: "Details" },
-    { n: 3, label: "Done" },
-  ];
+  const WIZARD_STEPS = $derived([
+    { n: 1, label: m.addsource_step_source() },
+    { n: 2, label: m.addsource_step_details() },
+    { n: 3, label: m.addsource_step_done() },
+  ]);
 
   interface WizardKind {
     kind: string;
@@ -50,12 +51,12 @@
     interval: number;
   }
 
-  const WIZARD_KINDS: WizardKind[] = [
+  const WIZARD_KINDS: WizardKind[] = $derived([
     {
       kind: "folder",
       icon: Folder,
-      title: "Folder of files",
-      description: "Collect documents from a folder on this machine.",
+      title: m.addsource_kind_folder_title(),
+      description: m.addsource_kind_folder_description(),
       type: "folder",
       name: "inbox",
       interval: 300,
@@ -63,8 +64,8 @@
     {
       kind: "vault",
       icon: NotebookPen,
-      title: "Obsidian vault / notes",
-      description: "Markdown notes (*.md, *.markdown) from a vault folder.",
+      title: m.addsource_kind_vault_title(),
+      description: m.addsource_kind_vault_description(),
       type: "folder",
       name: "vault",
       interval: 300,
@@ -72,8 +73,8 @@
     {
       kind: "maildir",
       icon: Mail,
-      title: "Mail folder",
-      description: "Email stored in folders on this computer.",
+      title: m.addsource_kind_maildir_title(),
+      description: m.addsource_kind_maildir_description(),
       type: "maildir",
       name: "mail",
       interval: 300,
@@ -81,9 +82,8 @@
     {
       kind: "rss",
       icon: Rss,
-      title: "News feed or podcast",
-      description:
-        "A web address that updates itself — a blog, news site or podcast. Or a feed file saved on this computer.",
+      title: m.addsource_kind_rss_title(),
+      description: m.addsource_kind_rss_description(),
       type: "rss",
       name: "feed",
       interval: 1800,
@@ -91,8 +91,8 @@
     {
       kind: "imap",
       icon: Inbox,
-      title: "Email inbox on a server",
-      description: "mem2 signs in to your mailbox and saves new messages.",
+      title: m.addsource_kind_imap_title(),
+      description: m.addsource_kind_imap_description(),
       type: "imap",
       name: "imap",
       interval: 300,
@@ -100,13 +100,13 @@
     {
       kind: "youtube_api",
       icon: Youtube,
-      title: "YouTube channel",
-      description: "New videos from a YouTube channel, checked automatically.",
+      title: m.addsource_kind_youtube_title(),
+      description: m.addsource_kind_youtube_description(),
       type: "youtube_api",
       name: "youtube-channel",
       interval: 3600,
     },
-  ];
+  ]);
 
   // Deep links may carry ?step=0..2 (0 = source picker).
   const initialStep = Number(page.url.searchParams.get("step")) || 0;
@@ -135,49 +135,49 @@
     ext: string[];
     disabledReason?: string;
     command?: string;
-  }[] = [
+  }[] = $derived([
     {
       value: "notes",
-      label: "Notes & text",
-      examples: "Markdown, plain text",
+      label: m.addsource_format_notes_label(),
+      examples: m.addsource_format_notes_examples(),
       icon: NotebookPen,
       ext: ["md", "markdown", "txt"],
     },
     {
       value: "documents",
-      label: "Documents",
-      examples: "PDF, Word, EPUB, ODT",
+      label: m.addsource_format_documents_label(),
+      examples: m.addsource_format_documents_examples(),
       icon: FileText,
       ext: ["pdf", "docx", "epub", "odt"],
     },
     {
       value: "videos",
-      label: "Videos",
-      examples: "MP4, MOV, WebM, MKV",
+      label: m.addsource_format_videos_label(),
+      examples: m.addsource_format_videos_examples(),
       icon: Video,
       ext: ["mp4", "mov", "webm", "mkv"],
-      disabledReason: "Needs video tools (ffmpeg / subtitles)",
+      disabledReason: m.addsource_format_videos_disabled_reason(),
       command: "extract_audio",
     },
     {
       value: "images",
-      label: "Images",
-      examples: "PNG, JPEG, GIF, WebP",
+      label: m.addsource_format_images_label(),
+      examples: m.addsource_format_images_examples(),
       icon: FileImage,
       ext: ["png", "jpg", "jpeg", "gif", "webp"],
-      disabledReason: "Needs an OCR tool (tesseract)",
+      disabledReason: m.addsource_format_images_disabled_reason(),
       command: "ocr_image",
     },
     {
       value: "audio",
-      label: "Audio",
-      examples: "MP3, M4A, WAV, OGG",
+      label: m.addsource_format_audio_label(),
+      examples: m.addsource_format_audio_examples(),
       icon: FileAudio,
       ext: ["mp3", "m4a", "wav", "ogg"],
-      disabledReason: "Needs speech-to-text",
+      disabledReason: m.addsource_format_audio_disabled_reason(),
       command: "transcribe",
     },
-  ];
+  ]);
 
   // Per-tile availability from the configured tools. Notes & text and
   // Documents are always enabled (embedded-text extraction is built in);
@@ -242,20 +242,20 @@
       case "folder":
       case "vault":
       case "maildir":
-        need(src.path, "folder path");
+        need(src.path, m.addsource_missing_folder_path());
         break;
       case "rss":
-        if (!filled(src.url) && !filled(src.path)) missing.push("feed URL or file");
+        if (!filled(src.url) && !filled(src.path)) missing.push(m.addsource_missing_feed());
         break;
       case "imap":
-        need(src.host, "mail server");
-        need(src.username, "username");
-        need(src.password_env, "password setting");
-        need(src.mailbox, "mailbox");
+        need(src.host, m.addsource_missing_mail_server());
+        need(src.username, m.addsource_missing_username());
+        need(src.password_env, m.addsource_missing_password_setting());
+        need(src.mailbox, m.addsource_missing_mailbox());
         break;
       case "youtube_api":
-        need(src.channel_id, "channel ID");
-        need(src.api_key_env, "API key setting");
+        need(src.channel_id, m.addsource_missing_channel_id());
+        need(src.api_key_env, m.addsource_missing_api_key_setting());
         break;
     }
     return missing;
@@ -336,10 +336,11 @@
 
   function wizardSummary(): { label: string; target: string } {
     const target = sourceSubtitle(wizardSource) || "—";
-    if (wizardSource.type === "imap") return { label: "Mail server", target };
-    if (wizardSource.type === "youtube_api") return { label: "Channel ID", target };
-    if (wizardSource.type === "rss") return { label: "Feed URL / path", target };
-    return { label: "Folder to watch", target };
+    if (wizardSource.type === "imap") return { label: m.addsource_summary_mail_server(), target };
+    if (wizardSource.type === "youtube_api")
+      return { label: m.addsource_summary_channel_id(), target };
+    if (wizardSource.type === "rss") return { label: m.addsource_summary_feed(), target };
+    return { label: m.addsource_summary_folder(), target };
   }
 
   function onFinishWizard(mode: "start" | "finish"): void {
@@ -359,7 +360,8 @@
 {#if !app.config}
   <Panel>
     <p class="text-muted flex items-center gap-2 text-sm">
-      <Spinner /> Loading configuration…
+      <Spinner />
+      {m.addsource_loading_config()}
     </p>
   </Panel>
 {:else}
@@ -369,14 +371,17 @@
         <IconButton
           size="md"
           class="absolute top-3 right-3 z-10 shrink-0"
-          aria-label="Close and go back to sources"
-          title="Close and go back to sources"
+          aria-label={m.addsource_close()}
+          title={m.addsource_close()}
           onclick={onCancel}><X class="size-4" aria-hidden="true" /></IconButton
         >
       {/if}
       <div class="pr-10">
-        <h2 class="text-base font-semibold">Add a source</h2>
-        <ol class="mt-4 flex items-center gap-2 text-sm" aria-label="Setup steps">
+        <h2 class="text-base font-semibold">{m.addsource_title()}</h2>
+        <ol
+          class="mt-4 flex items-center gap-2 text-sm"
+          aria-label={m.addsource_setup_steps_aria()}
+        >
           {#each WIZARD_STEPS as step, idx (step.n)}
             <li
               aria-current={wizardStep === idx ? "step" : undefined}
@@ -415,7 +420,7 @@
       {#if wizardStep === 0}
         <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <p class="text-muted text-sm">
-            Choose what mem2 should keep an eye on. You can add more later in Sources.
+            {m.addsource_step1_hint()}
           </p>
           <div class="grid gap-3 sm:grid-cols-2">
             {#each WIZARD_KINDS as entry (entry.kind)}
@@ -448,33 +453,31 @@
       {:else if wizardStep === 1}
         <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <p class="text-muted text-sm">
-            Fill in what mem2 needs to reach this source. Anything else can be changed later in
-            Sources.
+            {m.addsource_step2_hint()}
           </p>
 
-          <Field label="Name" hint="A label you'll recognise in activity. Example: My notes vault.">
+          <Field label={m.addsource_name_label()} hint={m.addsource_name_hint()}>
             <input bind:value={wizardSource.name} />
           </Field>
 
           {#if wizardKind === "folder" || wizardKind === "vault" || wizardKind === "maildir"}
             <PathField
               id="wizard-path"
-              label={wizardKind === "maildir" ? "Mail folder" : "Folder to watch"}
+              label={wizardKind === "maildir"
+                ? m.addsource_mail_folder_label()
+                : m.addsource_folder_to_watch_label()}
               bind:value={wizardSource.path}
-              hint="The place mem2 watches for new items. Use Browse to pick it."
+              hint={m.addsource_path_hint()}
               browse={() => void browseWizard()}
             />
           {:else if wizardKind === "rss"}
             <div class="space-y-3">
-              <Field
-                label="Feed URL"
-                hint="The feed's web address. Leave empty if using the feed file below."
-              >
+              <Field label={m.addsource_feed_url()} hint={m.addsource_feed_url_hint()}>
                 <input bind:value={wizardSource.url} placeholder="https://example.com/feed.xml" />
               </Field>
               <PathField
                 id="wizard-rss-path"
-                label="Local feed file (optional)"
+                label={m.addsource_feed_file_label()}
                 placeholder="~/feeds/feed.xml"
                 bind:value={wizardSource.path}
                 browse={() => void browseWizard()}
@@ -486,7 +489,7 @@
 
           {#if wizardKind === "folder" || wizardKind === "vault"}
             <div>
-              <h3 class="text-sm font-semibold">What to save</h3>
+              <h3 class="text-sm font-semibold">{m.addsource_what_to_save()}</h3>
               <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {#each FORMAT_TILES as tile (tile.value)}
                   {const TileIcon = $derived(tile.icon)}
@@ -525,7 +528,7 @@
                                 ? videoSetupCommand(app.config?.tools)
                                 : tile.command;
                             if (command) app.openSettingsToCommand(command);
-                          }}>Add in Settings</Button
+                          }}>{m.addsource_add_in_settings()}</Button
                         >
                       </div>
                     {/if}
@@ -533,26 +536,29 @@
                 {/each}
               </div>
               {#if selectedFormats.filter((v) => tileEnabled(v)).length === 1}
-                <p class="text-muted text-xs">At least one format must stay selected.</p>
+                <p class="text-muted text-xs">{m.addsource_at_least_one_format()}</p>
               {/if}
             </div>
           {/if}
 
-          <Field label="Check automatically">
-            <IntervalSelect label="Check automatically" bind:value={wizardSource.interval_secs} />
+          <Field label={m.addsource_check_automatically()}>
+            <IntervalSelect
+              label={m.addsource_check_automatically()}
+              bind:value={wizardSource.interval_secs}
+            />
           </Field>
 
           <DisclosureButton
             bind:expanded={advancedOpen}
-            label="Advanced settings"
-            detail="Optional extras for this kind of source."
+            label={m.addsource_advanced_settings()}
+            detail={m.addsource_advanced_detail()}
           />
           {#if advancedOpen}
             <div class="space-y-3">
               {#if wizardKind === "folder" || wizardKind === "vault"}
                 <Switch
-                  title="Look inside subfolders"
-                  description="Also collect files in folders inside this folder."
+                  title={m.addsource_recursive_title()}
+                  description={m.addsource_recursive_description()}
                   checked={wizardSource.recursive !== false}
                   onchange={(value) => (wizardSource.recursive = value)}
                 />
@@ -560,14 +566,14 @@
               {#if wizardKind === "rss"}
                 <div class="grid gap-3 sm:grid-cols-2">
                   <Switch
-                    title="Get the full article page"
-                    description="Fetch the full article page for each new item."
+                    title={m.addsource_fetch_article_title()}
+                    description={m.addsource_fetch_article_description()}
                     checked={wizardSource.fetch_article === true}
                     onchange={(value) => (wizardSource.fetch_article = value)}
                   />
                   <Switch
-                    title="Turn speech into text"
-                    description="When an episode has no transcript, download its audio and transcribe it."
+                    title={m.addsource_transcribe_title()}
+                    description={m.addsource_transcribe_description()}
                     checked={wizardSource.transcribe === true}
                     onchange={(value) => (wizardSource.transcribe = value)}
                   />
@@ -575,8 +581,8 @@
               {/if}
               {#if wizardKind === "youtube_api"}
                 <Switch
-                  title="Get subtitles when available"
-                  description="Also fetch published subtitles for each video."
+                  title={m.addsource_fetch_subtitles_title()}
+                  description={m.addsource_fetch_subtitles_description()}
                   checked={wizardSource.fetch_transcripts === true}
                   onchange={(value) => (wizardSource.fetch_transcripts = value)}
                 />
@@ -590,7 +596,7 @@
               onclick={() => {
                 wizardStep = 0;
                 void focusWizardStep();
-              }}>Back</Button
+              }}>{m.addsource_back()}</Button
             >
             <Button
               variant="primary"
@@ -598,11 +604,13 @@
               onclick={() => {
                 wizardStep = 2;
                 void focusWizardStep();
-              }}>Continue</Button
+              }}>{m.addsource_continue()}</Button
             >
           </div>
           {#if !wizardDetailsValid}
-            <p class="text-muted text-xs">Still needed: {wizardMissing.join(", ")}</p>
+            <p class="text-muted text-xs">
+              {m.addsource_still_needed({ missing: wizardMissing.join(", ") })}
+            </p>
           {/if}
         </div>
       {:else}
@@ -610,11 +618,11 @@
         <div class="mt-4 space-y-4 outline-none" tabindex="-1" data-wizard-heading>
           <dl class="space-y-2 text-sm">
             <div class="flex flex-wrap gap-2">
-              <dt class="text-muted w-36 shrink-0">Sending to</dt>
+              <dt class="text-muted w-36 shrink-0">{m.addsource_sending_to()}</dt>
               <dd class="min-w-0 font-mono break-all">{app.config.server?.url || "—"}</dd>
             </div>
             <div class="flex flex-wrap gap-2">
-              <dt class="text-muted w-36 shrink-0">Source</dt>
+              <dt class="text-muted w-36 shrink-0">{m.addsource_summary_source()}</dt>
               <dd>
                 {wizardKindTitle()} — {wizardSource.name ?? "—"}
               </dd>
@@ -624,15 +632,14 @@
               <dd class="min-w-0 font-mono break-all">{summary.target}</dd>
             </div>
             <div class="flex flex-wrap gap-2">
-              <dt class="text-muted w-36 shrink-0">Check automatically</dt>
+              <dt class="text-muted w-36 shrink-0">{m.addsource_check_automatically()}</dt>
               <dd>{humanInterval(wizardSource.interval_secs ?? 300)}</dd>
             </div>
           </dl>
 
           {#if app.wizardChecked === false}
             <p class="text-err text-sm">
-              The last connection check failed — saving is still fine, and you can fix the
-              connection in Settings.
+              {m.addsource_check_failed_warning()}
             </p>
           {/if}
           <CheckResultsList results={app.checkResults} />
@@ -643,7 +650,10 @@
               size="sm"
               disabled={app.busy !== null}
               onclick={() => app.doCheck()}
-              ><Check class="size-4 shrink-0" aria-hidden="true" />Check connection</Button
+              ><Check
+                class="size-4 shrink-0"
+                aria-hidden="true"
+              />{m.addsource_check_connection()}</Button
             >
           </div>
 
@@ -652,12 +662,15 @@
               variant="primary"
               disabled={app.busy !== null || !wizardDetailsValid}
               onclick={() => onFinishWizard("start")}
-              ><Play class="size-4 shrink-0" aria-hidden="true" />Save and start collecting</Button
+              ><Play
+                class="size-4 shrink-0"
+                aria-hidden="true"
+              />{m.addsource_save_and_start()}</Button
             >
             <Button
               variant="ghost"
               disabled={app.busy !== null || !wizardDetailsValid}
-              onclick={() => onFinishWizard("finish")}>Save only</Button
+              onclick={() => onFinishWizard("finish")}>{m.addsource_save_only()}</Button
             >
             <BusyLabel />
           </div>
@@ -667,7 +680,7 @@
               onclick={() => {
                 wizardStep = 1;
                 void focusWizardStep();
-              }}>Back</Button
+              }}>{m.addsource_back()}</Button
             >
           </div>
         </div>

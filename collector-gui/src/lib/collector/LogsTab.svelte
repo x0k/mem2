@@ -2,6 +2,7 @@
   import { Button, Panel } from "mem2-ui";
   import { tick } from "svelte";
 
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
@@ -37,17 +38,16 @@
   });
 </script>
 
-<Panel title="Logs" class="flex min-h-0 flex-1 flex-col">
+<Panel title={m.logs_panel_title()} class="flex min-h-0 flex-1 flex-col">
   <p class="text-muted mb-2 text-sm">
-    What the collector has been doing, newest at the bottom. Clear only clears the lines shown here
-    — they are not saved anywhere.
+    {m.logs_hint()}
   </p>
   <div class="mb-2 flex flex-wrap items-center gap-2">
     <input
       type="search"
       class="field w-full min-w-0 flex-1"
-      placeholder="Search log lines"
-      aria-label="Search log lines"
+      placeholder={m.logs_search_placeholder()}
+      aria-label={m.logs_search_aria_label()}
       disabled={app.logLines.length === 0}
       bind:value={filterText}
     />
@@ -56,10 +56,15 @@
       size="sm"
       class="shrink-0"
       disabled={app.logLines.length === 0}
-      onclick={() => app.clearLogs()}>Clear</Button
+      onclick={() => app.clearLogs()}>{m.logs_clear_button()}</Button
     >
     {#if filtering}
-      <span class="text-muted text-xs">{filteredLines.length} of {app.logLines.length} lines</span>
+      <span class="text-muted text-xs"
+        >{m.logs_filter_count({
+          filtered: filteredLines.length,
+          total: app.logLines.length,
+        })}</span
+      >
     {/if}
   </div>
   {#if app.logLines.length === 0}
@@ -67,14 +72,14 @@
       class="border-line bg-canvas flex min-h-0 flex-1 items-center justify-center rounded-md border p-3"
     >
       <p class="text-muted text-center text-sm">
-        Nothing logged yet. Activity will appear here while collecting runs.
+        {m.logs_empty()}
       </p>
     </div>
   {:else if filtering && filteredLines.length === 0}
     <div
       class="border-line bg-canvas flex min-h-0 flex-1 items-center justify-center rounded-md border p-3"
     >
-      <p class="text-muted text-center text-sm">No log lines match your search.</p>
+      <p class="text-muted text-center text-sm">{m.logs_no_matches()}</p>
     </div>
   {:else}
     <pre

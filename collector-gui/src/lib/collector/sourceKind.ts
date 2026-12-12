@@ -1,3 +1,4 @@
+import { m } from "#lib/paraglide/messages.js";
 import type { SourceConfig, SourceKind } from "#lib/tauri";
 
 // Which source kinds carry a local path, and whether that path is a
@@ -19,29 +20,38 @@ export function sourcePathIsDirectory(src: Pick<SourceConfig, "type">): boolean 
   return DIRECTORY_KINDS.includes(src.type);
 }
 
-const KIND_LABELS: Record<string, string> = {
-  folder: "Folder",
-  maildir: "Mail folder",
-  rss: "News feed",
-  imap: "Email inbox",
-  youtube_takeout: "YouTube history file",
-  youtube_api: "YouTube channel",
-};
-
 /** Short display label for a source's kind, falling back to the raw kind. */
 export function sourceKindLabel(src: Pick<SourceConfig, "type">): string {
-  return KIND_LABELS[src.type] ?? src.type;
+  switch (src.type) {
+    case "folder":
+      return m.sources_kind_folder();
+    case "maildir":
+      return m.sources_kind_maildir();
+    case "rss":
+      return m.sources_kind_rss();
+    case "imap":
+      return m.sources_kind_imap();
+    case "youtube_takeout":
+      return m.sources_kind_youtube_takeout();
+    case "youtube_api":
+      return m.sources_kind_youtube_api();
+    default:
+      return src.type;
+  }
 }
 
 /** Label for the source's local-path field in the editor. */
-const PATH_LABELS: Record<string, string> = {
-  rss: "Feed file",
-  maildir: "Mail folder",
-  youtube_takeout: "Takeout file or folder",
-};
-
 export function sourcePathLabel(src: Pick<SourceConfig, "type">): string {
-  return PATH_LABELS[src.type] ?? "Folder to watch";
+  switch (src.type) {
+    case "rss":
+      return m.sources_path_feed_file();
+    case "maildir":
+      return m.sources_path_mail_folder();
+    case "youtube_takeout":
+      return m.sources_path_youtube_takeout();
+    default:
+      return m.sources_path_folder_to_watch();
+  }
 }
 
 /**

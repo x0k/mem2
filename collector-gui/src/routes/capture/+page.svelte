@@ -14,6 +14,8 @@
   import X from "~icons/lucide/x";
 
   import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { sourceTypeLabel } from "#lib/documentCard";
+  import { m } from "#lib/paraglide/messages.js";
   import { errorMessage, failureMessage, getApp, plainStats } from "#lib/store.svelte";
   import {
     capturePath,
@@ -110,39 +112,47 @@
   >(() => {
     const readiness = toolReadiness(app.config?.tools);
     return [
-      { label: "Notes & text", detail: "Markdown (.md) and plain text (.txt)", ready: null },
       {
-        label: "Documents",
-        detail: "HTML (.html, .htm), PDFs with a text layer, EPUB, DOCX, ODT",
-        ready: null,
-      },
-      { label: "Email", detail: ".eml messages", ready: null },
-      {
-        label: "YouTube Takeout",
-        detail: "watch-history.json",
+        label: m.capture_format_notes_text_label(),
+        detail: m.capture_format_notes_text_detail(),
         ready: null,
       },
       {
-        label: "Images",
-        detail: "PNG, JPG, WebP, BMP, TIFF — needs OCR (tesseract)",
+        label: m.capture_format_documents_label(),
+        detail: m.capture_format_documents_detail(),
+        ready: null,
+      },
+      {
+        label: m.capture_format_email_label(),
+        detail: m.capture_format_email_detail(),
+        ready: null,
+      },
+      {
+        label: m.capture_format_youtube_takeout_label(),
+        detail: m.capture_format_youtube_takeout_detail(),
+        ready: null,
+      },
+      {
+        label: m.capture_format_images_label(),
+        detail: m.capture_format_images_detail(),
         ready: readiness.ocrImage,
         command: "ocr_image",
       },
       {
-        label: "Scanned PDFs",
-        detail: "PDFs without a text layer — needs OCR (ocrmypdf or tesseract)",
+        label: m.capture_format_scanned_pdfs_label(),
+        detail: m.capture_format_scanned_pdfs_detail(),
         ready: readiness.ocrPdf,
         command: "ocr_pdf",
       },
       {
-        label: "Audio",
-        detail: "MP3, WAV, FLAC, OGG… — needs transcription (whisper command or STT API)",
+        label: m.capture_format_audio_label(),
+        detail: m.capture_format_audio_detail(),
         ready: readiness.audio,
         command: "transcribe",
       },
       {
-        label: "Video",
-        detail: "MP4, MKV, WebM… — needs ffmpeg extraction + transcription, or subtitle extraction",
+        label: m.capture_format_video_label(),
+        detail: m.capture_format_video_detail(),
         ready: readiness.video,
         command: videoSetupCommand(app.config?.tools),
       },
@@ -267,51 +277,48 @@
 
 <div class="space-y-4">
   <Tabs
-    ariaLabel="Capture mode"
+    ariaLabel={m.capture_mode_aria_label()}
     bind:value={mode}
     options={[
-      { value: "text", label: "Text", icon: Type },
-      { value: "file", label: "File", icon: FileUp },
+      { value: "text", label: m.capture_mode_text(), icon: Type },
+      { value: "file", label: m.capture_mode_file(), icon: FileUp },
     ]}
   >
     {#snippet children(activeMode)}
       {#if activeMode === "text"}
         <Panel>
           <form class="space-y-3" onsubmit={capture}>
-            <p class="text-muted text-sm">Paste or type anything to save it in mem2.</p>
+            <p class="text-muted text-sm">{m.capture_intro()}</p>
             <div class="grid gap-3 sm:grid-cols-2">
-              <Field label="Title (optional)" hint="A short name for this memory.">
-                <input placeholder="Untitled note" bind:value={title} />
+              <Field label={m.capture_title_label()} hint={m.capture_title_hint()}>
+                <input placeholder={m.capture_title_placeholder()} bind:value={title} />
               </Field>
-              <Field label="URL (optional)" hint="Where this came from, if anywhere.">
-                <input type="url" placeholder="https://example.org/article" bind:value={url} />
+              <Field label={m.capture_url_label()} hint={m.capture_url_hint()}>
+                <input type="url" placeholder={m.capture_url_placeholder()} bind:value={url} />
               </Field>
-              <Field label="Source type" hint="What kind of memory this is.">
-                <select bind:value={sourceType} aria-label="Source type">
+              <Field label={m.capture_source_type_label()} hint={m.capture_source_type_hint()}>
+                <select bind:value={sourceType} aria-label={m.capture_source_type_label()}>
                   {#each SOURCE_TYPES as source (source.value)}
-                    <option value={source.value}>{source.label}</option>
+                    <option value={source.value}>{sourceTypeLabel(source.value)}</option>
                   {/each}
                 </select>
               </Field>
-              <Field
-                label="External ID (optional)"
-                hint="Leave blank to derive the ID from the URL (or content, with no URL). Set it only if another app must find this exact memory again."
-              >
-                <input placeholder="notes/2026-12-12-idea" bind:value={externalId} />
+              <Field label={m.capture_external_id_label()} hint={m.capture_external_id_hint()}>
+                <input placeholder={m.capture_external_id_placeholder()} bind:value={externalId} />
               </Field>
             </div>
-            <Field label="Body" hint="The text to remember.">
+            <Field label={m.capture_body_label()} hint={m.capture_body_hint()}>
               <textarea
                 id="capture-body"
                 class="min-h-[240px] resize-y"
-                placeholder="Paste or type the text to capture…"
+                placeholder={m.capture_body_placeholder()}
                 bind:value={body}></textarea>
             </Field>
             <div class="flex flex-wrap items-center gap-2">
               <Button type="submit" variant="primary" disabled={!canSubmit}>
                 <Plus class="size-4 shrink-0" aria-hidden="true" />{busy
-                  ? "Adding…"
-                  : "Add to mem2"}
+                  ? m.capture_adding()
+                  : m.capture_add_to_mem2()}
               </Button>
             </div>
           </form>
@@ -323,19 +330,24 @@
             <Alert variant="success" class="mt-3">
               <span class="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <span>
-                  {result.status} · {result.word_count} words · {result.chunk_count} chunks · {result.embedded
-                    ? "embedded"
-                    : "not embedded yet"}
+                  {m.capture_result_summary({
+                    status: result.status,
+                    wordCount: result.word_count,
+                    chunkCount: result.chunk_count,
+                    embeddedState: result.embedded
+                      ? m.capture_result_embedded()
+                      : m.capture_result_not_embedded_yet(),
+                  })}
                 </span>
                 <span class="flex gap-2">
                   <a
                     href={resolve("/document/[id]", { id: result.id })}
-                    class="underline underline-offset-2">View document</a
+                    class="underline underline-offset-2">{m.capture_view_document()}</a
                   >
                   <button
                     type="button"
                     class="cursor-pointer underline underline-offset-2"
-                    onclick={captureAnother}>Add another</button
+                    onclick={captureAnother}>{m.capture_add_another()}</button
                   >
                 </span>
               </span>
@@ -346,7 +358,7 @@
         <Panel>
           <div
             role="region"
-            aria-label="File drop area"
+            aria-label={m.capture_file_drop_area_aria_label()}
             class={[
               "rounded-lg border border-dashed p-10 text-center",
               dragging ? "border-accent bg-accent-soft" : "border-line bg-canvas",
@@ -357,13 +369,19 @@
             ondrop={onDrop}
           >
             <CloudUpload class="text-muted mx-auto size-8" aria-hidden="true" />
-            <p class="mt-2 font-medium">Drop a file or folder here</p>
+            <p class="mt-2 font-medium">{m.capture_file_drop_heading()}</p>
             <div class="mt-3 flex flex-wrap justify-center gap-2">
               <Button disabled={fileBusy} onclick={() => void browseForFile()}
-                ><Upload class="size-4 shrink-0" aria-hidden="true" />Browse file…</Button
+                ><Upload
+                  class="size-4 shrink-0"
+                  aria-hidden="true"
+                />{m.capture_browse_file()}</Button
               >
               <Button disabled={fileBusy} onclick={() => void browseForFolder()}
-                ><Folder class="size-4 shrink-0" aria-hidden="true" />Browse folder…</Button
+                ><Folder
+                  class="size-4 shrink-0"
+                  aria-hidden="true"
+                />{m.capture_browse_folder()}</Button
               >
             </div>
           </div>
@@ -379,9 +397,9 @@
                     variant="ghost"
                     size="sm"
                     disabled={fileBusy}
-                    aria-label={`Remove ${path}`}
+                    aria-label={m.capture_remove_path({ path })}
                     onclick={() => removePath(path)}
-                    ><X class="size-4 shrink-0" aria-hidden="true" />Remove</Button
+                    ><X class="size-4 shrink-0" aria-hidden="true" />{m.capture_remove()}</Button
                   >
                 </li>
               {/each}
@@ -390,7 +408,7 @@
 
           {#if selectedPaths.length === 0 && fileResults.length === 0}
             <p class="text-muted mt-3 text-sm">
-              No files selected yet. Drop a file or folder above, or browse for one.
+              {m.capture_no_files_selected()}
             </p>
           {/if}
 
@@ -401,20 +419,20 @@
               onclick={captureFiles}
             >
               <Plus class="size-4 shrink-0" aria-hidden="true" />{fileBusy
-                ? "Adding…"
-                : "Add files"}
+                ? m.capture_adding()
+                : m.capture_add_files()}
             </Button>
             <Switch
               compact
-              title="Preview"
-              description="don't save anything"
+              title={m.capture_preview_label()}
+              description={m.capture_preview_description()}
               bind:checked={fileDryRun}
               disabled={fileBusy}
             />
             {#if fileBusy}
               <span class="text-muted flex items-center gap-1.5 text-sm">
                 <Spinner />
-                Adding…
+                {m.capture_adding()}
               </span>
             {/if}
           </div>
@@ -446,23 +464,27 @@
         </Panel>
 
         <div class="mt-4 space-y-2">
-          <h3 class="text-sm font-semibold">Supported formats</h3>
+          <h3 class="text-sm font-semibold">{m.capture_supported_formats()}</h3>
           <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {#each formatGroups as fmt (fmt.label)}
               <div class="border-line bg-panel space-y-1.5 rounded-md border px-3 py-2 text-sm">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-medium">{fmt.label}</span>
                   {#if fmt.ready === null}
-                    <Badge variant="accent">Built-in</Badge>
+                    <Badge variant="accent">{m.capture_format_built_in()}</Badge>
                   {:else if fmt.ready}
-                    <Badge variant="accent">Ready</Badge>
+                    <Badge variant="accent">{m.capture_format_ready()}</Badge>
                   {:else}
                     <Button
                       variant="secondary"
                       size="sm"
                       onclick={() => {
                         if (fmt.command) app.openSettingsToCommand(fmt.command);
-                      }}><SettingsIcon class="size-4 shrink-0" aria-hidden="true" />Set up</Button
+                      }}
+                      ><SettingsIcon
+                        class="size-4 shrink-0"
+                        aria-hidden="true"
+                      />{m.capture_format_setup()}</Button
                     >
                   {/if}
                 </div>

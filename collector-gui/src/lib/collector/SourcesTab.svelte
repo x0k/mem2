@@ -3,6 +3,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Alert, Button, Field, Panel, Spinner, Switch } from "mem2-ui";
+  import { localeManager } from "mem2-ui/locale.svelte.js";
   import { createQuery } from "mem2-ui/task.svelte.js";
   import { type UiIcon } from "mem2-ui/types.js";
   import { tick, untrack } from "svelte";
@@ -30,6 +31,8 @@
     sourceSubtitle,
   } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
+  import { sourceTypeLabel } from "#lib/documentCard";
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp, plainStats } from "#lib/store.svelte";
   import {
     sourcePreviews,
@@ -201,14 +204,14 @@
 
   function relativeTime(secs: number): string {
     const diffSecs = Math.max(0, Math.floor(Date.now() / 1000) - secs);
-    if (diffSecs < 60) return "just now";
+    if (diffSecs < 60) return m.sources_time_just_now();
     const minutes = Math.floor(diffSecs / 60);
-    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 60) return m.sources_time_minutes_ago({ count: minutes });
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}h ago`;
+    if (hours < 24) return m.sources_time_hours_ago({ count: hours });
     const days = Math.floor(hours / 24);
-    if (days < 30) return `${days}d ago`;
-    return new Date(secs * 1000).toLocaleDateString();
+    if (days < 30) return m.sources_time_days_ago({ count: days });
+    return new Date(secs * 1000).toLocaleDateString(localeManager.locale);
   }
 
   // Last-run outcome for this source, matched by the same name the
@@ -228,15 +231,17 @@
     const intervalSecs = src.interval_secs ?? app.config?.interval_secs ?? 300;
     if (!(intervalSecs > 0)) return null;
     const diffMs = last + intervalSecs * 1000 - nowMs;
-    if (diffMs <= 0) return "next check due now";
+    if (diffMs <= 0) return m.sources_next_check_due_now();
     const totalMins = Math.ceil(diffMs / 60000);
-    if (totalMins < 60) return `next check in ${totalMins}m`;
+    if (totalMins < 60) return m.sources_next_check_in_minutes({ count: totalMins });
     if (totalMins < 1440) {
       const hours = Math.floor(totalMins / 60);
       const mins = totalMins % 60;
-      return mins > 0 ? `next check in ${hours}h ${mins}m` : `next check in ${hours}h`;
+      return mins > 0
+        ? m.sources_next_check_in_hours_minutes({ hours, minutes: mins })
+        : m.sources_next_check_in_hours({ count: hours });
     }
-    return `next check in ${Math.floor(totalMins / 1440)}d`;
+    return m.sources_next_check_in_days({ count: Math.floor(totalMins / 1440) });
   }
 
   function sourceHeaderSubtitle(src: SourceConfig, si: number): string {
@@ -246,15 +251,15 @@
     const preview = previewFor(src, si);
     if (preview) {
       if (preview.items > 0) {
-        parts.push(`${preview.items} ${preview.items === 1 ? "item" : "items"} collected`);
+        parts.push(m.sources_items_collected({ count: preview.items }));
       }
       if (preview.latestMtimeSecs > 0) {
-        parts.push(`newest item ${relativeTime(preview.latestMtimeSecs)}`);
+        parts.push(m.sources_newest_item({ time: relativeTime(preview.latestMtimeSecs) }));
       }
     }
     const outcome = outcomeFor(src, si);
     if (outcome) {
-      parts.push(`last run: ${plainStats(outcome.stats)}`);
+      parts.push(m.sources_last_run({ stats: plainStats(outcome.stats) }));
     }
     const nextCheck = nextCheckLabel(src, si);
     if (nextCheck) {
@@ -271,11 +276,12 @@
 {#if !app.config}
   <Panel>
     {#if app.loadFailed}
-      <p class="text-err text-sm">Couldn't load the configuration.</p>
-      <Button class="mt-2" onclick={() => app.retryLoad()}>Retry</Button>
+      <p class="text-err text-sm">{m.sources_load_failed()}</p>
+      <Button class="mt-2" onclick={() => app.retryLoad()}>{m.sources_retry()}</Button>
     {:else}
       <p class="text-muted flex items-center gap-2 text-sm">
-        <Spinner /> Loading configuration…
+        <Spinner />
+        {m.sources_loading_config()}
       </p>
     {/if}
   </Panel>
@@ -284,17 +290,16 @@
     {#if !wizardOpen}
       <div class="flex flex-wrap items-center gap-3">
         <Button disabled={app.busy !== null} onclick={() => (wizardOpen = true)}
-          ><Plus class="size-4 shrink-0" aria-hidden="true" />Add a source</Button
+          ><Plus class="size-4 shrink-0" aria-hidden="true" />{m.sources_add_source()}</Button
         >
-        <span class="text-muted text-sm">
-          {app.config.sources.length}
-          {app.config.sources.length === 1 ? "source" : "sources"}
-        </span>
+        <span class="text-muted text-sm"
+          >{m.sources_source_count({ count: app.config.sources.length })}</span
+        >
         <span class="flex-1"></span>
         {#if app.dirty}
-          <span class="text-warn text-sm font-medium">Unsaved changes</span>
+          <span class="text-warn text-sm font-medium">{m.sources_unsaved_changes()}</span>
           <Button variant="ghost" disabled={app.busy !== null} onclick={discardChangesClick}
-            >{confirmDiscard ? "Confirm discard?" : "Discard changes"}</Button
+            >{confirmDiscard ? m.sources_confirm_discard() : m.sources_discard_changes()}</Button
           >
         {/if}
         <BusyLabel />
@@ -304,7 +309,7 @@
           onclick={() => {
             confirmDiscard = false;
             void app.doSaveSettings();
-          }}><Save class="size-4 shrink-0" aria-hidden="true" />Save changes</Button
+          }}><Save class="size-4 shrink-0" aria-hidden="true" />{m.sources_save_changes()}</Button
         >
       </div>
     {/if}
@@ -312,22 +317,23 @@
     {#if wizardOpen}
       <AddSourceTab onDone={() => (wizardOpen = false)} onCancel={() => (wizardOpen = false)} />
     {:else if app.config.sources.length === 0}
-      <Panel title="Empty collection">
+      <Panel title={m.sources_empty_title()}>
         <p class="text-muted text-sm">
-          Nothing is being collected yet. Add a source and the collector will keep it up to date on
-          its own.
+          {m.sources_empty_body()}
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
-          <Button variant="primary" onclick={() => (wizardOpen = true)}>Add a source</Button>
+          <Button variant="primary" onclick={() => (wizardOpen = true)}
+            >{m.sources_add_source()}</Button
+          >
           <Button onclick={() => void goto(resolve("/capture?mode=file"))}
-            >Capture a file instead</Button
+            >{m.sources_capture_file_instead()}</Button
           >
         </div>
       </Panel>
     {/if}
 
     {#if !wizardOpen && app.config.sources.length > 0}
-      <Panel title="Collecting">
+      <Panel title={m.sources_collecting_title()}>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
           <span
             class={["size-2.5 shrink-0 rounded-full", app.daemonRunning ? "bg-accent" : "bg-warn"]}
@@ -335,53 +341,57 @@
           ></span>
           <p class="min-w-52 flex-1 text-sm">
             <span class="text-ink font-medium"
-              >{app.daemonRunning ? "Collecting now" : "Paused"}</span
+              >{app.daemonRunning ? m.sources_collecting_now() : m.sources_paused()}</span
             ><span class="text-muted"
               >{app.daemonRunning
-                ? " — mem2 checks your sources automatically and adds anything new."
-                : " — new items won't be added until you turn collecting on."}</span
+                ? ` — ${m.sources_collecting_description()}`
+                : ` — ${m.sources_paused_description()}`}</span
             >
           </p>
           <div class="ml-auto flex flex-wrap items-center gap-2">
             <Button
               disabled={app.busy !== null || app.dirty}
-              title={app.dirty ? "Save or discard your changes first" : undefined}
-              onclick={() => void app.doRunOnce(false)}>Collect now</Button
+              title={app.dirty ? m.sources_save_or_discard_first() : undefined}
+              onclick={() => void app.doRunOnce(false)}>{m.sources_collect_now()}</Button
             >
             <Button
               disabled={app.busy !== null || app.dirty}
-              title={app.dirty ? "Save or discard your changes first" : undefined}
-              onclick={() => void app.doRunOnce(true)}>Preview</Button
+              title={app.dirty ? m.sources_save_or_discard_first() : undefined}
+              onclick={() => void app.doRunOnce(true)}>{m.sources_preview()}</Button
             >
             {#if app.daemonRunning}
               <Button
                 variant="danger-ghost"
                 disabled={app.busy !== null}
                 onclick={() => void app.doStop()}
-                ><Pause class="size-4 shrink-0" aria-hidden="true" />Pause collecting</Button
+                ><Pause
+                  class="size-4 shrink-0"
+                  aria-hidden="true"
+                />{m.sources_pause_collecting()}</Button
               >
             {:else}
               <Button
                 variant="primary"
                 disabled={app.busy !== null || app.dirty}
-                title={app.dirty ? "Save or discard your changes first" : undefined}
+                title={app.dirty ? m.sources_save_or_discard_first() : undefined}
                 onclick={() => void app.doStart()}
-                ><Play class="size-4 shrink-0" aria-hidden="true" />Turn on automatic collecting</Button
+                ><Play
+                  class="size-4 shrink-0"
+                  aria-hidden="true"
+                />{m.sources_turn_on_collecting()}</Button
               >
             {/if}
             <BusyLabel />
           </div>
         </div>
         <p class="text-muted mt-2 text-xs">
-          {app.dirty
-            ? "Save or discard your changes first — collecting runs on the saved configuration."
-            : "Preview shows what would be added — it saves nothing."}
+          {app.dirty ? m.sources_dirty_collecting_note() : m.sources_preview_note()}
         </p>
         <Switch
           compact
           class="mt-3"
-          title="Start collecting when I log in"
-          description="Opens mem2-collect in the background at sign-in."
+          title={m.sources_autostart_title()}
+          description={m.sources_autostart_description()}
           checked={app.autostart}
           onchange={(value) => void app.toggleAutostart(value)}
         />
@@ -436,27 +446,21 @@
             <div class="border-line mt-4 space-y-3 border-t pt-4">
               {#if shownError}
                 <Alert variant="error">
-                  This source can't be collected right now: {shownError}. Fix the path below —
-                  collecting will fail until it exists.
+                  {m.sources_source_error({ error: shownError })}
                 </Alert>
               {/if}
 
               {#if preview && preview.items === 0}
-                <p class="text-muted text-sm">Nothing collected from here yet.</p>
+                <p class="text-muted text-sm">{m.sources_nothing_collected()}</p>
               {/if}
 
               {#if src.__passwordLiteralSet}
                 <Alert variant="warning">
-                  This source stores a mailbox password directly in the config file. Safer to move
-                  it into an environment variable (see Password setting below) and remove the
-                  password from the raw config.
+                  {m.sources_password_literal_warning()}
                 </Alert>
               {/if}
 
-              <Field
-                label="Name"
-                hint="A label you'll recognise in activity. Example: My notes vault."
-              >
+              <Field label={m.sources_name_label()} hint={m.sources_name_hint()}>
                 <input bind:value={src.name} placeholder="inbox" />
               </Field>
 
@@ -465,29 +469,28 @@
                   id="path-{si}"
                   label={sourcePathLabel(src)}
                   bind:value={src.path}
-                  hint="The place mem2 watches for new items. Use Browse to pick it."
+                  hint={m.sources_path_hint()}
                   browse={sourceHasLocalPath(src) ? () => void app.browseSource(src) : undefined}
                 />
               {/if}
 
               <div class="grid gap-3 sm:grid-cols-2">
-                <Field label="Check automatically">
-                  <IntervalSelect label="Check automatically" bind:value={src.interval_secs} />
+                <Field label={m.sources_check_automatically()}>
+                  <IntervalSelect
+                    label={m.sources_check_automatically()}
+                    bind:value={src.interval_secs}
+                  />
                 </Field>
               </div>
 
               {#if src.type === "folder" && (!src.rules || src.rules.length === 0)}
                 <Alert variant="warning">
-                  mem2 won't collect anything from this folder until at least one matching rule is
-                  set below. The Add source tab presets one for folders and vaults.
+                  {m.sources_folder_no_rules_warning()}
                 </Alert>
               {/if}
 
               {#if src.type === "rss"}
-                <Field
-                  label="Feed URL"
-                  hint="The feed's web address. Leave empty if using the feed file below."
-                >
+                <Field label={m.sources_feed_url()} hint={m.sources_feed_url_hint()}>
                   <input bind:value={src.url} placeholder="https://example.com/feed.xml" />
                 </Field>
               {/if}
@@ -498,16 +501,16 @@
                 bind:expanded={
                   () => advancedOpen[si] ?? false, (value) => (advancedOpen[si] = value)
                 }
-                label="More options"
-                detail="Matching rules and special cases. Most people never need these."
+                label={m.sources_more_options()}
+                detail={m.sources_more_options_detail()}
               />
 
               {#if advancedOpen[si]}
                 <div class="space-y-3">
                   {#if src.type === "folder"}
                     <Switch
-                      title="Look inside subfolders"
-                      description="Also collect files in folders inside this folder."
+                      title={m.sources_recursive_title()}
+                      description={m.sources_recursive_description()}
                       checked={src.recursive !== false}
                       onchange={(value) => (src.recursive = value)}
                     />
@@ -516,14 +519,14 @@
                   {#if src.type === "rss"}
                     <div class="grid gap-3 sm:grid-cols-2">
                       <Switch
-                        title="Get the full article page"
-                        description="Fetch the full article page for each new item."
+                        title={m.sources_fetch_article_title()}
+                        description={m.sources_fetch_article_description()}
                         checked={src.fetch_article === true}
                         onchange={(value) => (src.fetch_article = value)}
                       />
                       <Switch
-                        title="Turn speech into text"
-                        description="When an episode has no transcript, download its audio and transcribe it."
+                        title={m.sources_transcribe_title()}
+                        description={m.sources_transcribe_description()}
                         checked={src.transcribe === true}
                         onchange={(value) => (src.transcribe = value)}
                       />
@@ -532,8 +535,8 @@
 
                   {#if src.type === "youtube_takeout" || src.type === "youtube_api"}
                     <Switch
-                      title="Get subtitles when available"
-                      description="Also fetch published subtitles for each video."
+                      title={m.sources_fetch_subtitles_title()}
+                      description={m.sources_fetch_subtitles_description()}
                       checked={src.fetch_transcripts === true}
                       onchange={(value) => (src.fetch_transcripts = value)}
                     />
@@ -541,60 +544,59 @@
 
                   {#if src.type === "youtube_api" && !fetchSubtitlesConfigured}
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-muted text-xs"
-                        >Subtitles need yt-dlp configured in Settings.</span
-                      >
+                      <span class="text-muted text-xs">{m.sources_subtitles_need_ytdlp()}</span>
                       <Button
                         size="sm"
                         variant="ghost"
                         onclick={() => app.openSettingsToCommand("fetch_subtitles")}
-                        >Add in Settings</Button
+                        >{m.sources_add_in_settings()}</Button
                       >
                     </div>
                   {/if}
 
                   <div>
                     <div class="flex items-center justify-between gap-2">
-                      <h3 class="text-sm font-semibold">What to include</h3>
+                      <h3 class="text-sm font-semibold">{m.sources_what_to_include()}</h3>
                       <Button
                         size="sm"
                         variant="ghost"
                         disabled={app.busy !== null}
-                        onclick={() => addRule(src)}>Add matching rule</Button
+                        onclick={() => addRule(src)}>{m.sources_add_matching_rule()}</Button
                       >
                     </div>
                     <p class="text-muted mt-1 text-xs">
-                      Rules decide which items are saved. Most sources work with the preset rule —
-                      leave these alone unless collecting the wrong things.
+                      {m.sources_rules_hint()}
                     </p>
                     <div class="mt-2 space-y-3">
                       {#each src.rules as rule, ri (ri)}
                         <div class="card-sm space-y-3">
                           <div class="flex items-center justify-between gap-2">
-                            <span class="text-muted text-xs font-medium">Match {ri + 1}</span>
+                            <span class="text-muted text-xs font-medium"
+                              >{m.sources_rule_match_number({ number: ri + 1 })}</span
+                            >
                             <Button
                               size="sm"
                               variant="danger-ghost"
                               disabled={app.busy !== null}
-                              onclick={() => removeRule(src, ri)}>Remove rule</Button
+                              onclick={() => removeRule(src, ri)}>{m.sources_remove_rule()}</Button
                             >
                           </div>
                           <div class="grid gap-3 sm:grid-cols-2">
                             <Field
-                              label="Path pattern"
-                              hint="Example: notes/** matches everything under a notes folder. Blank matches all."
+                              label={m.sources_rule_path_pattern()}
+                              hint={m.sources_rule_path_pattern_hint()}
                             >
                               <input bind:value={rule.path_glob} placeholder="notes/**" />
                             </Field>
                             <Field
-                              label="File name pattern"
-                              hint="Example: *.md for Markdown files. Blank matches all names."
+                              label={m.sources_rule_filename_pattern()}
+                              hint={m.sources_rule_filename_hint()}
                             >
                               <input bind:value={rule.filename_glob} placeholder="*.md" />
                             </Field>
                             <Field
-                              label="File endings"
-                              hint="Separate with commas. Example: md, pdf. Blank means all types."
+                              label={m.sources_rule_file_endings()}
+                              hint={m.sources_rule_file_endings_hint()}
                             >
                               <input
                                 value={extText(rule)}
@@ -602,25 +604,28 @@
                                 oninput={(event) => setExt(rule, event.currentTarget.value)}
                               />
                             </Field>
-                            <Field label="Sender contains" hint="Mail only. Example: example.org">
+                            <Field
+                              label={m.sources_rule_sender_contains()}
+                              hint={m.sources_rule_sender_hint()}
+                            >
                               <input bind:value={rule.from_contains} />
                             </Field>
-                            <Field label="Subject contains">
+                            <Field label={m.sources_rule_subject_contains()}>
                               <input bind:value={rule.subject_contains} />
                             </Field>
                             <Field
-                              label="Text contains"
-                              hint="Only save when the text includes these words."
+                              label={m.sources_rule_text_contains()}
+                              hint={m.sources_rule_text_hint()}
                             >
                               <input bind:value={rule.content_contains} />
                             </Field>
                             <Field
-                              label="Advanced text pattern"
-                              hint="A pattern for matching text (regular expression). Example: invoice|receipt. Leave blank unless you know patterns."
+                              label={m.sources_rule_advanced_pattern()}
+                              hint={m.sources_rule_advanced_hint()}
                             >
                               <input class="font-mono text-xs" bind:value={rule.content_regex} />
                             </Field>
-                            <Field label="Treat matches as">
+                            <Field label={m.sources_rule_treat_as()}>
                               <select
                                 value={rule.source_type ?? ""}
                                 onchange={(event) => {
@@ -629,14 +634,18 @@
                                 }}
                               >
                                 {#each RULE_SOURCE_TYPES as st (st || "(default)")}
-                                  <option value={st}>{st || "Same as source"}</option>
+                                  <option value={st}
+                                    >{st
+                                      ? sourceTypeLabel(st)
+                                      : m.sources_rule_same_as_source()}</option
+                                  >
                                 {/each}
                               </select>
                             </Field>
                           </div>
                           <Switch
-                            title="Skip matching documents"
-                            description="Drop documents that match this rule instead of capturing them."
+                            title={m.sources_rule_skip_title()}
+                            description={m.sources_rule_skip_description()}
                             checked={rule.skip === true}
                             onchange={(value) => (rule.skip = value)}
                           />
@@ -647,21 +656,24 @@
 
                   <div>
                     <div class="flex items-center justify-between gap-2">
-                      <h3 class="text-sm font-semibold">Locked PDF passwords</h3>
+                      <h3 class="text-sm font-semibold">{m.sources_pdf_passwords_title()}</h3>
                       <Button
                         size="sm"
                         variant="ghost"
                         disabled={app.busy !== null}
-                        onclick={() => addPdfPassword(src)}>Add PDF password</Button
+                        onclick={() => addPdfPassword(src)}>{m.sources_add_pdf_password()}</Button
                       >
                     </div>
                     <p class="text-muted mt-1 text-xs">
-                      Passwords for PDFs that ask for one, matched by file pattern.
+                      {m.sources_pdf_passwords_hint()}
                     </p>
                     <div class="mt-2 space-y-2">
                       {#each Object.entries(src.pdf_passwords ?? {}) as [glob, password], pi (pi)}
                         <div class="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                          <Field label="File pattern" hint="Example: bank/*.pdf">
+                          <Field
+                            label={m.sources_pdf_file_pattern()}
+                            hint={m.sources_pdf_file_pattern_hint()}
+                          >
                             <input
                               value={glob}
                               placeholder="*.pdf"
@@ -670,13 +682,13 @@
                             />
                           </Field>
                           <Field
-                            label="Password"
-                            hint="Leave blank if this password is already saved in the file."
+                            label={m.sources_pdf_password_label()}
+                            hint={m.sources_pdf_password_hint()}
                           >
                             <input
                               type="password"
                               value={password}
-                              placeholder="•••••• (leave blank to keep)"
+                              placeholder={m.sources_pdf_password_placeholder()}
                               autocomplete="off"
                               oninput={(event) => {
                                 src.pdf_passwords[glob] = event.currentTarget.value;
@@ -687,7 +699,8 @@
                             size="sm"
                             variant="danger-ghost"
                             disabled={app.busy !== null}
-                            onclick={() => removePdfPassword(src, glob)}>Remove</Button
+                            onclick={() => removePdfPassword(src, glob)}
+                            >{m.sources_remove()}</Button
                           >
                         </div>
                       {/each}
@@ -700,16 +713,16 @@
                 <div
                   class="border-line flex flex-wrap items-center justify-end gap-2 border-t pt-3"
                 >
-                  <span class="text-sm">Really remove? Saving will delete it from the config.</span>
+                  <span class="text-sm">{m.sources_remove_confirm_question()}</span>
                   <Button
                     size="sm"
                     variant="danger-ghost"
                     data-remove-confirm={si}
                     disabled={app.busy !== null}
-                    onclick={() => removeSource(si)}>Confirm removal</Button
+                    onclick={() => removeSource(si)}>{m.sources_confirm_removal()}</Button
                   >
                   <Button size="sm" variant="ghost" onclick={() => (pendingRemoveIndex = null)}
-                    >Keep</Button
+                    >{m.sources_keep()}</Button
                   >
                 </div>
               {:else}
@@ -724,7 +737,7 @@
                           .querySelector<HTMLElement>(`[data-remove-confirm="${si}"]`)
                           ?.focus(),
                       );
-                    }}>Remove source</Button
+                    }}>{m.sources_remove_source()}</Button
                   >
                 </div>
               {/if}

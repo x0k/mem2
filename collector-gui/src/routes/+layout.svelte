@@ -3,6 +3,7 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Button, Toast } from "mem2-ui";
+  import { localeManager } from "mem2-ui/locale.svelte.js";
   import { themeManager } from "mem2-ui/theme.svelte.js";
   import FolderOpenIcon from "~icons/lucide/folder-open";
   import PlusIcon from "~icons/lucide/plus";
@@ -11,6 +12,8 @@
 
   import "../app.css";
   import ConnectionSetupDialog from "#lib/ConnectionSetupDialog.svelte";
+  import { localeAdapter } from "#lib/locale";
+  import { m } from "#lib/paraglide/messages.js";
   import SettingsDialog from "#lib/SettingsDialog.svelte";
   import { createAppStore, setApp } from "#lib/store.svelte";
   import { onPathDrop, setWindowTheme } from "#lib/tauri";
@@ -21,11 +24,15 @@
   // The inline script in app.html already stamped data-theme, so this only
   // syncs the manager's state and starts persistence.
   void themeManager.init(themeAdapter);
+  // Same for the locale: app.html stamped <html lang>; init detects via
+  // Paraglide's strategies and installs the reactive getLocale override.
+  void localeManager.init(localeAdapter);
 
+  // Label fns are invoked in the template so they re-evaluate on a locale flip.
   const NAV_LINKS = [
-    { href: "/", label: "Search", icon: SearchIcon },
-    { href: "/capture", label: "Capture", icon: PlusIcon },
-    { href: "/collector", label: "Collect", icon: FolderOpenIcon },
+    { href: "/", label: () => m.layout_nav_search(), icon: SearchIcon },
+    { href: "/capture", label: () => m.layout_nav_capture(), icon: PlusIcon },
+    { href: "/collector", label: () => m.layout_nav_collect(), icon: FolderOpenIcon },
   ] as const;
 
   let { children } = $props();
@@ -101,7 +108,7 @@
   href="#main"
   class="focus:bg-panel sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-50 focus:rounded-md focus:px-3 focus:py-2"
 >
-  Skip to content
+  {m.layout_skip_to_content()}
 </a>
 
 <div class="shell mx-auto flex h-dvh flex-col px-4 pt-6 pb-6 sm:px-6 lg:flex-row lg:gap-6">
@@ -119,7 +126,10 @@
     </a>
 
     <div class="flex flex-wrap items-center gap-2 lg:flex-1 lg:flex-col lg:items-stretch">
-      <nav aria-label="Main" class="flex flex-wrap gap-1 lg:flex-col lg:items-stretch lg:gap-2">
+      <nav
+        aria-label={m.layout_nav_main_aria_label()}
+        class="flex flex-wrap gap-1 lg:flex-col lg:items-stretch lg:gap-2"
+      >
         {#each NAV_LINKS as link (link.href)}
           {@const LinkIcon = link.icon}
           <a
@@ -131,7 +141,7 @@
             ]}
           >
             <LinkIcon class="hidden size-4 shrink-0 lg:inline-block" aria-hidden="true" />
-            {link.label}
+            {link.label()}
           </a>
         {/each}
       </nav>
@@ -140,12 +150,12 @@
         variant="ghost"
         size="sm"
         class="lg:mt-auto lg:justify-start lg:px-3 lg:py-2.5 lg:text-sm"
-        aria-label="Settings"
-        title="Settings"
+        aria-label={m.layout_settings()}
+        title={m.layout_settings()}
         onclick={() => app.openSettings()}
       >
         <Settings class="size-4 shrink-0" aria-hidden="true" />
-        <span class="hidden lg:inline">Settings</span>
+        <span class="hidden lg:inline">{m.layout_settings()}</span>
       </Button>
     </div>
   </header>

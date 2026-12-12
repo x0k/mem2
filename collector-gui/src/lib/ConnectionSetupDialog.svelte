@@ -7,6 +7,7 @@
   import BusyLabel from "#lib/collector/BusyLabel.svelte";
   import CheckResultsList from "#lib/collector/CheckResultsList.svelte";
   import { modalDialog } from "#lib/modal";
+  import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
 
   const app = getApp();
@@ -45,55 +46,48 @@
       <div class="flex items-center gap-2.5">
         <img src="/favicon.svg" alt="" class="size-8 shrink-0" />
         <h2 id="connection-setup-title" class="text-lg font-semibold">
-          Connect to your mem2 server
+          {m.setup_title()}
         </h2>
       </div>
       <p class="text-muted text-sm">
-        mem2-collect needs to know where your mem2 server is and how to sign in to it.
+        {m.setup_description()}
       </p>
       <div class="space-y-3">
-        <Field
-          label="Server address"
-          hint="If mem2 runs on this same computer, keep http://127.0.0.1:8799. Otherwise use the address where your server runs, like https://mem.example.com."
-        >
+        <Field label={m.setup_server_address_label()} hint={m.setup_server_address_hint()}>
           <input
             bind:value={draft.url}
             placeholder="http://127.0.0.1:8799"
             oninput={() => app.invalidateCheck()}
           />
         </Field>
-        <Field
-          label="API key"
-          hint="Stored in your OS keyring on this device and used immediately — no restart or environment setup needed. Or leave blank to use a MEM2_API_KEY environment variable if one is already set."
-        >
+        <Field label={m.setup_api_key_label()} hint={m.setup_api_key_hint()}>
           <input
             type="password"
             autocomplete="off"
             bind:value={draft.api_key}
-            placeholder="Paste your server API key"
+            placeholder={m.setup_api_key_placeholder()}
             oninput={() => app.invalidateCheck()}
           />
         </Field>
       </div>
       {#if app.wizardChecked === true}
-        <p class="text-sm font-medium">Connected — the server answered.</p>
+        <p class="text-sm font-medium">{m.setup_connected()}</p>
       {:else if app.wizardChecked === false}
         <p class="text-err text-sm">
-          Couldn't reach the server with those settings. You can still continue and fix this later
-          in Settings.
+          {m.setup_unreachable()}
         </p>
       {/if}
       <CheckResultsList results={app.checkResults} />
       <div class="flex flex-wrap items-center gap-2">
         <Button disabled={app.busy !== null} onclick={() => app.wizardTestConnection()}
-          ><PlugZap class="size-4 shrink-0" aria-hidden="true" />Test the connection</Button
+          ><PlugZap class="size-4 shrink-0" aria-hidden="true" />{m.setup_test_connection()}</Button
         >
         <BusyLabel />
         <span class="flex-1"></span>
         <Button
           variant="primary"
           disabled={app.busy !== null || !draft.url.trim()}
-          onclick={connect}>Connect</Button
+          onclick={connect}>{m.setup_connect()}</Button
         >
       </div>
     </div>

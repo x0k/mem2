@@ -10,12 +10,14 @@
   import SourcesTab from "#lib/collector/SourcesTab.svelte";
   import { gotoCollectorTab, isCollectorTab, type CollectorTab } from "#lib/collector/tab";
   import YamlTab from "#lib/collector/YamlTab.svelte";
+  import { m } from "#lib/paraglide/messages.js";
 
-  const TAB_OPTIONS: { value: CollectorTab; label: string; icon: UiIcon }[] = [
-    { value: "sources", label: "Sources", icon: FolderOpen },
-    { value: "logs", label: "Logs", icon: ScrollText },
-    { value: "yaml", label: "Raw config", icon: FileCode },
-  ];
+  // Derived so tab labels re-render when the locale flips.
+  const tabOptions = $derived.by<{ value: CollectorTab; label: string; icon: UiIcon }[]>(() => [
+    { value: "sources", label: m.collector_tab_sources(), icon: FolderOpen },
+    { value: "logs", label: m.collector_tab_logs(), icon: ScrollText },
+    { value: "yaml", label: m.collector_tab_raw_config(), icon: FileCode },
+  ]);
 
   // The tab is URL state: switching rewrites `?tab=` (replace), and
   // in-page gotos (settings → raw config) land on the same URL-driven
@@ -30,9 +32,9 @@
 
 <div class="absolute inset-0 flex min-h-0 flex-col gap-4">
   <Tabs
-    ariaLabel="Collector sections"
+    ariaLabel={m.collector_sections_aria_label()}
     bind:value={() => currentTab, (tab) => gotoCollectorTab(tab)}
-    options={TAB_OPTIONS}
+    options={tabOptions}
   >
     {#snippet children(active)}
       {#if active === "sources"}

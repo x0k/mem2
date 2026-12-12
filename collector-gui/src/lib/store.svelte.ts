@@ -28,6 +28,7 @@ import { createQuery, createTask, waitPrevious, type FailedTask } from "mem2-ui/
 import { createContext } from "svelte";
 
 import { sourcePathIsDirectory } from "#lib/collector/sourceKind";
+import { m } from "#lib/paraglide/messages.js";
 import {
   appInfo as fetchAppInfo,
   autostartEnabled,
@@ -72,12 +73,18 @@ export function errorMessage(err: unknown): string {
 
 export function failureMessage(failure: FailedTask<unknown>): string {
   if (failure.reason === "error") return errorMessage(failure.error);
-  if (failure.reason === "timeout") return "The operation timed out — try again.";
-  return "The operation was aborted.";
+  if (failure.reason === "timeout") return m.store_operation_timed_out();
+  return m.store_operation_aborted();
 }
 
 export function statsSummary(stats: Stats): string {
-  return `+${stats.created} ~${stats.updated} =${stats.duplicate} skipped ${stats.skipped} failed ${stats.failed}`;
+  return m.store_stats_summary({
+    created: stats.created,
+    updated: stats.updated,
+    duplicate: stats.duplicate,
+    skipped: stats.skipped,
+    failed: stats.failed,
+  });
 }
 
 // Plain-language counterpart for result lists (log lines keep the
@@ -85,12 +92,12 @@ export function statsSummary(stats: Stats): string {
 // SourcesTab-local copy dropped.
 export function plainStats(stats: Stats): string {
   const parts: string[] = [];
-  if (stats.created > 0) parts.push(`Added ${stats.created}`);
-  if (stats.updated > 0) parts.push(`Updated ${stats.updated}`);
-  if (stats.duplicate > 0) parts.push(`Already had ${stats.duplicate}`);
-  if (stats.skipped > 0) parts.push(`Skipped ${stats.skipped}`);
-  if (stats.failed > 0) parts.push(`Failed ${stats.failed}`);
-  return parts.length > 0 ? parts.join(" · ") : "Nothing new";
+  if (stats.created > 0) parts.push(m.store_stats_added({ count: stats.created }));
+  if (stats.updated > 0) parts.push(m.store_stats_updated({ count: stats.updated }));
+  if (stats.duplicate > 0) parts.push(m.store_stats_duplicate({ count: stats.duplicate }));
+  if (stats.skipped > 0) parts.push(m.store_stats_skipped({ count: stats.skipped }));
+  if (stats.failed > 0) parts.push(m.store_stats_failed({ count: stats.failed }));
+  return parts.length > 0 ? parts.join(" · ") : m.store_stats_nothing_new();
 }
 
 export function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
@@ -274,10 +281,10 @@ export function createAppStore() {
       return runCheck();
     },
     onSuccess: (result) => {
-      if (result.every((check) => check.ok)) recordSuccess("Connection check passed.");
+      if (result.every((check) => check.ok)) recordSuccess(m.store_connection_check_passed());
       else {
         recordSuccess("");
-        recordLocalError("Some connection checks failed — see the results below.");
+        recordLocalError(m.store_connection_checks_failed());
       }
     },
     onFailure: (failure) => recordFailure(failure),
@@ -304,7 +311,7 @@ export function createAppStore() {
     },
     onSuccess: () => {
       if (connectionConfigured(config)) needsConnectionSetup = false;
-      recordSuccess("Settings saved.");
+      recordSuccess(m.store_settings_saved());
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -317,7 +324,7 @@ export function createAppStore() {
     },
     onSuccess: () => {
       if (connectionConfigured(config)) needsConnectionSetup = false;
-      recordSuccess("YAML saved and reloaded into the form.");
+      recordSuccess(m.store_yaml_saved());
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -328,7 +335,7 @@ export function createAppStore() {
       await reloadConfigAndYaml();
     },
     onSuccess: () => {
-      recordSuccess("Config reloaded from disk.");
+      recordSuccess(m.store_config_reloaded());
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -343,7 +350,9 @@ export function createAppStore() {
       for (const outcome of result) {
         lastCollectionAt[outcome.source] = Date.now();
       }
-      recordSuccess(mode === "dry-run" ? "Preview complete." : "Collection complete.");
+      recordSuccess(
+        mode === "dry-run" ? m.store_preview_complete() : m.store_collection_complete(),
+      );
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -357,7 +366,7 @@ export function createAppStore() {
       // Immediate refresh of the derived daemon status (the polling query
       // below would also pick it up within one tick).
       daemonStatusQuery.run();
-      recordSuccess("Collecting started.");
+      recordSuccess(m.store_collecting_started());
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -369,7 +378,7 @@ export function createAppStore() {
     },
     onSuccess: () => {
       daemonStatusQuery.run();
-      recordSuccess("Collecting paused.");
+      recordSuccess(m.store_collecting_paused());
     },
     onFailure: (failure) => recordFailure(failure),
   });
@@ -427,7 +436,7 @@ export function createAppStore() {
   const downloadUpdateTask = createTask({
     timeoutMs: 600_000,
     execute: async () => downloadAppUpdate(),
-    onSuccess: () => recordSuccess("Update installed."),
+    onSuccess: () => recordSuccess(m.store_update_installed()),
     onFailure: (failure) => recordFailure(failure),
   });
 
@@ -464,7 +473,7 @@ export function createAppStore() {
     onSuccess: (_result, _source, mode) => {
       if (connectionConfigured(config)) needsConnectionSetup = false;
       if (config) expandSourceIndex = config.sources.length - 1;
-      recordSuccess("Source saved.");
+      recordSuccess(m.store_source_saved());
       invalidateCheck();
       if (mode === "start") startTask.run();
     },
@@ -585,30 +594,30 @@ export function createAppStore() {
     task: { readonly isProcessing: boolean };
     label: () => string | null;
   }[] = [
-    { task: keyringTask, label: () => "Storing API key" },
-    { task: downloadUpdateTask, label: () => "Downloading update" },
-    { task: checkQuery, label: () => "Checking connection" },
+    { task: keyringTask, label: () => m.store_busy_storing_api_key() },
+    { task: downloadUpdateTask, label: () => m.store_busy_downloading_update() },
+    { task: checkQuery, label: () => m.store_busy_checking_connection() },
     {
       task: runQuery,
       label: () =>
         runQuery.matches("processing") && runQuery.state.args[0] === "dry-run"
-          ? "Previewing"
-          : "Collecting now",
+          ? m.store_busy_previewing()
+          : m.store_busy_collecting_now(),
     },
-    { task: saveSettingsTask, label: () => "Saving settings" },
-    { task: saveYamlTask, label: () => "Saving YAML" },
-    { task: reloadTask, label: () => "Reloading config" },
-    { task: startTask, label: () => "Turning on collecting" },
-    { task: stopTask, label: () => "Pausing collecting" },
+    { task: saveSettingsTask, label: () => m.store_busy_saving_settings() },
+    { task: saveYamlTask, label: () => m.store_busy_saving_yaml() },
+    { task: reloadTask, label: () => m.store_busy_reloading_config() },
+    { task: startTask, label: () => m.store_busy_turning_on_collecting() },
+    { task: stopTask, label: () => m.store_busy_pausing_collecting() },
     { task: autostartTask, label: () => null },
     {
       task: finishWizardTask,
       label: () =>
         finishWizardTask.matches("processing") && finishWizardTask.state.args[1] === "start"
-          ? "Turning on collecting"
-          : "Saving source",
+          ? m.store_busy_turning_on_collecting()
+          : m.store_busy_saving_source(),
     },
-    { task: browseTask, label: () => "Browsing" },
+    { task: browseTask, label: () => m.store_busy_browsing() },
   ];
 
   const lastCheckOk = $derived(

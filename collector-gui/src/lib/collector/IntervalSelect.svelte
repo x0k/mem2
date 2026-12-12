@@ -1,5 +1,6 @@
 <script lang="ts">
   import { INTERVAL_PRESETS, isPresetInterval } from "#lib/collector/interval";
+  import { m } from "#lib/paraglide/messages.js";
 
   // Preset-or-custom interval editor shared by Settings (default
   // interval) and the per-source selects. Explicit custom-mode state:
@@ -37,19 +38,19 @@
     {#each INTERVAL_PRESETS as preset (preset.value)}
       <option value={String(preset.value)}>{preset.label}</option>
     {/each}
-    <option value="custom">Custom…</option>
+    <option value="custom">{m.interval_custom()}</option>
   </select>
   {#if showCustom}
     <input
       type="number"
       min="5"
       class="field w-24"
-      aria-label="Custom interval in seconds"
+      aria-label={m.interval_custom_aria_label()}
       bind:value
     />
-    <span class="text-muted text-sm">seconds</span>
+    <span class="text-muted text-sm">{m.interval_seconds({ count: value ?? 0 })}</span>
     {#if value != null && value < 5}
-      <span class="text-err text-xs">Minimum 5 seconds</span>
+      <span class="text-err text-xs">{m.interval_minimum_seconds()}</span>
     {/if}
   {/if}
 </div>

@@ -1,13 +1,14 @@
 // Host-side mapping into the shared mem2-ui DocumentCard view-model:
 // raw Doc/Hit rows become display-ready card data (snippet cleaned with
-// summary fallback, source label resolved), plus the English label set
-// (this app has no i18n catalog yet; a future RU catalog supplies these).
+// summary fallback, source label resolved), plus the localized label set.
+// buildDocumentCardLabels() is a function (not a const) so callers invoke
+// it in the template and the labels re-evaluate when the locale flips.
 
 import type { DocumentCardData, DocumentCardLabels } from "mem2-ui/DocumentCard.svelte";
 
 import type { Category as GenCategory } from "#lib/api-types/types.gen";
+import { m } from "#lib/paraglide/messages.js";
 import {
-  SOURCE_TYPES,
   type Category,
   type CategoryKind,
   type Doc,
@@ -34,8 +35,40 @@ function cleanSnippet(text: string | null | undefined): string | null {
   return cleaned || null;
 }
 
+/** Localized label for a source_type machine value; unknown values pass through. */
+export function sourceTypeLabel(value: string): string {
+  switch (value) {
+    case "note":
+      return m.source_type_note();
+    case "web":
+      return m.source_type_web();
+    case "video":
+      return m.source_type_video();
+    case "document":
+      return m.source_type_document();
+    case "other":
+      return m.source_type_other();
+    default:
+      return value;
+  }
+}
+
+/** Localized label for a category kind machine value; unknown kinds pass through. */
+export function categoryKindLabel(kind: string): string {
+  switch (kind) {
+    case "topic":
+      return m.category_kind_topic();
+    case "durability":
+      return m.category_kind_durability();
+    case "language":
+      return m.category_kind_language();
+    default:
+      return kind;
+  }
+}
+
 function sourceLabelOf(sourceType: string): string {
-  return SOURCE_TYPES.find((t) => t.value === sourceType)?.label ?? sourceType;
+  return sourceTypeLabel(sourceType);
 }
 
 /** Build a card view-model from a search/related hit. */
@@ -54,7 +87,7 @@ export function hitToCard(hit: Hit): DocumentCardData {
     distance: hit.distance,
     chunkOrdinal: hit.chunk_ordinal,
     externalId: hit.external_id ?? null,
-    fallbackTitle: "Untitled",
+    fallbackTitle: m.card_untitled(),
   };
 }
 
@@ -73,7 +106,7 @@ export function documentToCard(doc: Doc): DocumentCardData {
     wordCount: doc.word_count,
     embedded: doc.embedded,
     externalId: doc.external_id ?? null,
-    fallbackTitle: "Untitled",
+    fallbackTitle: m.card_untitled(),
   };
 }
 
@@ -95,19 +128,24 @@ export function hasLocalCollectedSource(
   return sources.some((src, i) => sourcePreviewName(src, i) === sourceName);
 }
 
-/** English copy for the shared card's own chrome. */
-export const documentCardLabels: DocumentCardLabels = {
-  matchedBoth: "both",
-  matchedText: "text",
-  matchedSemantic: "semantic",
-  percentSimilar: (percent) => `${percent}% similar`,
-  vectorDistanceTitle: (distance) => `Cosine distance ${distance.toFixed(3)}`,
-  cosineDistanceTitle: (distance) => `Cosine distance ${distance.toFixed(3)}`,
-  filterByCategory: (_kind, label) => `Filter by category ${label}`,
-  filterByDomain: (domain) => `Filter by domain ${domain}`,
-  notFullyEmbedded: "not fully embedded",
-  openOriginal: "Open original",
-  openFile: "Open file",
-  chunk: (number) => `chunk ${number}`,
-  wordCount: (count) => `${count} word${count === 1 ? "" : "s"}`,
-};
+/** Localized copy for the shared card's own chrome. Call in templates so
+ * the labels re-evaluate on a locale flip. */
+export function buildDocumentCardLabels(): DocumentCardLabels {
+  return {
+    matchedBoth: m.card_matched_both(),
+    matchedText: m.card_matched_text(),
+    matchedSemantic: m.card_matched_semantic(),
+    percentSimilar: (percent) => m.card_percent_similar({ percent }),
+    vectorDistanceTitle: (distance) =>
+      m.card_vector_distance_title({ distance: distance.toFixed(3) }),
+    cosineDistanceTitle: (distance) =>
+      m.card_cosine_distance_title({ distance: distance.toFixed(3) }),
+    filterByCategory: (_kind, label) => m.card_filter_by_category({ label }),
+    filterByDomain: (domain) => m.card_filter_by_domain({ domain }),
+    notFullyEmbedded: m.card_not_fully_embedded(),
+    openOriginal: m.card_open_original(),
+    openFile: m.card_open_file(),
+    chunk: (number) => m.card_chunk({ number }),
+    wordCount: (count) => m.card_word_count({ count }),
+  };
+}
