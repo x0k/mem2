@@ -10,6 +10,7 @@ export { default as PanelHead } from "./PanelHead.svelte";
 export { default as SegmentedControl } from "./SegmentedControl.svelte";
 export { default as Spinner } from "./Spinner.svelte";
 export { default as Switch } from "./Switch.svelte";
+export { default as Tabs } from "./Tabs.svelte";
 export { default as ThemeToggle } from "./ThemeToggle.svelte";
 export { default as Toast } from "./Toast.svelte";
 
@@ -35,4 +36,29 @@ export {
   type UiStringKey,
 } from "./locale";
 export { localeManager, type LocaleAdapter, type LocaleManager } from "./locale.svelte.js";
+export {
+  abortPrevious,
+  CompletionError,
+  createQuery,
+  createTask,
+  debounce,
+  forgetPrevious,
+  InitializationError,
+  throttle,
+  waitPrevious,
+  type AbstractFailedTask,
+  type AbstractTaskState,
+  type FailedTask,
+  type ProcessingTask,
+  type Query,
+  type QueryOptions,
+  type Status,
+  type Task,
+  type TaskFailureReason,
+  type TaskFailedByError,
+  type TaskOptions,
+  type TaskState,
+  type TasksCombinator,
+  type TasksCombinatorDecision,
+} from "./task.svelte.js";
 export type { UiIcon } from "./types";

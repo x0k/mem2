@@ -17,7 +17,11 @@
   // radiogroup pattern: a roving tabindex keeps only the checked option
   // (or the first enabled one when nothing is checked) in the tab order,
   // while arrows (wrapping, skipping disabled) and Home/End both move
-  // focus and select.
+  // focus and select. The `field` variant matches `.field` height (42px,
+  // measured: h-9 buttons at 36px + p-0.5 container padding 4px + border
+  // 2px — `.field` controls render 42px in practice, not the assumed
+  // 38px) for form rows beside field inputs/selects; `pill` stays the
+  // compact header-toggle sizing.
   interface Option {
     value: V;
     label?: string;
@@ -33,7 +37,7 @@
     value?: V;
     onchange?: (value: V) => void;
     ariaLabel: string;
-    variant?: "pill" | "joined" | "compact";
+    variant?: "pill" | "joined" | "compact" | "field";
     disabled?: boolean;
     class?: ClassValue;
   }
@@ -56,6 +60,14 @@
       container: "border-line bg-panel inline-flex items-center gap-0.5 rounded-md border p-0.5",
       button:
         "grid h-7 min-w-7 cursor-pointer place-items-center rounded-[5px] px-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50",
+      active: "bg-accent-soft text-accent",
+      inactive: "text-muted hover:bg-panel-2 hover:text-ink",
+      icon: "size-4",
+    },
+    field: {
+      container: "border-line bg-canvas inline-flex items-center gap-0.5 rounded-md border p-0.5",
+      button:
+        "flex h-9 cursor-pointer items-center justify-center rounded-[5px] px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50",
       active: "bg-accent-soft text-accent",
       inactive: "text-muted hover:bg-panel-2 hover:text-ink",
       icon: "size-4",
