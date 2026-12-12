@@ -1,11 +1,10 @@
 <script lang="ts">
-  import { Alert, Button, Panel } from "mem2-ui";
+  import { Alert, Button, createTask, Panel } from "mem2-ui";
 
   import { m } from "#lib/paraglide/messages.js";
 
   import { failureText } from "../api";
   import { createDocument } from "../api-client";
-  import { createTask } from "../task.svelte";
   import { SOURCE_TYPES, type CaptureInput } from "../types";
   interface Props {
     onCaptured?: () => void;

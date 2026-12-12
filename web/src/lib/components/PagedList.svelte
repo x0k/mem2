@@ -1,13 +1,12 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
-  import { Alert, Button } from "mem2-ui";
+  import { Alert, Button, createQuery } from "mem2-ui";
   import { tick } from "svelte";
 
   import { m } from "#lib/paraglide/messages.js";
 
   import { failureText, isUnauthorized } from "../api";
   import type { CardPage, MemoryCard as MemoryCardData } from "../cards";
-  import { createQuery } from "../task.svelte";
   import type { Category } from "../types";
   import MemoryCard from "./MemoryCard.svelte";
   interface Props {

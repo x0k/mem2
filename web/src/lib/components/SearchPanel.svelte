@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { Field, IconButton, Panel, PanelHead, SegmentedControl } from "mem2-ui";
+  import {
+    createQuery,
+    debounce,
+    Field,
+    IconButton,
+    Panel,
+    PanelHead,
+    SegmentedControl,
+  } from "mem2-ui";
   import Blend from "~icons/lucide/blend";
   import Columns2 from "~icons/lucide/columns-2";
   import Power from "~icons/lucide/power";
@@ -13,7 +21,6 @@
   import { listCategories, listDocuments, searchPost } from "../api-client";
   import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
   import { CATEGORY_KINDS } from "../consolidation";
-  import { createQuery, debounce } from "../task.svelte";
   import { SOURCE_TYPES, type CategoryKind } from "../types";
   import DiscoverPanel from "./DiscoverPanel.svelte";
   import PagedList from "./PagedList.svelte";

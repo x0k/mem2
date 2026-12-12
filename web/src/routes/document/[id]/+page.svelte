@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Badge, Button, Panel, PanelHead } from "mem2-ui";
+  import { Alert, Badge, Button, createQuery, createTask, Panel, PanelHead } from "mem2-ui";
   import Globe from "~icons/lucide/globe";
   import Layers from "~icons/lucide/layers";
   import Shapes from "~icons/lucide/shapes";
@@ -20,7 +20,6 @@
   import { ExternalLink } from "#lib/icons.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { getLocale } from "#lib/paraglide/runtime.js";
-  import { createQuery, createTask } from "#lib/task.svelte.ts";
   import { tierInfo } from "#lib/tiers.ts";
 
   import type { PageProps } from "./$types";

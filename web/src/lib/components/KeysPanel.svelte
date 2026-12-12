@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Badge, Button, Panel } from "mem2-ui";
+  import { Alert, Badge, Button, createQuery, createTask, Panel } from "mem2-ui";
 
   import { m } from "#lib/paraglide/messages.js";
 
@@ -7,7 +7,6 @@
   import { createKey, listKeys, revokeKey } from "../api-client";
   import { askConfirm } from "../confirm.svelte";
   import { formatDateTime } from "../format";
-  import { createQuery, createTask } from "../task.svelte";
   import type { ApiKey, NewApiKey } from "../types";
   const keysQuery = createQuery({
     execute: (signal: AbortSignal) => listKeys(signal),
