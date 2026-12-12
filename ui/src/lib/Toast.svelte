@@ -34,28 +34,36 @@
 
 <div
   class={[
-    "bg-panel-2 text-ink fixed right-6 bottom-6 z-[100] flex w-[min(440px,calc(100vw-32px))] items-start gap-[9px] rounded-[10px] border p-[12px_13px] text-xs leading-[18px] shadow-[0_16px_44px_rgba(0,0,0,0.45)]",
+    "bg-panel-2 text-ink fixed right-6 bottom-6 z-[100] grid w-[min(440px,calc(100vw-32px))] grid-cols-[auto_minmax(0,1fr)_auto] gap-[9px] rounded-[10px] border p-[12px_13px] text-xs leading-[18px] shadow-[0_16px_44px_rgba(0,0,0,0.45)]",
     borderClass,
   ]}
   role="status"
   aria-live="polite"
 >
-  {#if kind === "ok"}
-    <CheckIcon class={iconClass} aria-hidden="true" />
-  {:else if kind === "err"}
-    <FailedIcon class={iconClass} aria-hidden="true" />
-  {:else}
-    <InfoIcon class={iconClass} aria-hidden="true" />
-  {/if}
-  <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{text}</span>
+  <!-- Single grid row spanning the toast's full content height: each
+       column stretches to it and centres its content, so the status icon
+       and dismiss button sit centred in their columns at any text length
+       (no line-height-sized wrappers or offsets). -->
+  <span class="grid place-items-center">
+    {#if kind === "ok"}
+      <CheckIcon class={iconClass} aria-hidden="true" />
+    {:else if kind === "err"}
+      <FailedIcon class={iconClass} aria-hidden="true" />
+    {:else}
+      <InfoIcon class={iconClass} aria-hidden="true" />
+    {/if}
+  </span>
+  <span class="min-w-0 self-center [overflow-wrap:anywhere]">{text}</span>
   <!-- Plain button with Tailwind classes (not shared Button/IconButton) to
        keep the compact dismiss look and its error-coloured hover. -->
-  <button
-    type="button"
-    class="text-muted hover:bg-err/15 hover:text-err grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent transition-colors"
-    aria-label={uiString(localeManager.locale, "dismiss")}
-    onclick={ondismiss}
-  >
-    <CloseIcon class="size-4" aria-hidden="true" />
-  </button>
+  <span class="grid place-items-center">
+    <button
+      type="button"
+      class="text-muted hover:bg-err/15 hover:text-err grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent transition-colors"
+      aria-label={uiString(localeManager.locale, "dismiss")}
+      onclick={ondismiss}
+    >
+      <CloseIcon class="size-4" aria-hidden="true" />
+    </button>
+  </span>
 </div>
