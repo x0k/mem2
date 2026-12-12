@@ -492,7 +492,24 @@ impl Config {
             .to_string();
 
         let raw_token = match &self.server.token_env {
-            Some(var) => Some(read_env_secret(var, "server.token_env")?),
+            Some(var) => match read_env_secret(var, "server.token_env") {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    // A keyring key or the standard env fallback wins over
+                    // a stale env-var name in the config (e.g. the GUI
+                    // stored a keyring key but the token_env-clearing save
+                    // was discarded). Only surface the missing-variable
+                    // error when no fallback exists.
+                    let has_fallback = keyring_token().is_some()
+                        || env_nonempty("MEM2_API_KEY").is_some()
+                        || env_nonempty("MEM2_TOKEN").is_some();
+                    if has_fallback {
+                        None
+                    } else {
+                        return Err(e);
+                    }
+                }
+            },
             None => self.server.token.clone(),
         };
         let token = match raw_token {
@@ -1001,6 +1018,26 @@ mod tests {
         );
         assert_eq!(expand_env("no refs $here").unwrap(), "no refs $here");
         assert!(expand_env("${MEM2_COLLECT_UNSET_VAR_XYZ}").is_err());
+    }
+
+    #[test]
+    fn token_env_unset_errors_without_fallback_and_falls_back_with_one() {
+        let text = "server:\n  url: http://127.0.0.1:8799\n  token_env: MEM2_COLLECT_UNSET_VAR_XYZ\nsources: []\n";
+        // SAFETY: tests run in one process and no other test reads
+        // MEM2_API_KEY; both phases run here sequentially.
+        unsafe { std::env::remove_var("MEM2_API_KEY") };
+        unsafe { std::env::remove_var("MEM2_TOKEN") };
+        if keyring_token().is_none() {
+            let err = Config::load_from_str(text, Path::new("collect.yaml")).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("MEM2_COLLECT_UNSET_VAR_XYZ"),
+                "{err:#}"
+            );
+        }
+        unsafe { std::env::set_var("MEM2_API_KEY", "fallback-secret") };
+        let loaded = Config::load_from_str(text, Path::new("collect.yaml")).unwrap();
+        assert_eq!(loaded.token, "fallback-secret");
+        unsafe { std::env::remove_var("MEM2_API_KEY") };
     }
 
     fn write_config(dir: &Path, extra: &str) -> PathBuf {
