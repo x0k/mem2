@@ -857,6 +857,13 @@ mod tests {
             split_template(r#"whisper "{file}" --model "base model""#),
             vec!["whisper", "{file}", "--model", "base model"]
         );
+    }
+
+    // Outside quotes a backslash escapes the next char on unix; on Windows
+    // it is a literal path separator (see the windows test below).
+    #[cfg(unix)]
+    #[test]
+    fn template_splitting_escapes_spaces_outside_quotes() {
         assert_eq!(
             split_template(r"tool a\ b {dir}/x"),
             vec!["tool", "a b", "{dir}/x"]
@@ -873,6 +880,11 @@ mod tests {
         assert_eq!(
             split_template(r#"ffmpeg -i "{dir}\in.wav" "{dir}\out.wav""#),
             vec!["ffmpeg", "-i", r"{dir}\in.wav", r"{dir}\out.wav"]
+        );
+        // No escaping outside quotes either: `\` stays attached to `a`.
+        assert_eq!(
+            split_template(r"tool a\ b {dir}/x"),
+            vec!["tool", r"a\", "b", "{dir}/x"]
         );
     }
 

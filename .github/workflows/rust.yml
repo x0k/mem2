@@ -38,11 +38,14 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      # mem2-collect-gui (Tauri) needs system webview libraries and the built
+      # frontend dist, which this job does not provide; the
+      # collector-windows job checks that crate instead.
+      - run: cargo clippy --locked --workspace --all-targets --exclude mem2-collect-gui -- -D warnings
       # Tests run the built binary against SQLite and Postgres; the Postgres
       # half is skipped unless MEM2_E2E_DATABASE_URL is set above.
-      - run: cargo test --locked --all-targets
-      - run: cargo build --release --locked
+      - run: cargo test --locked --workspace --all-targets --exclude mem2-collect-gui
+      - run: cargo build --release --locked --workspace --exclude mem2-collect-gui
 
   # The collector is a user-hosted daemon with a Windows GUI planned;
   # keep the crate building and testing on MSVC so Windows-only breakage

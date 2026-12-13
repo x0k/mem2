@@ -1072,7 +1072,9 @@ mod tests {
 
     #[test]
     fn committed_schema_matches_generated() {
-        let committed = include_str!("../collector.schema.json");
+        // Windows checkouts may carry CRLF (autocrlf); the generated schema
+        // always uses LF, so normalize before comparing.
+        let committed = include_str!("../collector.schema.json").replace("\r\n", "\n");
         assert_eq!(committed, json_schema().unwrap());
     }
 
