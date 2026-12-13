@@ -180,3 +180,33 @@ Keep the config file's secrets out of the file itself (use `*_env:`), and
 point `state_file:` somewhere writable and backed up — losing it costs a
 re-import, not data, because the server answers `duplicate` for anything
 already captured.
+
+On NixOS no hand-written unit is needed: the flake packages the daemon
+(`nix build .#mem2-collect`) and ships a module that renders the same unit
+from declarative settings (secrets still come from an environment file —
+never put them in `settings`, which lands in the world-readable store):
+
+```nix
+services.mem2-collect = {
+  enable = true;
+  environmentFile = "/run/secrets/mem2-collect.env"; # MEM2_API_KEY=…
+  user = "you"; # omit for a dynamic user (files must then be readable by it)
+  readOnlyPaths = [ "/home/you/inbox" ];
+  settings = {
+    server.url = "http://127.0.0.1:8799";
+    server.token_env = "MEM2_API_KEY";
+    sources = [
+      {
+        name = "inbox";
+        type = "folder";
+        path = "/home/you/inbox";
+        rules = [ { path_glob = "*"; } ];
+      }
+    ];
+  };
+};
+```
+
+`settings` source paths must be absolute (relative ones would resolve
+against the generated config in the Nix store). Prefer a hand-written
+file? Set `configFile` instead of `settings`.

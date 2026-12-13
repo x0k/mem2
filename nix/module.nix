@@ -6,6 +6,27 @@
 }:
 let
   cfg = config.services.mem2;
+  collectCfg = config.services.mem2-collect;
+
+  # The collector's YAML: the user's own config file, or one generated
+  # from `settings` (with an absolute state_file defaulted in, because a
+  # relative one would resolve under the read-only store config).
+  collectConfigFile =
+    if collectCfg.configFile != null then
+      collectCfg.configFile
+    else if collectCfg.settings != null then
+      (pkgs.formats.yaml { }).generate "mem2-collect.yaml" (
+        collectCfg.settings
+        // lib.optionalAttrs (!(collectCfg.settings ? state_file)) {
+          state_file = collectCfg.stateFile;
+        }
+      )
+    else
+      # (The enabled config also asserts this for toplevel builds;
+      # throwing here keeps direct unit evaluation readable too.)
+      throw "services.mem2-collect requires exactly one of configFile and settings.";
+
+  collectStateDir = builtins.dirOf collectCfg.stateFile;
 
   # "127.0.0.1:8799" / "[::]:8799" -> 8799
   port =
@@ -115,66 +136,256 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    systemd.services.mem2 = {
-      description = "mem2 personal memory search";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
+  options.services.mem2-collect = {
+    enable = lib.mkEnableOption "mem2-collect, the user-hosted collector daemon (files, mail and feeds into a mem2 server)";
 
-      serviceConfig = {
-        Type = "simple";
-        ExecStart = "${cfg.package}/bin/mem2";
-
-        DynamicUser = cfg.user == null;
-        User = cfg.user;
-        Group = cfg.group;
-        StateDirectory = "mem2";
-        WorkingDirectory = stateDir;
-
-        Environment = [
-          "MEM2_ADDR=${cfg.address}"
-          "MEM2_DB=${cfg.database}"
-          "RUST_LOG=${cfg.logLevel}"
-        ];
-        EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
-
-        Restart = "on-failure";
-        RestartSec = "3s";
-
-        # Hardening. ProtectSystem=strict + ReadWritePaths means the process can
-        # only write its own state directory (and /tmp, which PrivateTmp empties).
-        NoNewPrivileges = true;
-        PrivateTmp = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        RestrictNamespaces = true;
-        ReadWritePaths = [ stateDir ];
-        CapabilityBoundingSet = "";
-        AmbientCapabilities = "";
-      };
-
-      unitConfig = {
-        StartLimitIntervalSec = "60s";
-        StartLimitBurst = "5";
-      };
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = ''
+        The mem2-collect package to run. The flake's `nixosModules.default`
+        sets this to `self.packages.''${system}.mem2-collect` (mkDefault);
+        import `nix/module.nix` directly and set it yourself.
+      '';
+      example = lib.literalExpression "self.packages.\${system}.mem2-collect";
     };
 
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ port ];
-
-    users.groups = lib.optionalAttrs (cfg.group != null) {
-      "${cfg.group}" = { };
+    configFile = lib.mkOption {
+      type = with lib.types; nullOr path;
+      default = null;
+      description = ''
+        Path to a mem2-collect.yaml (see `collector/mem2-collect.example.yaml`).
+        Exactly one of `configFile` and `settings` must be set. Secrets stay
+        out of the file (`server.token_env`, `password_env`, ... name
+        variables; see `environmentFile`). With a hand-written file, set an
+        absolute `state_file:` in it — the default would put the state file
+        next to the config, which is rarely writable for the service user.
+      '';
+      example = "/etc/mem2-collect.yaml";
     };
-    users.users = lib.optionalAttrs (cfg.user != null) {
-      "${cfg.user}" = {
-        group = cfg.group;
-        isSystemUser = true;
-      };
+
+    settings = lib.mkOption {
+      type = with lib.types; nullOr (attrsOf anything);
+      default = null;
+      description = ''
+        mem2-collect configuration as an attribute set, rendered to YAML.
+        Exactly one of `configFile` and `settings` must be set. Unless
+        `settings.state_file` is set (absolute), `stateFile` below is
+        written in. Relative `path:` values in sources resolve against
+        the generated config's directory (the Nix store), so use absolute
+        source paths here.
+      '';
+      example = lib.literalExpression ''
+        {
+          server.url = "http://127.0.0.1:8799";
+          server.token_env = "MEM2_API_KEY";
+          sources = [
+            {
+              name = "inbox";
+              type = "folder";
+              path = "/home/you/inbox";
+            }
+          ];
+        }
+      '';
+    };
+
+    environmentFile = lib.mkOption {
+      type = with lib.types; nullOr path;
+      default = null;
+      description = ''
+        `EnvironmentFile=`-style file holding the secrets the config names:
+        `MEM2_API_KEY` (or `MEM2_TOKEN`), plus any `*_env` variables your
+        sources use (IMAP/YouTube/...). Keep it mode `600` owned by root,
+        e.g. `/run/secrets/mem2-collect.env` filled in by your secret
+        manager. Do not put secrets in `settings` — they would land in the
+        world-readable Nix store.
+      '';
+      example = "/run/secrets/mem2-collect.env";
+    };
+
+    stateFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/mem2-collect/mem2-collect.state.json";
+      description = ''
+        Where the collector keeps its scan state (content hashes, cursors).
+        Its parent directory is created and made writable through
+        `StateDirectory`, so keep it under `/var/lib/mem2-collect`. Used as
+        the generated config's `state_file` when `settings` has none; with
+        `configFile`, the file itself must point here (or at another path
+        in `readWritePaths`).
+      '';
+    };
+
+    user = lib.mkOption {
+      type = with lib.types; nullOr str;
+      default = null;
+      description = ''
+        Run as this user instead of a dynamic one. `null` (default) means
+        `DynamicUser=true`. Set it to the account that owns the collected
+        files if they are not world-readable — a dynamic user only sees
+        what the permissions and `readOnlyPaths`/`readWritePaths` allow.
+      '';
+    };
+
+    group = lib.mkOption {
+      type = with lib.types; nullOr str;
+      default = null;
+      description = "Primary group when `user` is set. Ignored with `DynamicUser`.";
+    };
+
+    readOnlyPaths = lib.mkOption {
+      type = with lib.types; listOf str;
+      default = [ ];
+      description = ''
+        Paths to bind read-only into the service sandbox (the source trees
+        it collects from, e.g. a documents folder or maildir). With
+        `ProtectSystem=strict` these are also what make such paths visible
+        writable-tree mounts; home directories are not hidden by this
+        module (`ProtectHome` is off) because collecting from home is the
+        normal case.
+      '';
+      example = [ "/home/you/Documents" ];
+    };
+
+    readWritePaths = lib.mkOption {
+      type = with lib.types; listOf str;
+      default = [ ];
+      description = "Additional writable paths (besides the state directory), e.g. a folder the collector must not modify except for its own markers.";
+      example = [ "/srv/inbox" ];
     };
   };
+
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable {
+      systemd.services.mem2 = {
+        description = "mem2 personal memory search";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        wantedBy = [ "multi-user.target" ];
+
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = "${cfg.package}/bin/mem2";
+
+          DynamicUser = cfg.user == null;
+          User = cfg.user;
+          Group = cfg.group;
+          StateDirectory = "mem2";
+          WorkingDirectory = stateDir;
+
+          Environment = [
+            "MEM2_ADDR=${cfg.address}"
+            "MEM2_DB=${cfg.database}"
+            "RUST_LOG=${cfg.logLevel}"
+          ];
+          EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
+
+          Restart = "on-failure";
+          RestartSec = "3s";
+
+          # Hardening. ProtectSystem=strict + ReadWritePaths means the process can
+          # only write its own state directory (and /tmp, which PrivateTmp empties).
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          RestrictNamespaces = true;
+          ReadWritePaths = [ stateDir ];
+          CapabilityBoundingSet = "";
+          AmbientCapabilities = "";
+        };
+
+        unitConfig = {
+          StartLimitIntervalSec = "60s";
+          StartLimitBurst = "5";
+        };
+      };
+
+      networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ port ];
+
+      users.groups = lib.optionalAttrs (cfg.group != null) {
+        "${cfg.group}" = { };
+      };
+      users.users = lib.optionalAttrs (cfg.user != null) {
+        "${cfg.user}" = {
+          isSystemUser = true;
+        }
+        // lib.optionalAttrs (cfg.group != null) {
+          group = cfg.group;
+        };
+      };
+    })
+
+    (lib.mkIf collectCfg.enable {
+      assertions = [
+        {
+          assertion = (collectCfg.configFile != null) != (collectCfg.settings != null);
+          message = "services.mem2-collect requires exactly one of configFile and settings.";
+        }
+      ];
+
+      systemd.services.mem2-collect = {
+        description = "mem2 collector (files, mail and feeds into mem2)";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        wantedBy = [ "multi-user.target" ];
+
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = "${collectCfg.package}/bin/mem2-collect --config ${collectConfigFile}";
+
+          DynamicUser = collectCfg.user == null;
+          User = collectCfg.user;
+          Group = collectCfg.group;
+          StateDirectory = "mem2-collect";
+
+          EnvironmentFile = lib.optional (collectCfg.environmentFile != null) collectCfg.environmentFile;
+
+          Restart = "on-failure";
+          RestartSec = "3s";
+
+          # Hardening. Unlike the server, the collector's job is reading
+          # the user's own trees, so ProtectHome stays off (a dynamic
+          # user still only reads what permissions allow) and the caller
+          # lists the source trees in readOnlyPaths/readWritePaths.
+          # Writes are otherwise confined to the state directory.
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectSystem = "strict";
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          RestrictNamespaces = true;
+          ReadWritePaths = [ collectStateDir ] ++ collectCfg.readWritePaths;
+          ReadOnlyPaths = collectCfg.readOnlyPaths;
+          CapabilityBoundingSet = "";
+          AmbientCapabilities = "";
+        };
+
+        unitConfig = {
+          StartLimitIntervalSec = "60s";
+          StartLimitBurst = "5";
+        };
+      };
+
+      users.groups = lib.optionalAttrs (collectCfg.group != null) {
+        "${collectCfg.group}" = { };
+      };
+      users.users = lib.optionalAttrs (collectCfg.user != null) {
+        "${collectCfg.user}" = {
+          isSystemUser = true;
+        }
+        // lib.optionalAttrs (collectCfg.group != null) {
+          group = collectCfg.group;
+        };
+      };
+    })
+  ];
 }

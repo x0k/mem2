@@ -69,6 +69,10 @@ services.mem2 = {
 };
 ```
 
+The same flake also packages the headless collector daemon and its
+service (`services.mem2-collect`, fed by an environment file holding
+`MEM2_API_KEY`) — see [Files, mail and feeds](/collector/#running-it-as-a-service).
+
 ## Optional: an AI provider
 
 mem2 works without any AI provider: capture and exact-word search are fully

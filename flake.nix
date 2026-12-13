@@ -112,7 +112,7 @@
           inherit (finalAttrs) pname version src;
           pnpm = pkgs.pnpm_12;
           fetcherVersion = 5;
-          hash = "sha256-4zIlk5AXQFpaQ/CL0ty1H9nQDtFLlMP/yMFbmpo67HQ=";
+          hash = "sha256-lwKhuktsHL0JfDjpynqSPPyrvr4XNuQCkm/U/1j5JXE=";
         };
 
         nativeBuildInputs = [
@@ -136,7 +136,9 @@
 
       # Only the Rust workspace belongs in the build source: data/ holds local
       # databases and target/ is build output. The crate itself is under server/.
-      # The SPA arrives through `web`.
+      # The SPA arrives through `web`. collector-gui/src-tauri is included
+      # because Cargo resolves every workspace member's manifest even when
+      # building only the server package.
       source = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
@@ -145,6 +147,7 @@
           ./server
           ./urlcanon
           ./collector
+          ./collector-gui/src-tauri
         ];
       };
 
@@ -159,6 +162,17 @@
           cp -r ${web} web/dist
         '';
         cargoLock.lockFile = ./Cargo.lock;
+        # Build/test only this package: without -p, cargo builds every
+        # workspace member, including mem2-collect-gui, whose Tauri deps
+        # (glib-sys & friends) then need GTK/WebKitGTK in this derivation.
+        cargoBuildFlags = [
+          "-p"
+          "mem2"
+        ];
+        cargoTestFlags = [
+          "-p"
+          "mem2"
+        ];
         # The nixpkgs cargo hook forces system libraries in configure
         # (AWS_LC_SYS_USE_SYSTEM=1, ZSTD_SYS_USE_PKG_CONFIG=1,
         # LIBSQLITE3_SYS_USE_PKG_CONFIG=1), but this workspace builds the
@@ -185,6 +199,37 @@
         };
       };
 
+      # The headless collector daemon: same workspace source, no web dist
+      # (it posts captures to a server; it serves nothing itself).
+      mem2Collect = pkgs.rustPlatform.buildRustPackage {
+        pname = "mem2-collect";
+        version = "0.2.1";
+        src = source;
+        cargoLock.lockFile = ./Cargo.lock;
+        # Only this package (see the `mem2` derivation).
+        cargoBuildFlags = [
+          "-p"
+          "mem2-collect"
+        ];
+        cargoTestFlags = [
+          "-p"
+          "mem2-collect"
+        ];
+        # Same sandbox library fixups as the `mem2` derivation (see there).
+        preBuild = ''
+          unset AWS_LC_SYS_USE_SYSTEM
+          unset ZSTD_SYS_USE_PKG_CONFIG
+          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
+          export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+        '';
+        doCheck = true;
+        meta = with lib; {
+          description = "mem2-collect: user-hosted collector daemon for mem2 (files, mail and feeds)";
+          mainProgram = "mem2-collect";
+          license = licenses.mit;
+        };
+      };
+
       # The collector GUI frontend: same sandboxed pnpm build as `web`,
       # copied into collector-gui/dist where the Tauri crate embeds it.
       guiSrc = lib.fileset.toSource {
@@ -196,6 +241,9 @@
           ./collector-gui/package.json
           ./collector-gui/vite.config.ts
           ./collector-gui/tsconfig.json
+          ./collector-gui/messages
+          ./collector-gui/project.inlang/paraglide.config.mjs
+          ./collector-gui/project.inlang/settings.json
           ./collector-gui/src
           ./collector-gui/static
           ./ui/package.json
@@ -214,7 +262,7 @@
           inherit (finalAttrs) pname version src;
           pnpm = pkgs.pnpm_12;
           fetcherVersion = 5;
-          hash = "sha256-6jp+gN9AP2RK3ll/RHqznVPhkw4VhxVmnQ/vdcN91S4=";
+          hash = "sha256-PTSLJrQ/zBIZ9u34shse9WwsynUmbNRFxaVgNaknpXE=";
         };
 
         nativeBuildInputs = [
@@ -260,6 +308,12 @@
           cp -r ${guiWeb} collector-gui/dist
         '';
         cargoLock.lockFile = ./Cargo.lock;
+        # Only this package (see the `mem2` derivation): without -p the
+        # install hook would also copy the server/collector binaries.
+        cargoBuildFlags = [
+          "-p"
+          "mem2-collect-gui"
+        ];
         # Same sandbox library fixups as the `mem2` derivation (see there).
         preBuild = ''
           unset AWS_LC_SYS_USE_SYSTEM
@@ -278,8 +332,8 @@
           pkgs.libsoup_3
           pkgs.libayatana-appindicator
         ];
-        # The default cargo install hook copies every workspace binary;
-        # keep only the GUI and add the desktop entry + icon.
+        # cargoBuildFlags above already limits the build to this package;
+        # keep only the GUI binary anyway, then add the desktop entry + icon.
         postInstall = ''
           find $out/bin -type f ! -name mem2-collect-gui -delete
           # Runtime environment the GApps hook does not provide here:
@@ -317,29 +371,56 @@
         default = mem2;
         mem2 = mem2;
         web = web;
+        mem2-collect = mem2Collect;
         mem2-collect-gui = collectorGui;
       };
 
       # `meta.mainProgram` already makes `nix run path:.` work; the explicit app is
       # for `nix run path:.#apps.x86_64-linux.default`. (`lib.mkAppMdl` was removed
       # from nixpkgs, so this is written out.)
-      apps.${system}.default = {
-        type = "app";
-        program = "${mem2}/bin/mem2";
-        meta = {
-          description = "Run the mem2 HTTP service";
+      apps.${system} = {
+        default = {
+          type = "app";
+          program = "${mem2}/bin/mem2";
+          meta = {
+            description = "Run the mem2 HTTP service";
+          };
+        };
+
+        mem2-collect-gui = {
+          type = "app";
+          program = "${collectorGui}/bin/mem2-collect-gui";
+          meta = {
+            description = "Run the mem2 collector GUI";
+          };
+        };
+
+        mem2-collect = {
+          type = "app";
+          program = "${mem2Collect}/bin/mem2-collect";
+          meta = {
+            description = "Run the mem2 collector daemon";
+          };
         };
       };
 
-      apps.${system}.mem2-collect-gui = {
-        type = "app";
-        program = "${collectorGui}/bin/mem2-collect-gui";
-        meta = {
-          description = "Run the mem2 collector GUI";
+      # The NixOS module, plus this flake's packages as the defaults for
+      # both services (mkDefault: an explicit `package =` still wins).
+      # Importing nix/module.nix directly (plain NixOS, no flake) leaves
+      # the package options without defaults, as documented there.
+      nixosModules.default =
+        {
+          lib,
+          pkgs,
+          ...
+        }:
+        {
+          imports = [ ./nix/module.nix ];
+          services.mem2.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.mem2;
+          services.mem2-collect.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.mem2-collect;
         };
-      };
-
-      nixosModules.default = import ./nix/module.nix;
 
       devShells.${system}.default = pkgs.mkShell {
         packages = [
