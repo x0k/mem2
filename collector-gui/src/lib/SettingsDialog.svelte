@@ -41,16 +41,17 @@
 
   function saveSettings(): void {
     const key = apiKeyInput.trim();
-    // Read-only config: the server URL lives in the config file and
-    // cannot change, but the API key is keyring-only — store just it.
+    // In read-only mode doSaveSettings is a no-op in the store (the
+    // server URL lives in the config file and cannot change), but
+    // the API key is keyring-only, so storing it still works.
     if (!key) {
-      if (!app.configReadOnly) app.doSaveSettings();
+      app.doSaveSettings();
       return;
     }
     app.setServerApiKeyValue(key, (stored) => {
       if (!stored) return;
       apiKeyInput = "";
-      if (!app.configReadOnly) app.doSaveSettings();
+      app.doSaveSettings();
     });
   }
 
