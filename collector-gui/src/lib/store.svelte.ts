@@ -445,6 +445,14 @@ export function createAppStore() {
     },
   });
 
+  // The automatic (startup) check: a no-op when launched with
+  // --disable-automatic-updates. Manual checks go through
+  // checkForUpdateNow below and are not gated.
+  function runAutomaticUpdateCheck(): void {
+    if (automaticUpdatesDisabled) return;
+    checkUpdateTask.run();
+  }
+
   const downloadUpdateTask = createTask({
     timeoutMs: 600_000,
     execute: async () => downloadAppUpdate(),
@@ -530,7 +538,7 @@ export function createAppStore() {
       daemonStatusQuery.current = result.running;
       autostart = result.auto;
       markClean();
-      if (!automaticUpdatesDisabled) checkUpdateTask.run();
+      runAutomaticUpdateCheck();
     },
     onFailure: (failure) => {
       loadFailed = true;
