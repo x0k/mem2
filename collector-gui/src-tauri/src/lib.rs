@@ -338,6 +338,22 @@ fn setup_tray(handle: &tauri::AppHandle, tray_state: AppState) -> tauri::Result<
     Ok(())
 }
 
+/// Whether closing the main window should quit the app instead of
+/// hiding it to the tray (`--quit-on-close`, or the
+/// `MEM2_GUI_QUIT_ON_CLOSE=1` fallback for launchers that cannot pass
+/// args). For running the GUI as a plain foreground app with no tray
+/// presence and no background polling after the window closes; the
+/// daemon is drained before exit, exactly like the tray Quit item.
+fn quit_on_close() -> bool {
+    std::env::args().any(|a| a == "--quit-on-close")
+        || matches!(
+            std::env::var("MEM2_GUI_QUIT_ON_CLOSE")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Ok("1" | "true" | "yes")
+        )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (log_tx, _) = broadcast::channel::<String>(1024);
@@ -378,8 +394,10 @@ pub fn run() {
             // The window starts hidden (tauri.conf.json) so autostart
             // launches stay in the tray; show it unless launched with
             // --hidden (autostart) — second-instance launches without
-            // the flag still surface it via show_main_window.
-            if !std::env::args().any(|a| a == "--hidden") {
+            // the flag still surface it via show_main_window. In
+            // quit-on-close mode there is no tray to hide to, so
+            // --hidden is ignored and the window always shows.
+            if quit_on_close() || !std::env::args().any(|a| a == "--hidden") {
                 if let Some(window) = app.handle().get_webview_window("main") {
                     let _ = window.show();
                 }
@@ -395,29 +413,40 @@ pub fn run() {
                 });
             }
 
-            setup_tray(app.handle(), app.state::<AppState>().inner().clone())?;
-            // Keep the tray toggle label in sync even when the daemon
-            // starts/stops outside the tray menu (UI buttons, exit).
-            let watcher_state = app.state::<AppState>().inner().clone();
-            tauri::async_runtime::spawn(async move {
-                let mut last_running: Option<bool> = None;
-                loop {
-                    let running = daemon_is_running(watcher_state.inner.as_ref()).await;
-                    if last_running != Some(running) {
-                        last_running = Some(running);
-                        set_tray_toggle_label(&watcher_state.inner, running);
+            if !quit_on_close() {
+                setup_tray(app.handle(), app.state::<AppState>().inner().clone())?;
+                // Keep the tray toggle label in sync even when the daemon
+                // starts/stops outside the tray menu (UI buttons, exit).
+                let watcher_state = app.state::<AppState>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_running: Option<bool> = None;
+                    loop {
+                        let running = daemon_is_running(watcher_state.inner.as_ref()).await;
+                        if last_running != Some(running) {
+                            last_running = Some(running);
+                            set_tray_toggle_label(&watcher_state.inner, running);
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                }
-            });
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             // Close-to-tray: collecting continues in the background;
-            // quit from the tray menu.
+            // quit from the tray menu. In quit-on-close mode there is
+            // no tray: drain polling (as the tray Quit item does) and
+            // exit instead.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if let Err(e) = window.hide() {
+                if quit_on_close() {
+                    let app = window.app_handle().clone();
+                    let inner = app.state::<AppState>().inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = stop_daemon_inner(&inner).await;
+                        app.exit(0);
+                    });
+                } else if let Err(e) = window.hide() {
                     tracing::warn!(error = %e, "failed to hide window on close-to-tray");
                 }
             }
