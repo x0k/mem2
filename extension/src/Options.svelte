@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import { Button, LanguageToggle, Tabs, ThemeToggle, Toast } from "mem2-ui";
+  import { Alert, Button, LanguageToggle, Tabs, ThemeToggle } from "mem2-ui";
   import { uiString } from "mem2-ui/locale.js";
   import { localeManager } from "mem2-ui/locale.svelte.js";
   import { onMount } from "svelte";
@@ -783,7 +783,10 @@
 </div>
 
 {#if statusText}
-  <Toast variant={statusKind === "ok" ? "success" : statusKind === "err" ? "error" : "info"}>
+  <Alert
+    floating
+    variant={statusKind === "ok" ? "success" : statusKind === "err" ? "error" : "info"}
+  >
     {#snippet icon()}
       {#if statusKind === "ok"}
         <CheckIcon class="text-ok size-4 shrink-0" aria-hidden="true" />
@@ -804,7 +807,7 @@
       </button>
     {/snippet}
     {statusText}
-  </Toast>
+  </Alert>
 {/if}
 
 <style>

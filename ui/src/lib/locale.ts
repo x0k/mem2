@@ -45,7 +45,8 @@ export function applyLocale(locale: AppLocale): void {
 /**
  * Strings rendered by the shared ui components themselves. Host-app copy
  * lives in each app's Paraglide catalog; keeping these here lets
- * ThemeToggle, LanguageToggle, Toast and Spinner localize without
+ * ThemeToggle, LanguageToggle, Spinner and toast callers (the dismiss
+ * label) localize without
  * importing an app's generated messages into the package.
  */
 const UI_STRINGS = {

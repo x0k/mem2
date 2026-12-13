@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Button, Toast } from "mem2-ui";
+  import { Alert, Button } from "mem2-ui";
   import { uiString } from "mem2-ui/locale.js";
   import { localeManager } from "mem2-ui/locale.svelte.js";
   import { themeManager } from "mem2-ui/theme.svelte.js";
@@ -183,7 +183,7 @@
 {/snippet}
 
 {#if app.error}
-  <Toast variant="error">
+  <Alert floating variant="error">
     {#snippet icon()}
       <CircleXIcon class="text-err size-4 shrink-0" aria-hidden="true" />
     {/snippet}
@@ -191,10 +191,10 @@
       {@render toastDismiss()}
     {/snippet}
     {app.error}
-  </Toast>
+  </Alert>
 {/if}
 {#if app.notice}
-  <Toast variant="success">
+  <Alert floating variant="success">
     {#snippet icon()}
       <CircleCheckIcon class="text-ok size-4 shrink-0" aria-hidden="true" />
     {/snippet}
@@ -202,5 +202,5 @@
       {@render toastDismiss()}
     {/snippet}
     {app.notice}
-  </Toast>
+  </Alert>
 {/if}
