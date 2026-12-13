@@ -11,7 +11,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # determinate: false installs upstream Nix: no FlakeHub login
+      # attempt (and its "FlakeHub registration required" annotations).
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          determinate: false
       - name: Check Nix formatting
         run: nix fmt -- --check flake.nix nix/module.nix
       # Evaluate everything (packages, devShell, NixOS module) without
@@ -34,7 +38,11 @@ jobs:
         package: [mem2, web, mem2-collect, mem2-collect-gui]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # determinate: false installs upstream Nix: no FlakeHub login
+      # attempt (and its "FlakeHub registration required" annotations).
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          determinate: false
       # Cache the Nix store in the GitHub Actions cache: the sandboxed
       # Rust + pnpm builds are otherwise paid in full on every run;
       # unchanged inputs become cache hits after the first run.
