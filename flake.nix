@@ -105,7 +105,7 @@
 
       web = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "mem2-web";
-        version = "0.1.1";
+        version = "0.2.0";
         src = webSrc;
 
         pnpmDeps = pkgs.fetchPnpmDeps {
@@ -150,7 +150,7 @@
 
       mem2 = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2";
-        version = "0.1.1";
+        version = "0.2.0";
         # pkgs.rustPlatform is nixpkgs' own toolchain (rustc 1.99), the same one
         # the dev shell uses: no fenix, no rust-overlay, so the two cannot drift.
         src = source;
@@ -207,7 +207,7 @@
 
       guiWeb = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "mem2-collector-gui-web";
-        version = "0.1.1";
+        version = "0.2.0";
         src = guiSrc;
 
         pnpmDeps = pkgs.fetchPnpmDeps {
@@ -253,7 +253,7 @@
 
       collectorGui = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2-collect-gui";
-        version = "0.1.1";
+        version = "0.2.0";
         src = guiSource;
         postPatch = ''
           mkdir -p collector-gui
