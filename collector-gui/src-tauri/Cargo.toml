@@ -11,6 +11,16 @@ rust-version = "1.94"
 name = "mem2_collect_gui_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Forwarded by `tauri build` (and by the Nix derivation) for release
+# builds: without it, generate_context!() compiles the app in dev
+# mode and the webview tries http://localhost:1420 (the Vite dev
+# server) instead of the embedded frontend — a white screen saying
+# "Could not connect to localhost: Connection refused" outside
+# `tauri dev`. Deliberately not a default feature: `tauri dev` and
+# plain `cargo run` must stay in dev mode.
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -314,6 +314,12 @@
           "-p"
           "mem2-collect-gui"
         ];
+        # Production webview context: like `tauri build`, enable the
+        # crate's custom-protocol feature so generate_context!()
+        # embeds/loads the frontend instead of pointing the webview
+        # at the Vite dev server (http://localhost:1420 — the white
+        # "Could not connect to localhost" screen in plain cargo builds).
+        buildFeatures = [ "custom-protocol" ];
         # Same sandbox library fixups as the `mem2` derivation (see there).
         preBuild = ''
           unset AWS_LC_SYS_USE_SYSTEM
