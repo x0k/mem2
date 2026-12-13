@@ -157,6 +157,11 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 mk gd
 - Closing the window hides it to the tray; polling continues. Quit
   from the tray menu. The tray menu also has a Start/Stop polling
   toggle whose label follows whether polling is actually running.
+  `--quit-on-close` runs the app as a plain foreground app instead:
+  no tray icon is created, `--hidden` is ignored, and closing the
+  window drains polling and quits (like the tray Quit item) rather
+  than hiding to the tray. `MEM2_GUI_QUIT_ON_CLOSE=1` is accepted as
+  a fallback for launchers that cannot pass args.
 - Start-at-logon is the optional `Autostart` toggle in the header.
 - **Run once** / **Import** while the daemon is polling are refused
   rather than racing the daemon's state file.
