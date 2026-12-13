@@ -86,8 +86,11 @@ jobs:
         with:
           tool: cross
       # Cross compiles in a container with an older glibc than the runner, so
-      # the release works on distributions other than the CI image.
-      - run: cross build --release --locked --target ${{ matrix.target }}
+      # the release works on distributions other than the CI image. The Tauri
+      # GUI crate is excluded (like rust.yml): it needs system webview
+      # libraries (glib/webkit) the cross image does not provide, and this
+      # job only packages mem2 + mem2-collect; the gui job builds the rest.
+      - run: cross build --release --locked --target ${{ matrix.target }} --exclude mem2-collect-gui
       - name: Package
         run: |
           set -euo pipefail
@@ -174,6 +177,8 @@ jobs:
   android:
     needs: version
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +199,12 @@ jobs:
       - name: Install Android SDK 36
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null
+          # sdkmanager is not on PATH in the current runner image; use the
+          # full path. `yes` also dies with SIGPIPE once sdkmanager exits
+          # after accepting the licences — tolerate exactly that pipeline
+          # failure under pipefail (the install below surfaces real errors).
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
       # The app's one native library is built from source by the Gradle
       # `buildUrlcanonLibs` task (scripts/build-android-urlcanon.sh) during
