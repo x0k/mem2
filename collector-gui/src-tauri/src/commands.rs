@@ -521,7 +521,7 @@ pub(crate) async fn client_search(
     client_request(
         &state,
         reqwest::Method::POST,
-        &["search"],
+        &["api", "v1", "search"],
         Vec::new(),
         Some(body),
         None,
@@ -538,7 +538,7 @@ pub(crate) async fn client_list_documents(
     client_request(
         &state,
         reqwest::Method::GET,
-        &["documents"],
+        &["api", "v1", "documents"],
         pairs,
         None,
         None,
@@ -551,7 +551,7 @@ pub(crate) async fn client_list_categories(state: tauri::State<'_, AppState>) ->
     client_request(
         &state,
         reqwest::Method::GET,
-        &["categories"],
+        &["api", "v1", "categories"],
         Vec::new(),
         None,
         None,
@@ -570,7 +570,7 @@ pub(crate) async fn client_get_document(
     client_request(
         &state,
         reqwest::Method::GET,
-        &["documents", &id],
+        &["api", "v1", "documents", &id],
         Vec::new(),
         None,
         None,
@@ -594,7 +594,7 @@ pub(crate) async fn client_get_related(
     client_request(
         &state,
         reqwest::Method::GET,
-        &["documents", &id, "related"],
+        &["api", "v1", "documents", &id, "related"],
         query,
         None,
         None,
@@ -610,7 +610,7 @@ pub(crate) async fn client_delete_document(
     client_request(
         &state,
         reqwest::Method::DELETE,
-        &["documents", &id],
+        &["api", "v1", "documents", &id],
         Vec::new(),
         None,
         None,
@@ -628,7 +628,7 @@ pub(crate) async fn client_create_document(
     client_request(
         &state,
         reqwest::Method::POST,
-        &["documents"],
+        &["api", "v1", "documents"],
         Vec::new(),
         Some(body),
         idempotency_key,

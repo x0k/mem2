@@ -104,20 +104,7 @@ export default defineConfig(({ mode }) => {
     assetsInclude: ["**/*.wasm"],
     server: {
       proxy: {
-        ...Object.fromEntries(
-          [
-            "/health",
-            "/capture",
-            "/search",
-            "/discover",
-            "/decide",
-            "/consolidation",
-            "/categories",
-            "/documents",
-            "/api",
-            "/admin",
-          ].map((path) => [path, API]),
-        ),
+        ...Object.fromEntries(["/health", "/capture", "/api"].map((path) => [path, API])),
         // `/capture` is also the SPA route's path. Document navigations
         // (Accept: text/html) must stay on the dev server, which serves
         // the app shell for the router; everything else (the panel's

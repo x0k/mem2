@@ -111,7 +111,7 @@ export function assessQuality(
   return { ok: true, reason: "", chars, root, density, paragraphs };
 }
 
-/// The compact numbers sent to `/decide`. No body text is included.
+/// The compact numbers sent to the decide route. No body text is included.
 export function qualitySummary(
   page: Pick<PageDocument, "quality">,
   text: string,

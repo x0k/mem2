@@ -57,9 +57,12 @@ android {
 
     buildTypes {
         release {
-            // Small-size goal: shrink both code and resources. Any future
-            // native dependency must also be 16 KB page-size aligned
-            // (Play requirement for targetSdk 35+); this app ships none.
+            // Small-size goal: shrink both code and resources. The one
+            // native library (`liburlcanon.so`, built by the
+            // `buildUrlcanonLibs` task below with the NDK clang) must stay
+            // 16 KB page-size aligned (Play requirement for targetSdk 35+);
+            // NDK r27's arm64 clang aligns LOAD segments to 16 KB by
+            // default — re-check with `llvm-readelf -l` after NDK bumps.
             isMinifyEnabled = true
             isShrinkResources = true
             // Env-configured release keystore in CI; debug key otherwise
@@ -93,6 +96,31 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// The `urlcanon` JNI library is built from source by
+// `scripts/build-android-urlcanon.sh` (nix cross cargos / CI dtolnay cargo +
+// NDK clang linkers) into `src/main/jniLibs/` — gitignored build outputs,
+// rebuilt whenever the crate or the script changes. The task inherits the
+// Gradle process environment (dev-shell exports in `nix develop`, runner
+// env in CI); a stale daemon started elsewhere may miss
+// $CARGO_<TRIPLE> / $ANDROID_HOME — `gradle --stop` fixes that.
+val buildUrlcanonLibs by tasks.registering(Exec::class) {
+    description = "Build liburlcanon.so per Android ABI from the urlcanon crate"
+    val repoRoot = rootProject.projectDir.parentFile
+    val script = repoRoot.resolve("scripts/build-android-urlcanon.sh")
+    commandLine("bash", script.absolutePath)
+    inputs.file(script)
+    inputs.dir(repoRoot.resolve("urlcanon"))
+    inputs.file(repoRoot.resolve("Cargo.lock"))
+    outputs.dir(layout.projectDirectory.dir("src/main/jniLibs"))
+}
+tasks.configureEach {
+    // AGP's jniLibs consumers are named e.g. `mergeDebugNativeLibs` and
+    // `mergeDebugJniLibFolders`; both read the task's output directory.
+    if (name.contains("NativeLibs") || name.contains("JniLibFolders")) {
+        dependsOn(buildUrlcanonLibs)
     }
 }
 

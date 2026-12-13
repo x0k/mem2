@@ -33,7 +33,7 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 /// answer from full text.
 const DEFAULT_SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Budget for the proxy's web-search call behind `/discover`. Independent of the
+/// Budget for the proxy's web-search call behind the discover route. Independent of the
 /// embedding timeout: discovery is an interactive request, while embeddings run in
 /// the background.
 const DEFAULT_DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -204,7 +204,7 @@ pub struct Config {
     /// separate from `request_timeout` because a slow embeddings endpoint must not
     /// be able to hold a hybrid search for the whole request budget.
     pub search_timeout: Duration,
-    /// Timeout for the proxy's web-search call behind `/discover`.
+    /// Timeout for the proxy's web-search call behind the discover route.
     pub discover_timeout: Duration,
     /// Optional model id sent to the decisions endpoint. `None` lets the proxy
     /// choose its default.
@@ -594,12 +594,12 @@ impl Config {
         format!("{}/embeddings", self.base_url)
     }
 
-    /// The proxy's web-search endpoint, used by `/discover` only.
+    /// The proxy's web-search endpoint, used by the discover route only.
     pub fn discover_url(&self) -> String {
         format!("{}/search", self.base_url)
     }
 
-    /// The proxy's decisions endpoint, used by `/decide`.
+    /// The proxy's decisions endpoint, used by the decide route.
     pub fn decisions_url(&self) -> String {
         format!("{}/decisions", self.base_url)
     }

@@ -39,7 +39,7 @@ export type CategoryKind = "topic" | "durability" | "language";
  */
 export type Category = Omit<CategorySchema, "kind"> & { kind: CategoryKind };
 
-/** One used label and how many of the owner's documents carry it (`GET /categories`). */
+/** One used label and how many of the owner's documents carry it. */
 export type CategoryCount = CategoryCountSchema;
 
 // The server serialises every field of these response DTOs (an `Option` is
@@ -50,7 +50,7 @@ export type Hit = Omit<Required<HitSchema>, "categories"> & { categories: Catego
 
 export type SearchResponse = Omit<SearchResponseSchema, "results"> & { results: Hit[] };
 
-/** Documents closest to one memory by embedding similarity (`GET /documents/{id}/related`). */
+/** Documents closest to one memory by embedding similarity. */
 export type RelatedResponse = Omit<RelatedResponseSchema, "related"> & { related: Hit[] };
 
 /**
@@ -62,9 +62,9 @@ export type StorageTier = StorageTierSchema;
 /** Source types a document may have; the order the UI lists them in. */
 export const SOURCE_TYPES = ["note", "web", "video", "document", "other"] as const;
 
-/** The filter vocabulary shared by `/search` and `/documents`. Not a wire
- * schema of its own: it is flattened into the query string and the
- * `POST /search` body, so it stays hand-written. */
+/** The filter vocabulary shared by search and the document list. Not a wire
+ * schema of its own: it is flattened into the query string and the search
+ * POST body, so it stays hand-written. */
 export interface DocumentFilters {
   domain?: string;
   source_type?: string;
@@ -90,7 +90,7 @@ export type ListDocumentsResponse = Omit<ListDocumentsResponseSchema, "documents
 
 export type { CategoriesResponse, DeletedResponse, ResetReviewsResponse };
 
-/** The `POST /documents` body, as generated. */
+/** The capture body, as generated. */
 export type CaptureInput = CaptureInputSchema;
 
 export type ApiKey = Required<ApiKeySchema>;

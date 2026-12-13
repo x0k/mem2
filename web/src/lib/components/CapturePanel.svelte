@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Alert, Button, Panel } from "mem2-ui";
   import { createTask } from "mem2-ui/task.svelte.js";
-  import { canonicalize } from "mem2-ui/urlcanon.js";
 
   import { m } from "#lib/paraglide/messages.js";
 
@@ -40,12 +39,13 @@
       return;
     }
     const trimmedUrl = url.trim();
+    // No external_id: the internal create route derives identity from the
+    // canonical URL server-side, so equivalent pastes update one memory.
     const payload: CaptureInput = {
       body,
       source_type: captureType,
       title: title.trim() || undefined,
       url: trimmedUrl || undefined,
-      external_id: trimmedUrl ? (canonicalize(trimmedUrl) ?? trimmedUrl) : undefined,
     };
     captureTask.run(payload);
   }

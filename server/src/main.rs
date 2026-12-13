@@ -130,14 +130,13 @@ async fn main() -> Result<()> {
     let discover: Arc<dyn SearchSource> = match HttpSearch::new(&cfg) {
         Ok(client) => Arc::new(client),
         Err(e) => {
-            tracing::warn!(error = %e, "could not build the discover client; /discover is disabled");
+            tracing::warn!(error = %e, "could not build the discover client; discovery is disabled");
             Arc::new(discover::Unavailable)
         }
     };
 
-    // The decisions endpoint serves two callers: `/decide` for capture and a
-    // `model` node in a user's consolidation policy. Build it once whenever a
-    // key exists, then let each caller decide whether it is enabled.
+    // Build the shared decisions client once whenever a key exists; each
+    // consumer decides for itself whether it is enabled.
     let decision_client: Option<Arc<dyn DecisionSource>> = if cfg.embeddings_available() {
         match DecisionsClient::with_timeout(&cfg, cfg.decide_timeout) {
             Ok(client) => Some(Arc::new(client)),

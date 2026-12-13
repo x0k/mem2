@@ -7,7 +7,7 @@ description: Import documents, vaults, mail, chat exports, feeds and YouTube his
 files, mail folders and feed credentials already are — extracts text
 locally, and sends it to your mem2 server. The server never fetches
 anything itself; the collector is the only part that reads your disk or
-polls the network, and it only posts to `POST /documents` with your API
+polls the network, and it only posts to `POST /api/v1/documents` with your API
 key.
 
 Prefer a window? The [desktop app](/desktop/) embeds the same collector

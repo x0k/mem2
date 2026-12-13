@@ -3,7 +3,7 @@
 //!
 //! The collector is a *client* of mem2, never part of the server: it runs
 //! on the user's machine, reads their files/mail/feeds, extracts text
-//! locally, and posts captures to `POST /documents` with stable
+//! locally, and posts captures to the server with stable
 //! `external_id`s so re-imports update in place.
 
 pub mod chats;

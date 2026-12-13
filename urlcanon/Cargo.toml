@@ -10,8 +10,15 @@ license = "MIT"
 # `rlib` for the server, `cdylib` for the extension's WebAssembly build.
 crate-type = ["rlib", "cdylib"]
 
+[features]
+# JNI bindings for the Android client. Only scripts/build-android-urlcanon.sh
+# enables this (release cdylib per Android ABI); server, GUI and WASM builds
+# never do, so the `jni` crate stays out of their dependency graphs.
+jni = ["dep:jni"]
+
 [dependencies]
 url = "2"
+jni = { version = "0.21", optional = true }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

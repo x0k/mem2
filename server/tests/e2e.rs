@@ -290,14 +290,14 @@ impl Service {
     async fn session(&self) -> Result<(String, String)> {
         let response = self
             .client
-            .post(format!("{}/api/session", self.base))
+            .post(format!("{}/api/internal/session", self.base))
             .bearer_auth(&self.token)
             .send()
             .await
-            .context("POST /api/session")?;
+            .context("POST /api/internal/session")?;
         ensure!(
             response.status() == StatusCode::OK,
-            "POST /api/session -> {}",
+            "POST /api/internal/session -> {}",
             response.status()
         );
         let cookie = response
@@ -310,7 +310,10 @@ impl Service {
             .map(|value| value.split(';').next().unwrap_or(value))
             .collect::<Vec<_>>()
             .join("; ");
-        ensure!(!cookie.is_empty(), "POST /api/session set no cookie");
+        ensure!(
+            !cookie.is_empty(),
+            "POST /api/internal/session set no cookie"
+        );
         let body: Value = response.json().await.context("decode the session")?;
         let csrf = body["csrf_token"]
             .as_str()
@@ -319,14 +322,14 @@ impl Service {
         Ok((cookie, csrf))
     }
 
-    /// Mints an API key through a browser session. `/api/keys` is session-only,
+    /// Mints an API key through a browser session. `/api/internal/keys` is session-only,
     /// which is also why a collector key cannot mint another key.
     async fn create_key(&self, cookie: &str, csrf: &str, name: &str) -> Result<(String, String)> {
         let body = json!({ "name": name });
         let reply = self
             .call_with(
                 Method::POST,
-                "/api/keys",
+                "/api/internal/keys",
                 Some(&body),
                 None,
                 Some(cookie),
@@ -336,7 +339,7 @@ impl Service {
             .await?;
         ensure!(
             reply.status == StatusCode::CREATED,
-            "POST /api/keys -> {}: {}",
+            "POST /api/internal/keys -> {}: {}",
             reply.status,
             reply.body
         );
@@ -352,7 +355,7 @@ impl Service {
     }
 
     async fn revoke_key(&self, cookie: &str, csrf: &str, id: &str) -> Result<()> {
-        let path = format!("/api/keys/{id}");
+        let path = format!("/api/internal/keys/{id}");
         let reply = self
             .call_with(
                 Method::DELETE,
@@ -366,7 +369,7 @@ impl Service {
             .await?;
         ensure!(
             reply.status == StatusCode::NO_CONTENT,
-            "DELETE /api/keys/{{id}} -> {}: {}",
+            "DELETE /api/internal/keys/{{id}} -> {}: {}",
             reply.status,
             reply.body
         );
@@ -376,7 +379,7 @@ impl Service {
     async fn capture_with_key(&self, key: &str, payload: &Value) -> Result<Reply> {
         self.call_with(
             Method::POST,
-            "/documents",
+            "/api/v1/documents",
             Some(payload),
             Some(key),
             None,
@@ -566,11 +569,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- auth -------------------------------------------------------------
     let reply = service
-        .post_without_auth("/documents", json!({"body": "no token here"}))
+        .post_without_auth("/api/v1/documents", json!({"body": "no token here"}))
         .await?;
     ensure!(
         reply.status == StatusCode::UNAUTHORIZED,
-        "unauthenticated POST /documents returned {}, expected 401",
+        "unauthenticated POST /api/v1/documents returned {}, expected 401",
         reply.status
     );
     eprintln!("auth: 401 without a token");
@@ -608,7 +611,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     let reply = service
         .call_with(
             Method::GET,
-            "/api/keys",
+            "/api/internal/keys",
             None,
             Some(&key_secret),
             None,
@@ -623,7 +626,9 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     );
 
     // Keep the listing below at one document.
-    let reply = service.delete(&format!("/documents/{keyed_id}")).await?;
+    let reply = service
+        .delete(&format!("/api/v1/documents/{keyed_id}"))
+        .await?;
     ensure!(
         reply.status == StatusCode::NO_CONTENT,
         "deleting the API-key document returned {}",
@@ -643,11 +648,15 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- capture ----------------------------------------------------------
     let reply = service
-        .post("/documents", capture_payload(BODY, IDEMPOTENCY_KEY), None)
+        .post(
+            "/api/v1/documents",
+            capture_payload(BODY, IDEMPOTENCY_KEY),
+            None,
+        )
         .await?;
     ensure!(
         reply.status == StatusCode::CREATED,
-        "POST /documents returned {}: {}",
+        "POST /api/v1/documents returned {}: {}",
         reply.status,
         reply.body
     );
@@ -675,7 +684,11 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- idempotent replay ------------------------------------------------
     let reply = service
-        .post("/documents", capture_payload(BODY, IDEMPOTENCY_KEY), None)
+        .post(
+            "/api/v1/documents",
+            capture_payload(BODY, IDEMPOTENCY_KEY),
+            None,
+        )
         .await?;
     ensure!(
         reply.status == StatusCode::CREATED,
@@ -703,7 +716,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     // ---- identity dedupe -------------------------------------------------
     let reply = service
         .post(
-            "/documents",
+            "/api/v1/documents",
             json!({"body": BODY, "source_type": "note", "external_id": SOURCE_URL}),
             Some("mem2-e2e-second-key"),
         )
@@ -737,7 +750,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
                    sensorless case.";
     let reply = service
         .post(
-            "/documents",
+            "/api/v1/documents",
             json!({"url": SOURCE_URL, "source_type": "web", "body": revised,
                    "external_id": SOURCE_URL}),
             Some("mem2-e2e-refresh"),
@@ -776,7 +789,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     // ---- validation -------------------------------------------------------
     let reply = service
         .post(
-            "/documents",
+            "/api/v1/documents",
             json!({"body": "some body", "source_type": "telepathy"}),
             None,
         )
@@ -792,7 +805,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
     let reply = service
-        .post("/documents", json!({"body": "   \n  "}), None)
+        .post("/api/v1/documents", json!({"body": "   \n  "}), None)
         .await?;
     ensure!(
         reply.status == StatusCode::BAD_REQUEST,
@@ -801,7 +814,9 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     );
 
     // ---- text search ------------------------------------------------------
-    let reply = service.get("/search?q=brushless+motor&mode=text").await?;
+    let reply = service
+        .get("/api/v1/search?q=brushless+motor&mode=text")
+        .await?;
     ensure!(
         reply.status == StatusCode::OK,
         "text search returned {}: {}",
@@ -823,7 +838,9 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body
     );
 
-    let reply = service.get("/search?q=commutation&mode=text").await?;
+    let reply = service
+        .get("/api/v1/search?q=commutation&mode=text")
+        .await?;
     ensure!(
         reply.status == StatusCode::OK,
         "text search returned {}: {}",
@@ -855,7 +872,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         eprintln!("embeddings: {embedded}/{chunks} chunks embedded");
 
         let reply = service
-            .get("/search?q=how+does+a+motor+switch+its+windings&mode=semantic")
+            .get("/api/v1/search?q=how+does+a+motor+switch+its+windings&mode=semantic")
             .await?;
         ensure!(
             reply.status == StatusCode::OK,
@@ -881,7 +898,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         eprintln!("search: semantic mode found {id} (cosine distance {distance})");
     } else {
         let reply = service
-            .get("/search?q=how+does+a+motor+switch+its+windings&mode=semantic")
+            .get("/api/v1/search?q=how+does+a+motor+switch+its+windings&mode=semantic")
             .await?;
         ensure!(
             reply.status == StatusCode::SERVICE_UNAVAILABLE,
@@ -893,7 +910,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- hybrid search ----------------------------------------------------
     let reply = service
-        .get("/search?q=commutation&mode=hybrid&limit=5")
+        .get("/api/v1/search?q=commutation&mode=hybrid&limit=5")
         .await?;
     ensure!(
         reply.status == StatusCode::OK,
@@ -931,28 +948,30 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
 
     // ---- filters ----------------------------------------------------------
     let reply = service
-        .get("/search?q=commutation&mode=text&source_type=note")
+        .get("/api/v1/search?q=commutation&mode=text&source_type=note")
         .await?;
     ensure!(
         results_for(&reply.body, &id) == 0,
         "source_type=note should exclude the web document"
     );
     let reply = service
-        .get("/search?q=commutation&mode=text&source_type=web")
+        .get("/api/v1/search?q=commutation&mode=text&source_type=web")
         .await?;
     ensure!(
         results_for(&reply.body, &id) == 1,
         "source_type=web should include the document"
     );
     let reply = service
-        .get("/search?q=commutation&mode=text&since=2020-01-01&until=2020-12-31")
+        .get("/api/v1/search?q=commutation&mode=text&since=2020-01-01&until=2020-12-31")
         .await?;
     ensure!(
         results(&reply.body).is_empty(),
         "a 2020 window must exclude today's capture: {}",
         reply.body
     );
-    let reply = service.get("/search?q=qqzplvb+wmotxjk&mode=text").await?;
+    let reply = service
+        .get("/api/v1/search?q=qqzplvb+wmotxjk&mode=text")
+        .await?;
     ensure!(
         results(&reply.body).is_empty(),
         "a nonsense query must find nothing"
@@ -960,18 +979,24 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     eprintln!("filters: source_type and since/until behave");
 
     // ---- discover ---------------------------------------------------------
+    // Internal is session-only: discover runs on the web session's cookie.
+    let (discover_cookie, discover_csrf) = service.session().await?;
     let mut discovered = None;
     if embeddings {
         let reply = service
-            .post(
-                "/discover",
-                json!({"query": "brushless motor commutation", "max_results": 2}),
+            .call_with(
+                Method::POST,
+                "/api/internal/discover",
+                Some(&json!({"query": "brushless motor commutation", "max_results": 2})),
+                None,
+                Some(&discover_cookie),
+                Some(&discover_csrf),
                 None,
             )
             .await?;
         ensure!(
             reply.status == StatusCode::OK,
-            "POST /discover returned {}: {}",
+            "POST /api/internal/discover returned {}: {}",
             reply.status,
             reply.body
         );
@@ -997,7 +1022,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         let url = first["url"].as_str().unwrap_or("");
         let reply = service
             .post(
-                "/documents",
+                "/api/v1/documents",
                 json!({"body": body, "title": title, "url": url, "source_type": "web"}),
                 None,
             )
@@ -1019,9 +1044,13 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         discovered = Some(id_discovered);
     } else {
         let reply = service
-            .post(
-                "/discover",
-                json!({"query": "anything", "max_results": 1}),
+            .call_with(
+                Method::POST,
+                "/api/internal/discover",
+                Some(&json!({"query": "anything", "max_results": 1})),
+                None,
+                Some(&discover_cookie),
+                Some(&discover_csrf),
                 None,
             )
             .await?;
@@ -1038,7 +1067,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     // delete.
     if let Some(id_discovered) = discovered.filter(|discovered| discovered != &id) {
         let reply = service
-            .delete(&format!("/documents/{id_discovered}"))
+            .delete(&format!("/api/v1/documents/{id_discovered}"))
             .await?;
         ensure!(
             reply.status == StatusCode::NO_CONTENT,
@@ -1048,7 +1077,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     }
 
     // ---- list, get, delete ------------------------------------------------
-    let reply = service.get("/documents?limit=10").await?;
+    let reply = service.get("/api/v1/documents?limit=10").await?;
     let listed = reply.body["documents"]
         .as_array()
         .context("documents is not an array")?;
@@ -1063,10 +1092,10 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         listed[0]["id"]
     );
 
-    let reply = service.get(&format!("/documents/{id}")).await?;
+    let reply = service.get(&format!("/api/v1/documents/{id}")).await?;
     ensure!(
         reply.status == StatusCode::OK,
-        "GET /documents/{{id}} returned {}",
+        "GET /api/v1/documents/{{id}} returned {}",
         reply.status
     );
     ensure!(
@@ -1083,17 +1112,17 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.body["body"]
             .as_str()
             .is_some_and(|body| body.chars().count() > 100),
-        "GET /documents/{{id}} must include the body"
+        "GET /api/v1/documents/{{id}} must include the body"
     );
 
-    let reply = service.delete(&format!("/documents/{id}")).await?;
+    let reply = service.delete(&format!("/api/v1/documents/{id}")).await?;
     ensure!(
         reply.status == StatusCode::NO_CONTENT,
         "DELETE returned {}, expected 204: {}",
         reply.status,
         reply.body
     );
-    let reply = service.get(&format!("/documents/{id}")).await?;
+    let reply = service.get(&format!("/api/v1/documents/{id}")).await?;
     ensure!(
         reply.status == StatusCode::NOT_FOUND,
         "GET after delete returned {}, expected 404",
@@ -1104,23 +1133,15 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         health["counts"]["documents"].as_i64() == Some(0),
         "document still counted after delete: {health}"
     );
-    let reply = service.get("/search?q=commutation&mode=text").await?;
+    let reply = service
+        .get("/api/v1/search?q=commutation&mode=text")
+        .await?;
     ensure!(
         results(&reply.body).is_empty(),
         "deleted document is still searchable: {}",
         reply.body
     );
     eprintln!("documents: list, get, delete (and the delete removed it from the index)");
-
-    // ---- requeue ----------------------------------------------------------
-    let reply = service.post("/admin/requeue", json!({}), None).await?;
-    ensure!(
-        reply.status == StatusCode::OK,
-        "POST /admin/requeue returned {}: {}",
-        reply.status,
-        reply.body
-    );
-    eprintln!("admin: requeued {} chunks", reply.body["requeued_chunks"]);
 
     // ---- the UI -----------------------------------------------------------
     let index = service.get_text("/").await?;
@@ -1164,14 +1185,30 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.status
     );
 
-    // The consolidation graph over HTTP: readable with the bearer token,
-    // writable only from a browser session (a collector key must not be
-    // able to rewrite how the corpus is forgotten).
+    // The consolidation graph over HTTP: session-only throughout (a
+    // collector key must neither read nor rewrite how the corpus is
+    // forgotten).
     let (cookie, csrf) = service.session().await?;
-    let reply = service.get("/consolidation").await?;
+    let bearer_get = service.get("/api/internal/consolidation").await?;
+    ensure!(
+        bearer_get.status == StatusCode::FORBIDDEN,
+        "bearer GET /api/internal/consolidation -> {}, expected 403",
+        bearer_get.status
+    );
+    let reply = service
+        .call_with(
+            Method::GET,
+            "/api/internal/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
     ensure!(
         reply.status == StatusCode::OK,
-        "GET /consolidation -> {}",
+        "session GET /api/internal/consolidation -> {}",
         reply.status
     );
     ensure!(
@@ -1190,7 +1227,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     let bearer_put = service
         .call_with(
             Method::PUT,
-            "/consolidation",
+            "/api/internal/consolidation",
             Some(&modified_body),
             Some(&service.token),
             None,
@@ -1200,13 +1237,13 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         bearer_put.status == StatusCode::FORBIDDEN,
-        "bearer PUT /consolidation -> {}, expected 403",
+        "bearer PUT /api/internal/consolidation -> {}, expected 403",
         bearer_put.status
     );
     let saved = service
         .call_with(
             Method::PUT,
-            "/consolidation",
+            "/api/internal/consolidation",
             Some(&modified_body),
             None,
             Some(&cookie),
@@ -1216,7 +1253,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         saved.status == StatusCode::OK,
-        "session PUT /consolidation -> {}: {}",
+        "session PUT /api/internal/consolidation -> {}: {}",
         saved.status,
         saved.body
     );
@@ -1226,7 +1263,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     let rejected = service
         .call_with(
             Method::PUT,
-            "/consolidation",
+            "/api/internal/consolidation",
             Some(&invalid_body),
             None,
             Some(&cookie),
@@ -1236,13 +1273,13 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         rejected.status == StatusCode::BAD_REQUEST,
-        "invalid PUT /consolidation -> {}, expected 400",
+        "invalid PUT /api/internal/consolidation -> {}, expected 400",
         rejected.status
     );
     let reset = service
         .call_with(
             Method::DELETE,
-            "/consolidation",
+            "/api/internal/consolidation",
             None,
             None,
             Some(&cookie),
@@ -1252,10 +1289,20 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         reset.status == StatusCode::OK,
-        "session DELETE /consolidation -> {}",
+        "session DELETE /api/internal/consolidation -> {}",
         reset.status
     );
-    let after_reset = service.get("/consolidation").await?;
+    let after_reset = service
+        .call_with(
+            Method::GET,
+            "/api/internal/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
     let defer_days = after_reset.body["pipeline"]["nodes"]
         .as_array()
         .unwrap()

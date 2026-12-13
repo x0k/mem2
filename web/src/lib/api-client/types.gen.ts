@@ -173,7 +173,7 @@ export type Counts = {
 };
 
 /**
- * `POST /api/keys` body. The name is required, at most 100 characters.
+ * `POST /api/internal/keys` body. The name is required, at most 100 characters.
  */
 export type CreateKeyRequest = {
   name?: string;
@@ -235,7 +235,7 @@ export type DeletedResponse = {
 };
 
 /**
- * `POST /discover` body. `max_results` defaults to 5 and caps at 20.
+ * `POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.
  */
 export type DiscoverRequest = {
   max_results?: number | null;
@@ -243,7 +243,7 @@ export type DiscoverRequest = {
 };
 
 /**
- * The response body of `POST /discover`.
+ * The response body of the discover route.
  */
 export type DiscoverResponse = {
   query: string;
@@ -351,8 +351,8 @@ export type Edge = {
 export type EntryNode = NodeBase;
 
 /**
- * The wire form of the filter fields, shared by `/search` and `/documents` so
- * both accept the same `?domain=`, `?since=`, … names.
+ * The wire form of the filter fields, shared by the search and
+ * document-list routes so both accept the same `?domain=`, `?since=`, … names.
  */
 export type FilterQuery = {
   /**
@@ -471,7 +471,7 @@ export type MatchKind = "text" | "semantic" | "both";
 export type MatchedBy = "idempotency_key" | "external_id" | "content_hash" | "none";
 
 /**
- * `GET /api/me` — the identity behind the current credential.
+ * `GET /api/v1/me` — the identity behind the current credential.
  */
 export type MeResponse = {
   /**
@@ -595,7 +595,7 @@ export type Position = {
 export type Processing = "prose" | "verbatim";
 
 /**
- * `PUT /consolidation` body.
+ * `PUT /api/internal/consolidation` body.
  */
 export type PutConsolidationRequest = {
   pipeline: Pipeline;
@@ -632,17 +632,12 @@ export type RelatedResponse = {
  */
 export type RemoveNode = NodeBase;
 
-export type RequeueResponse = {
-  requeued_chunks: number;
-};
-
 export type ResetReviewsResponse = {
   reset: number;
 };
 
 /**
- * The wire form: the same fields arrive as a query string (`GET /search`) or as a
- * JSON body (`POST /search`).
+ * The wire form: the same fields arrive as a query string or as a JSON body.
  */
 export type SearchQuery = FilterQuery & {
   limit?: number | null;
@@ -680,8 +675,8 @@ export type SearchResponse = {
 };
 
 /**
- * `POST`/`GET /api/session` — a browser session's CSRF token and expiry. The
- * session id itself travels only in the `Set-Cookie` header.
+ * `POST`/`GET /api/internal/session` — a browser session's CSRF token and expiry.
+ * The session id itself travels only in the `Set-Cookie` header.
  */
 export type SessionResponse = {
   csrf_token: string;
@@ -729,275 +724,11 @@ export type VisitsNode = NodeBase & {
   visits?: number;
 };
 
-export type RequeueData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/admin/requeue";
-};
-
-export type RequeueErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Session request without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-};
-
-export type RequeueError = RequeueErrors[keyof RequeueErrors];
-
-export type RequeueResponses = {
-  /**
-   * Chunks that were not pending are queued for embedding again
-   */
-  200: RequeueResponse;
-};
-
-export type RequeueResponse2 = RequeueResponses[keyof RequeueResponses];
-
-export type ListKeysData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/api/keys";
-};
-
-export type ListKeysErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Not a browser session
-   */
-  403: ApiErrorBody;
-};
-
-export type ListKeysError = ListKeysErrors[keyof ListKeysErrors];
-
-export type ListKeysResponses = {
-  /**
-   * The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys
-   */
-  200: ListKeysResponse;
-};
-
-export type ListKeysResponse2 = ListKeysResponses[keyof ListKeysResponses];
-
-export type CreateKeyData = {
-  /**
-   * An absent/empty body is treated as an empty name and rejected
-   */
-  body: CreateKeyRequest;
-  path?: never;
-  query?: never;
-  url: "/api/keys";
-};
-
-export type CreateKeyErrors = {
-  /**
-   * Name missing, over 100 characters, or containing control characters
-   */
-  400: ApiErrorBody;
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Not a browser session, or session without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-};
-
-export type CreateKeyError = CreateKeyErrors[keyof CreateKeyErrors];
-
-export type CreateKeyResponses = {
-  /**
-   * Minted key; `secret` is the only copy — the database stores its hash and a short prefix
-   */
-  201: NewApiKey;
-};
-
-export type CreateKeyResponse = CreateKeyResponses[keyof CreateKeyResponses];
-
-export type RevokeKeyData = {
-  body?: never;
-  path: {
-    /**
-     * API key id
-     */
-    id: string;
-  };
-  query?: never;
-  url: "/api/keys/{id}";
-};
-
-export type RevokeKeyErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Not a browser session, or session without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-  /**
-   * No such key
-   */
-  404: ApiErrorBody;
-};
-
-export type RevokeKeyError = RevokeKeyErrors[keyof RevokeKeyErrors];
-
-export type RevokeKeyResponses = {
-  /**
-   * Revoked; takes effect on the next request using it
-   */
-  204: void;
-};
-
-export type RevokeKeyResponse = RevokeKeyResponses[keyof RevokeKeyResponses];
-
-export type MeData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/api/me";
-};
-
-export type MeErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Forbidden
-   */
-  403: ApiErrorBody;
-};
-
-export type MeError = MeErrors[keyof MeErrors];
-
-export type MeResponses = {
-  /**
-   * The identity behind the current bearer token, session cookie or proxy header, and how it authenticated
-   */
-  200: MeResponse;
-};
-
-export type MeResponse2 = MeResponses[keyof MeResponses];
-
-export type DeleteSessionData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/api/session";
-};
-
-export type DeleteSessionResponses = {
-  /**
-   * Session deleted and cookie cleared (idempotent)
-   */
-  204: void;
-};
-
-export type DeleteSessionResponse = DeleteSessionResponses[keyof DeleteSessionResponses];
-
-export type GetSessionData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/api/session";
-};
-
-export type GetSessionErrors = {
-  /**
-   * No, invalid or expired session
-   */
-  401: ApiErrorBody;
-  /**
-   * Could not refresh the session
-   */
-  500: ApiErrorBody;
-};
-
-export type GetSessionError = GetSessionErrors[keyof GetSessionErrors];
-
-export type GetSessionResponses = {
-  /**
-   * Fresh CSRF token for the existing session (the previous token stops working)
-   */
-  200: SessionResponse;
-};
-
-export type GetSessionResponse = GetSessionResponses[keyof GetSessionResponses];
-
-export type CreateSessionData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/api/session";
-};
-
-export type CreateSessionErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Could not resolve the user or create the session
-   */
-  500: ApiErrorBody;
-};
-
-export type CreateSessionError = CreateSessionErrors[keyof CreateSessionErrors];
-
-export type CreateSessionResponses = {
-  /**
-   * Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here
-   */
-  200: SessionResponse;
-};
-
-export type CreateSessionResponse = CreateSessionResponses[keyof CreateSessionResponses];
-
-export type ListCategoriesData = {
-  body?: never;
-  path?: never;
-  query?: never;
-  url: "/categories";
-};
-
-export type ListCategoriesErrors = {
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Forbidden
-   */
-  403: ApiErrorBody;
-};
-
-export type ListCategoriesError = ListCategoriesErrors[keyof ListCategoriesErrors];
-
-export type ListCategoriesResponses = {
-  /**
-   * Used category labels with document counts; unused labels are absent
-   */
-  200: CategoriesResponse;
-};
-
-export type ListCategoriesResponse = ListCategoriesResponses[keyof ListCategoriesResponses];
-
 export type ResetConsolidationData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/consolidation";
+  url: "/api/internal/consolidation";
 };
 
 export type ResetConsolidationErrors = {
@@ -1027,7 +758,7 @@ export type GetConsolidationData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/consolidation";
+  url: "/api/internal/consolidation";
 };
 
 export type GetConsolidationErrors = {
@@ -1056,7 +787,7 @@ export type PutConsolidationData = {
   body: PutConsolidationRequest;
   path?: never;
   query?: never;
-  url: "/consolidation";
+  url: "/api/internal/consolidation";
 };
 
 export type PutConsolidationErrors = {
@@ -1089,7 +820,7 @@ export type ResetDeferredReviewsData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/consolidation/reset-reviews";
+  url: "/api/internal/consolidation/reset-reviews";
 };
 
 export type ResetDeferredReviewsErrors = {
@@ -1116,44 +847,11 @@ export type ResetDeferredReviewsResponses = {
 export type ResetDeferredReviewsResponse =
   ResetDeferredReviewsResponses[keyof ResetDeferredReviewsResponses];
 
-export type DecideRouteData = {
-  body: DecideRequest;
-  path?: never;
-  query?: never;
-  url: "/decide";
-};
-
-export type DecideRouteErrors = {
-  /**
-   * Missing/non-http(s) `url`, overlong fields, or invalid body
-   */
-  400: ApiErrorBody;
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Session request without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-};
-
-export type DecideRouteError = DecideRouteErrors[keyof DecideRouteErrors];
-
-export type DecideRouteResponses = {
-  /**
-   * One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins
-   */
-  200: DecideResponse;
-};
-
-export type DecideRouteResponse = DecideRouteResponses[keyof DecideRouteResponses];
-
 export type DiscoverRouteData = {
   body: DiscoverRequest;
   path?: never;
   query?: never;
-  url: "/discover";
+  url: "/api/internal/discover";
 };
 
 export type DiscoverRouteErrors = {
@@ -1194,11 +892,306 @@ export type DiscoverRouteResponses = {
 
 export type DiscoverRouteResponse = DiscoverRouteResponses[keyof DiscoverRouteResponses];
 
+export type CreateDocumentInternalData = {
+  /**
+   * Like the public create, plus server-side derivation: a prose capture with a URL but no `external_id` is keyed by the canonical URL
+   */
+  body: CaptureInput;
+  headers?: {
+    /**
+     * Retry key (at most 200 chars). Takes precedence over the body's `idempotency_key`; a replay answers with the original response and status code
+     */
+    "idempotency-key"?: string | null;
+  };
+  path?: never;
+  query?: never;
+  url: "/api/internal/documents";
+};
+
+export type CreateDocumentInternalErrors = {
+  /**
+   * Empty or invalid JSON body, unknown `processing`/`source_type`, verbatim without `external_id`, or `quality.link_density` outside 0–1
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Session request without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+  /**
+   * Body over the configured `MEM2_MAX_BODY_BYTES` limit
+   */
+  413: ApiErrorBody;
+  /**
+   * Capture failed
+   */
+  500: ApiErrorBody;
+};
+
+export type CreateDocumentInternalError =
+  CreateDocumentInternalErrors[keyof CreateDocumentInternalErrors];
+
+export type CreateDocumentInternalResponses = {
+  /**
+   * Duplicate, in-place refresh under the same `external_id`, or idempotent replay; `matched_by` says which
+   */
+  200: CaptureResult;
+  /**
+   * A new document was created
+   */
+  201: CaptureResult;
+};
+
+export type CreateDocumentInternalResponse =
+  CreateDocumentInternalResponses[keyof CreateDocumentInternalResponses];
+
+export type ListKeysData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/api/internal/keys";
+};
+
+export type ListKeysErrors = {
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Not a browser session
+   */
+  403: ApiErrorBody;
+};
+
+export type ListKeysError = ListKeysErrors[keyof ListKeysErrors];
+
+export type ListKeysResponses = {
+  /**
+   * The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys
+   */
+  200: ListKeysResponse;
+};
+
+export type ListKeysResponse2 = ListKeysResponses[keyof ListKeysResponses];
+
+export type CreateKeyData = {
+  /**
+   * An absent/empty body is treated as an empty name and rejected
+   */
+  body: CreateKeyRequest;
+  path?: never;
+  query?: never;
+  url: "/api/internal/keys";
+};
+
+export type CreateKeyErrors = {
+  /**
+   * Name missing, over 100 characters, or containing control characters
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Not a browser session, or session without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+};
+
+export type CreateKeyError = CreateKeyErrors[keyof CreateKeyErrors];
+
+export type CreateKeyResponses = {
+  /**
+   * Minted key; `secret` is the only copy — the database stores its hash and a short prefix
+   */
+  201: NewApiKey;
+};
+
+export type CreateKeyResponse = CreateKeyResponses[keyof CreateKeyResponses];
+
+export type RevokeKeyData = {
+  body?: never;
+  path: {
+    /**
+     * API key id
+     */
+    id: string;
+  };
+  query?: never;
+  url: "/api/internal/keys/{id}";
+};
+
+export type RevokeKeyErrors = {
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Not a browser session, or session without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+  /**
+   * No such key
+   */
+  404: ApiErrorBody;
+};
+
+export type RevokeKeyError = RevokeKeyErrors[keyof RevokeKeyErrors];
+
+export type RevokeKeyResponses = {
+  /**
+   * Revoked; takes effect on the next request using it
+   */
+  204: void;
+};
+
+export type RevokeKeyResponse = RevokeKeyResponses[keyof RevokeKeyResponses];
+
+export type DeleteSessionData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/api/internal/session";
+};
+
+export type DeleteSessionResponses = {
+  /**
+   * Session deleted and cookie cleared (idempotent)
+   */
+  204: void;
+};
+
+export type DeleteSessionResponse = DeleteSessionResponses[keyof DeleteSessionResponses];
+
+export type GetSessionData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/api/internal/session";
+};
+
+export type GetSessionErrors = {
+  /**
+   * No, invalid or expired session
+   */
+  401: ApiErrorBody;
+  /**
+   * Could not refresh the session
+   */
+  500: ApiErrorBody;
+};
+
+export type GetSessionError = GetSessionErrors[keyof GetSessionErrors];
+
+export type GetSessionResponses = {
+  /**
+   * Fresh CSRF token for the existing session (the previous token stops working)
+   */
+  200: SessionResponse;
+};
+
+export type GetSessionResponse = GetSessionResponses[keyof GetSessionResponses];
+
+export type CreateSessionData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/api/internal/session";
+};
+
+export type CreateSessionErrors = {
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Could not resolve the user or create the session
+   */
+  500: ApiErrorBody;
+};
+
+export type CreateSessionError = CreateSessionErrors[keyof CreateSessionErrors];
+
+export type CreateSessionResponses = {
+  /**
+   * Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here
+   */
+  200: SessionResponse;
+};
+
+export type CreateSessionResponse = CreateSessionResponses[keyof CreateSessionResponses];
+
+export type ListCategoriesData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/api/v1/categories";
+};
+
+export type ListCategoriesErrors = {
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Forbidden
+   */
+  403: ApiErrorBody;
+};
+
+export type ListCategoriesError = ListCategoriesErrors[keyof ListCategoriesErrors];
+
+export type ListCategoriesResponses = {
+  /**
+   * Used category labels with document counts; unused labels are absent
+   */
+  200: CategoriesResponse;
+};
+
+export type ListCategoriesResponse = ListCategoriesResponses[keyof ListCategoriesResponses];
+
+export type DecideRouteData = {
+  body: DecideRequest;
+  path?: never;
+  query?: never;
+  url: "/api/v1/decide";
+};
+
+export type DecideRouteErrors = {
+  /**
+   * Missing/non-http(s) `url`, overlong fields, or invalid body
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Session request without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+};
+
+export type DecideRouteError = DecideRouteErrors[keyof DecideRouteErrors];
+
+export type DecideRouteResponses = {
+  /**
+   * One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins
+   */
+  200: DecideResponse;
+};
+
+export type DecideRouteResponse = DecideRouteResponses[keyof DecideRouteResponses];
+
 export type DeleteAllDocumentsData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/documents";
+  url: "/api/v1/documents";
 };
 
 export type DeleteAllDocumentsErrors = {
@@ -1265,7 +1258,7 @@ export type ListDocumentsData = {
      */
     category?: Array<string>;
   };
-  url: "/documents";
+  url: "/api/v1/documents";
 };
 
 export type ListDocumentsErrors = {
@@ -1307,7 +1300,7 @@ export type CreateDocumentData = {
   };
   path?: never;
   query?: never;
-  url: "/documents";
+  url: "/api/v1/documents";
 };
 
 export type CreateDocumentErrors = {
@@ -1357,7 +1350,7 @@ export type DeleteDocumentData = {
     id: string;
   };
   query?: never;
-  url: "/documents/{id}";
+  url: "/api/v1/documents/{id}";
 };
 
 export type DeleteDocumentErrors = {
@@ -1395,7 +1388,7 @@ export type GetDocumentData = {
     id: string;
   };
   query?: never;
-  url: "/documents/{id}";
+  url: "/api/v1/documents/{id}";
 };
 
 export type GetDocumentErrors = {
@@ -1438,7 +1431,7 @@ export type GetRelatedDocumentsData = {
      */
     limit?: number;
   };
-  url: "/documents/{id}/related";
+  url: "/api/v1/documents/{id}/related";
 };
 
 export type GetRelatedDocumentsErrors = {
@@ -1468,27 +1461,40 @@ export type GetRelatedDocumentsResponses = {
 export type GetRelatedDocumentsResponse =
   GetRelatedDocumentsResponses[keyof GetRelatedDocumentsResponses];
 
-export type HealthData = {
+export type MeData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/health";
+  url: "/api/v1/me";
 };
 
-export type HealthResponses = {
+export type MeErrors = {
   /**
-   * Service status, version, auth mode and document/chunk counts
+   * Missing or invalid credential
    */
-  200: HealthResponse;
+  401: ApiErrorBody;
+  /**
+   * Forbidden
+   */
+  403: ApiErrorBody;
 };
 
-export type HealthResponse2 = HealthResponses[keyof HealthResponses];
+export type MeError = MeErrors[keyof MeErrors];
+
+export type MeResponses = {
+  /**
+   * The identity behind the current bearer token, session cookie or proxy header, and how it authenticated
+   */
+  200: MeResponse;
+};
+
+export type MeResponse2 = MeResponses[keyof MeResponses];
 
 export type OpenapiJsonData = {
   body?: never;
   path?: never;
   query?: never;
-  url: "/openapi.json";
+  url: "/api/v1/openapi.json";
 };
 
 export type OpenapiJsonResponses = {
@@ -1547,7 +1553,7 @@ export type SearchGetData = {
      */
     category?: Array<string>;
   };
-  url: "/search";
+  url: "/api/v1/search";
 };
 
 export type SearchGetErrors = {
@@ -1636,7 +1642,7 @@ export type SearchPostData = {
      */
     category?: Array<string>;
   };
-  url: "/search";
+  url: "/api/v1/search";
 };
 
 export type SearchPostErrors = {
@@ -1672,3 +1678,19 @@ export type SearchPostResponses = {
 };
 
 export type SearchPostResponse = SearchPostResponses[keyof SearchPostResponses];
+
+export type HealthData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/health";
+};
+
+export type HealthResponses = {
+  /**
+   * Service status, version, auth mode and document/chunk counts
+   */
+  200: HealthResponse;
+};
+
+export type HealthResponse2 = HealthResponses[keyof HealthResponses];

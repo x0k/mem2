@@ -49,19 +49,19 @@ class Mem2Client(
                 source_type = sourceType?.takeIf { it.isNotBlank() },
             ),
         )
-        return json.decodeFromString(request("POST", "/search", body))
+        return json.decodeFromString(request("POST", "/api/v1/search", body))
     }
 
     suspend fun latest(limit: Int, offset: Int, sourceType: String? = null): ListDocumentsResponse {
         val filter = sourceType?.takeIf { it.isNotBlank() }
             ?.let { "&source_type=${Uri.encode(it)}" }
             .orEmpty()
-        val text = request("GET", "/documents?limit=$limit&offset=$offset$filter")
+        val text = request("GET", "/api/v1/documents?limit=$limit&offset=$offset$filter")
         return json.decodeFromString(text)
     }
 
     suspend fun document(id: String): DocBody {
-        val text = request("GET", "/documents/${Uri.encode(id)}")
+        val text = request("GET", "/api/v1/documents/${Uri.encode(id)}")
         return json.decodeFromString(text)
     }
 
@@ -70,6 +70,10 @@ class Mem2Client(
      * documents under one `external_id`, each with a deterministic
      * per-part `Idempotency-Key`, so a retry after a lost response
      * replays instead of duplicating — the collector's contract.
+     *
+     * Single-part captures derive `external_id` client-side from the
+     * canonical URL (the shared `urlcanon` crate via JNI, see [UrlCanon]),
+     * so re-sharing an edited page updates the same memory.
      */
     suspend fun capture(pending: PendingCapture) {
         val parts = splitBody(pending.body)
@@ -81,22 +85,26 @@ class Mem2Client(
                     title = pending.title,
                     url = pending.url,
                     source_type = pending.source_type,
-                    external_id = if (multi) "android:${pending.id}#p${index + 1}" else null,
+                    external_id = if (multi) {
+                        "android:${pending.id}#p${index + 1}"
+                    } else {
+                        UrlCanon.externalIdFor(pending.url)
+                    },
                 ),
             )
             request(
                 method = "POST",
-                path = "/documents",
+                path = "/api/v1/documents",
                 body = payload,
                 idempotencyKey = "${pending.id}#p${index + 1}",
             )
         }
     }
 
-    /** Probe both reachability (`/health`, unauthenticated) and the token (`/api/me`). */
+    /** Probe both reachability (health, unauthenticated) and the token (me). */
     suspend fun checkConnection() {
         request("GET", "/health", authenticated = false)
-        request("GET", "/api/me")
+        request("GET", "/api/v1/me")
     }
 
     private suspend fun request(
