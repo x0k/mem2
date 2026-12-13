@@ -7,6 +7,13 @@
     # input, but mem2's dev shell and package still use nixpkgs' rustc/cargo:
     # restoring `mk` must not change the toolchain that builds the service.
     mk.url = "github:x0k/mk";
+    # Pinned official Rust binaries for the Android JNI build's x86 targets
+    # (see `rustAndroidCargo` below). Used additively only: package builds
+    # keep nixpkgs' rustc via rustPlatform, exactly as with `mk` above.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -14,6 +21,7 @@
       self,
       nixpkgs,
       mk,
+      rust-overlay,
     }:
     let
       system = "x86_64-linux";
@@ -30,20 +38,40 @@
       lib = pkgs.lib;
 
       # Android SDK for the `android/` client: the compile/target SDK
-      # (API 36), its build-tools, and platform-tools (adb) — no emulator,
-      # system images, NDK, or CMake, since the app ships no native code.
-      # Bump these versions in step with `android/app/build.gradle.kts`.
+      # (API 36), its build-tools, platform-tools (adb), and the NDK the
+      # `urlcanon` JNI library is linked with — no emulator, system images,
+      # or CMake. Bump these versions in step with
+      # `android/app/build.gradle.kts`.
       androidComposition = pkgs.androidenv.composeAndroidPackages {
         platformVersions = [ "36" ];
         buildToolsVersions = [ "36.0.0" ];
         includeSystemImages = false;
         includeEmulator = false;
-        includeNDK = false;
+        includeNDK = true;
         includeCmake = false;
         useGoogleAPIs = false;
         toolsVersion = null; # legacy `tools/` package; AGP uses cmdline-tools
       };
       androidSdk = androidComposition.androidsdk;
+
+      # The `urlcanon` JNI build's cargo for the x86 emulator ABIs: official
+      # 1.99.1 binaries (the same rustc version nixpkgs ships) with the
+      # x86_64/i686-linux-android std targets added. nixpkgs cannot provide
+      # these (its cargo cannot add std targets, and its x86_android cross
+      # sets are broken/absent), so this one derivation comes from
+      # rust-overlay; everything else keeps nixpkgs' rustc.
+      rustAndroidCargo = "${
+        (import nixpkgs {
+          inherit system;
+          overlays = [ rust-overlay.overlays.default ];
+        }).rust-bin.stable."1.99.1".default.override
+          {
+            targets = [
+              "x86_64-linux-android"
+              "i686-linux-android"
+            ];
+          }
+      }/bin/cargo";
 
       # The SPA is a pnpm workspace package. Build it in the sandbox, then copy
       # the result into the workspace root where `server/build.rs` embeds it.
@@ -358,6 +386,15 @@
           # runtime for the tray icon, and the Tauri CLI's native addon
           # dlopens liblzma.so.5; make the shell's copies findable.
           export LD_LIBRARY_PATH="${pkgs.libayatana-appindicator}/lib:${lib.getLib pkgs.xz}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # android/: the `urlcanon` JNI build
+          # (scripts/build-android-urlcanon.sh) builds the x86 emulator
+          # ABIs in this shell via the pinned rust-overlay cargo above.
+          # The ARM ABIs are built by CI (dtolnay, all targets); locally,
+          # point CARGO_AARCH64_LINUX_ANDROID /
+          # CARGO_ARMV7_LINUX_ANDROIDEABI at any cargo with those targets
+          # installed to build them too.
+          export CARGO_X86_64_LINUX_ANDROID="${rustAndroidCargo}"
+          export CARGO_I686_LINUX_ANDROID="${rustAndroidCargo}"
         '';
       };
 

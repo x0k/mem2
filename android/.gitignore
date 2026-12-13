@@ -6,3 +6,5 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+# Built from source by scripts/build-android-urlcanon.sh (Gradle task).
+app/src/main/jniLibs/
