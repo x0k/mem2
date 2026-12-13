@@ -1,8 +1,11 @@
 # Knope owns the version and CHANGELOG.md.
 #
-# One package covers the server, SPA, docs and browser extension. Every
-# `versioned_files` entry must hold the same version; `knope check` fails when
-# they drift. Cargo.lock is updated through its `mem2` package entry. The JSON
+# One package covers the server, SPA, docs, browser extension, desktop GUI
+# and Android app. Every `versioned_files` entry must hold the same version;
+# `knope check` fails when they drift (the GUI bundle filenames and Android
+# `versionName` come from these entries, so missing one ships stale names).
+# Android `versionCode` is bumped manually per release. Cargo.lock is
+# updated through its `mem2` package entry. The JSON
 # files use a regex rather than a plain path: rewriting them as JSON drops the
 # trailing newline, which fails `format:check`. The extension manifest and
 # flake.nix are regexes for the same reason. `server/openapi.json` is
@@ -16,13 +19,17 @@ versioned_files = [
   { path = "docs/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "extension/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "ui/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
+  { path = "collector-gui/package.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "extension/src/manifest.json", regex = '"version": "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   "server/Cargo.toml",
   "urlcanon/Cargo.toml",
   "collector/Cargo.toml",
+  "collector-gui/src-tauri/Cargo.toml",
   { path = "Cargo.lock", dependency = "mem2" },
   { path = "Cargo.lock", dependency = "urlcanon" },
   { path = "Cargo.lock", dependency = "mem2-collect" },
+  { path = "Cargo.lock", dependency = "mem2-collect-gui" },
+  { path = "android/app/build.gradle.kts", regex = 'versionName = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
   { path = "flake.nix", regex = 'version = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
 ]
 changelog = "CHANGELOG.md"
