@@ -41,6 +41,9 @@
 
   function saveSettings(): void {
     const key = apiKeyInput.trim();
+    // In read-only mode doSaveSettings is a no-op in the store (the
+    // server URL lives in the config file and cannot change), but
+    // the API key is keyring-only, so storing it still works.
     if (!key) {
       app.doSaveSettings();
       return;
@@ -126,7 +129,11 @@
               {/if}
               <div class="grid gap-4 sm:grid-cols-2">
                 <Field label={m.settings_url_label()} hint={m.settings_url_hint()}>
-                  <input bind:value={cfg.server.url} placeholder="http://127.0.0.1:8799" />
+                  <input
+                    bind:value={cfg.server.url}
+                    placeholder="http://127.0.0.1:8799"
+                    disabled={app.configReadOnly}
+                  />
                 </Field>
                 <Field label={m.settings_api_key_label()} hint={apiKeyHint}>
                   <input
@@ -169,6 +176,18 @@
                     >
                   </span>
                 </Alert>
+              {:else if app.automaticUpdatesDisabled}
+                <div class="mb-3 flex flex-wrap items-center gap-2">
+                  <p class="text-muted flex-1 text-sm">
+                    {m.settings_automatic_automatic_updates_disabled()}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={app.busy !== null}
+                    onclick={() => app.checkForUpdateNow()}>{m.settings_check_for_updates()}</Button
+                  >
+                </div>
               {/if}
               <div class="grid gap-4 sm:grid-cols-2">
                 <div>
@@ -198,7 +217,9 @@
       <Button variant="ghost" onclick={() => app.closeSettings()}>{m.settings_close()}</Button>
       <Button
         variant="primary"
-        disabled={(!app.dirty && !apiKeyInput.trim()) || app.busy !== null}
+        disabled={(!app.dirty && !apiKeyInput.trim()) ||
+          app.busy !== null ||
+          (app.configReadOnly && !apiKeyInput.trim())}
         onclick={saveSettings}>{m.settings_save_changes()}</Button
       >
     </div>

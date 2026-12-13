@@ -64,6 +64,12 @@ export interface AppInfo {
   configExists: boolean;
   platform: Platform;
   daemonRunning: boolean;
+  /** Launched with `--disable-automatic-updates`: no automatic startup update
+   *  check (a manual check from Settings still works). */
+  automaticUpdatesDisabled: boolean;
+  /** Launched with `--read-only-config`: config editors are disabled
+   *  and the backend refuses config saves. */
+  configReadOnly: boolean;
 }
 
 export interface CheckResult {

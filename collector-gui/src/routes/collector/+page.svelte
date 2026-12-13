@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { Tabs } from "mem2-ui";
+  import { Alert, Tabs } from "mem2-ui";
   import { type UiIcon } from "mem2-ui/types.js";
   import FolderOpen from "~icons/lucide/folder-open";
   import ScrollText from "~icons/lucide/scroll-text";
@@ -11,6 +11,9 @@
   import SourcesTab from "#lib/collector/SourcesTab.svelte";
   import { gotoCollectorTab, isCollectorTab, type CollectorTab } from "#lib/collector/tab";
   import { m } from "#lib/paraglide/messages.js";
+  import { getApp } from "#lib/store.svelte";
+
+  const app = getApp();
 
   // Derived so tab labels re-render when the locale flips.
   const tabOptions = $derived.by<{ value: CollectorTab; label: string; icon: UiIcon }[]>(() => [
@@ -31,6 +34,9 @@
 </script>
 
 <div class="absolute inset-0 flex min-h-0 flex-col gap-4">
+  {#if app.configReadOnly}
+    <Alert variant="info">{m.collector_config_read_only()}</Alert>
+  {/if}
   <Tabs
     ariaLabel={m.collector_sections_aria_label()}
     bind:value={() => currentTab, (tab) => gotoCollectorTab(tab)}

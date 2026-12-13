@@ -135,6 +135,8 @@ export async function appInfo(): Promise<AppInfo> {
     configExists: mockConfigExists,
     platform: "other",
     daemonRunning: mockDaemonRunning,
+    automaticUpdatesDisabled: mockFlag("automatic-updates-disabled"),
+    configReadOnly: mockFlag("config-read-only"),
   };
 }
 

@@ -869,7 +869,10 @@
 
   .panels {
     display: block;
-    padding: 0;
+    /* Breathing room between the tab bar's bottom border and the
+       active panel's heading (PanelHead has no top margin of its
+       own, and every panel starts with one). */
+    padding: 24px 0 0;
   }
 
   .panel {
