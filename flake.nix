@@ -14,6 +14,13 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Playwright browsers for the component tests (`*.svelte.test.ts` run
+    # in real Chromium via Vitest browser mode). The tag must match the
+    # npm `playwright` version pinned in pnpm-workspace.yaml — bump both
+    # together, or Playwright looks for a browser revision that is not in
+    # the patched set this flake provides. Deliberately not `follows`ing
+    # nixpkgs: the driver is built and tested against its own.
+    playwright.url = "github:pietdevries94/playwright-web-flake/1.66.0";
   };
 
   outputs =
@@ -22,6 +29,7 @@
       nixpkgs,
       mk,
       rust-overlay,
+      playwright,
     }:
     let
       system = "x86_64-linux";
@@ -367,6 +375,7 @@
           pkgs.nodejs_26 # `pnpm --filter mem2-web|mem2-docs run dev/check/build`
           pkgs.pnpm_12
           pkgs.knope # `knope check`, `knope prepare`, `knope tag`
+          playwright.packages.${system}.playwright-driver # component tests (Chromium)
           mk.packages.${system}.default
         ];
 
@@ -395,6 +404,10 @@
           # installed to build them too.
           export CARGO_X86_64_LINUX_ANDROID="${rustAndroidCargo}"
           export CARGO_I686_LINUX_ANDROID="${rustAndroidCargo}"
+          # Component tests: use the flake's patched browsers instead of
+          # a CDN download (which cannot run on NixOS — missing system libs).
+          export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          export PLAYWRIGHT_BROWSERS_PATH="${playwright.packages.${system}.playwright-driver.browsers}"
         '';
       };
 

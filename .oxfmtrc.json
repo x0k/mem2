@@ -5,6 +5,7 @@
   "sortImports": true,
   "sortTailwindcss": true,
   "ignorePatterns": [
+    ".agents/**",
     "**/dist/**",
     "**/dist-firefox/**",
     "**/.svelte-kit/**",

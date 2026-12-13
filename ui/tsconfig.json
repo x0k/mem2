@@ -11,5 +11,11 @@
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/lib/**/*.ts", "src/lib/**/*.svelte", "src/lib/**/*.d.ts"]
+  "include": [
+    "src/lib/**/*.ts",
+    "src/lib/**/*.svelte",
+    "src/lib/**/*.d.ts",
+    "tests/**/*.ts",
+    "tests/**/*.svelte"
+  ]
 }
