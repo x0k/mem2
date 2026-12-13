@@ -1,0 +1,51 @@
+name: nix
+
+on:
+  # See rust.yml: PRs for review, `main` so the merge result is verified.
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Check Nix formatting
+        run: nix fmt -- --check flake.nix nix/module.nix
+      # Evaluate everything (packages, devShell, NixOS module) without
+      # building, so eval errors surface here instead of on a developer
+      # machine; building the devShell (Android SDK, Playwright) is
+      # deliberately not part of CI.
+      - name: Evaluate the flake
+        run: nix flake check --no-build
+
+  build:
+    runs-on: ubuntu-latest
+    # magic-nix-cache-action uploads its cache via OIDC (see below).
+    permissions:
+      id-token: "write"
+      contents: "read"
+    strategy:
+      # One package failing should not cancel the others' results.
+      fail-fast: false
+      matrix:
+        package: [mem2, web, mem2-collect, mem2-collect-gui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      # Cache the Nix store in the GitHub Actions cache: the sandboxed
+      # Rust + pnpm builds are otherwise paid in full on every run;
+      # unchanged inputs become cache hits after the first run.
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+      # Build one package per job so the three compile in parallel
+      # instead of one long job. The sandboxed derivations pin their
+      # own sources (lib.fileset lists, fetchPnpmDeps hashes, workspace
+      # members), none of which the cargo/pnpm jobs can see drift: a
+      # pnpm-lock change without a hash update, a new frontend source
+      # file missing from a fileset, or a new workspace member missing
+      # from a build source each fail here rather than at release or
+      # on a user's machine.
+      - name: Build ${{ matrix.package }}
+        run: nix build .#${{ matrix.package }}
