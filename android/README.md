@@ -51,6 +51,13 @@ The SDK in the dev shell is read-only: to change SDK platforms, edit
 Without Nix you need JDK 17+ and an Android SDK with platform 36 and
 build-tools 36.0.0 (`ANDROID_HOME` or `android/local.properties`).
 
+`testDebugUnitTest` also runs in CI on every PR and on `main`
+(`.github/workflows/android.yml`). It installs the SDK platform only:
+unit tests compile the app but never package it, so no jniLibs merge
+happens — and with it no cargo with the Android targets, no NDK and no
+signing secrets. `liburlcanon.so` is not built for them either, which is
+why `UrlCanonTest` asserts the raw-text fallback.
+
 ## Release signing
 
 Release builds are signed from the environment, never from a committed
