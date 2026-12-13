@@ -144,6 +144,34 @@ mod wasm {
     }
 }
 
+/// The JNI surface for the Android client (`dev.mem2.android.data.UrlCanon`),
+/// built only by `scripts/build-android-urlcanon.sh` into the per-ABI
+/// `liburlcanon.so` files committed under `android/app/src/main/jniLibs/`.
+/// One function, mirroring the WASM entry point's contract: canonical form,
+/// or null (an empty `JString`) for anything that is not a web URL.
+#[cfg(feature = "jni")]
+mod android_jni {
+    use jni::JNIEnv;
+    use jni::objects::{JObject, JString};
+
+    use super::canonicalize;
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_mem2_android_data_UrlCanon_canonicalizeNative<'local>(
+        mut env: JNIEnv<'local>,
+        _this: JObject<'local>,
+        raw: JString<'local>,
+    ) -> JString<'local> {
+        let Ok(input) = env.get_string(&raw).map(String::from) else {
+            return JString::default();
+        };
+        match canonicalize(&input) {
+            Some(text) => env.new_string(text).unwrap_or_default(),
+            None => JString::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

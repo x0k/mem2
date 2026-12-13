@@ -621,21 +621,51 @@ pub(crate) async fn client_delete_document(
 #[tauri::command]
 pub(crate) async fn client_create_document(
     state: tauri::State<'_, AppState>,
-    body: Value,
+    mut body: Value,
     idempotency_key: Option<String>,
 ) -> CmdResult<Value> {
-    // The internal create route derives external_id from the canonical URL
-    // server-side (prose, no explicit key), so the proxy forwards the body
-    // untouched — no local canonicaliser, and the stored url stays as sent.
+    with_url_external_id(&mut body);
     client_request(
         &state,
         reqwest::Method::POST,
-        &["api", "internal", "documents"],
+        &["api", "v1", "documents"],
         Vec::new(),
         Some(body),
         idempotency_key,
     )
     .await
+}
+
+/// Manual-capture identity: when the client supplied a URL but no
+/// `external_id`, derive the identity from the canonicalised URL (the
+/// shared `urlcanon` crate, same as the extension's auto-capture), so
+/// pasting the same page again updates the same memory instead of
+/// creating a second one. An explicit `external_id` always wins, and
+/// a URL that does not canonicalise falls back to its raw text — the
+/// same fallback the extension uses. The stored `url` itself is never
+/// rewritten: it stays provenance, exactly as sent.
+fn with_url_external_id(body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let has_external = obj
+        .get("external_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_external {
+        return;
+    }
+    let Some(url) = obj
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(ToString::to_string)
+    else {
+        return;
+    };
+    let external_id = urlcanon::canonicalize(&url).unwrap_or(url);
+    obj.insert("external_id".to_string(), Value::String(external_id));
 }
 
 /// Resolve a collected file's `external_id`
@@ -792,6 +822,45 @@ mod tests {
         assert_eq!(token, "test-token-123456");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn url_external_id_derivation() {
+        use serde_json::json;
+
+        use super::with_url_external_id;
+
+        // Canonicalises (scheme/host case, default port, fragment) like
+        // the extension's normalizedUrl, so equivalent pastes collide.
+        let mut body = json!({"url": "HTTPS://Example.COM:443/Docs/#frag", "external_id": null});
+        with_url_external_id(&mut body);
+        assert_eq!(body["external_id"], "https://example.com/Docs/");
+
+        // Bare host gets https, as in the shared crate.
+        let mut body = json!({"url": "example.com/post/1"});
+        with_url_external_id(&mut body);
+        assert_eq!(body["external_id"], "https://example.com/post/1");
+
+        // Explicit external_id always wins.
+        let mut body = json!({"url": "https://example.com/x", "external_id": "notes/mine"});
+        with_url_external_id(&mut body);
+        assert_eq!(body["external_id"], "notes/mine");
+
+        // Blank external_id counts as unset.
+        let mut body = json!({"url": "https://example.com/x", "external_id": "  "});
+        with_url_external_id(&mut body);
+        assert_eq!(body["external_id"], "https://example.com/x");
+
+        // Uncanonicalisable URL falls back to its raw text.
+        let mut body = json!({"url": "not a url"});
+        with_url_external_id(&mut body);
+        assert_eq!(body["external_id"], "not a url");
+
+        // No URL: body untouched (content-hash identity downstream).
+        let mut body = json!({"body": "hello", "external_id": null});
+        let before = body.clone();
+        with_url_external_id(&mut body);
+        assert_eq!(body, before);
     }
 
     #[test]

@@ -1967,13 +1967,7 @@
         },
         "security": [
           {
-            "bearerAuth": []
-          },
-          {
             "sessionCookie": []
-          },
-          {
-            "forwardAuth": []
           }
         ],
         "summary": "`GET /api/internal/consolidation` — the caller's retention graph. Every user has a\nstored row, seeded with the built-in default at creation.",
@@ -2182,9 +2176,6 @@
         },
         "security": [
           {
-            "bearerAuth": []
-          },
-          {
             "csrfToken": [],
             "sessionCookie": []
           }
@@ -2297,14 +2288,11 @@
         },
         "security": [
           {
-            "bearerAuth": []
-          },
-          {
             "csrfToken": [],
             "sessionCookie": []
           }
         ],
-        "summary": "`POST /api/internal/documents` — the first-party create route. Identical to\nthe public create except for one step, done here in the handler wrapper\n(never in `capture::prepare`, so the public semantics stay unchanged):\na prose capture carrying a URL but no `external_id` derives its identity\nfrom the canonical URL, via the shared `urlcanon` crate. First-party\nclients (`web`, collector GUI, Android) therefore send no key and keep\nno canonicaliser of their own.",
+        "summary": "`POST /api/internal/documents` — the web app's create route. Identical to\nthe public create except for one step, done here in the handler wrapper\n(never in `capture::prepare`, so the public semantics stay unchanged):\na prose capture carrying a URL but no `external_id` derives its identity\nfrom the canonical URL, via the shared `urlcanon` crate, so the SPA\nships no canonicaliser of its own. Session-only like the rest of the\ninternal surface; every other client canonicalises client-side and\nposts an explicit key to the public create.",
         "tags": [
           "documents"
         ]

@@ -2916,6 +2916,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tracing",
+ "urlcanon",
 ]
 
 [[package]]
@@ -5978,6 +5979,7 @@ dependencies = [
 name = "urlcanon"
 version = "0.1.1"
 dependencies = [
+ "jni 0.21.1",
  "url",
 ]
 

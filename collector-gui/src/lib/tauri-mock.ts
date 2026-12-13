@@ -568,8 +568,7 @@ export async function clientDeleteDocument(id: string): Promise<DeletedResponse>
   return { deleted: 1 };
 }
 
-// Subset mirror of the server's internal-route derivation (the proxy now
-// forwards bodies untouched and the server canonicalises), for dev:browser
+// Subset mirror of the Rust proxy's urlcanon derivation, for dev:browser
 // only: scheme/host case, default port and fragment are handled by the
 // URL parser itself; bare hosts get https, root slash is stripped.
 function mockCanonicalUrl(raw: string): string {

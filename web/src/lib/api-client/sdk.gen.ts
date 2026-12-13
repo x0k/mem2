@@ -128,13 +128,11 @@ export const getConsolidation = <ThrowOnError extends boolean = false>(
 ): RequestResult<GetConsolidationResponses, GetConsolidationErrors, ThrowOnError> =>
   (options?.client ?? client).get<GetConsolidationResponses, GetConsolidationErrors, ThrowOnError>({
     security: [
-      { scheme: "bearer", type: "http" },
       {
         in: "cookie",
         name: "__Host-mem2_session",
         type: "apiKey",
       },
-      { name: "Remote-User", type: "apiKey" },
     ],
     url: "/api/internal/consolidation",
     ...options,
@@ -203,7 +201,6 @@ export const discoverRoute = <ThrowOnError extends boolean = false>(
 ): RequestResult<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError> =>
   (options.client ?? client).post<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError>({
     security: [
-      { scheme: "bearer", type: "http" },
       { name: "X-Mem2-CSRF", type: "apiKey" },
       {
         in: "cookie",
@@ -220,13 +217,14 @@ export const discoverRoute = <ThrowOnError extends boolean = false>(
   });
 
 /**
- * `POST /api/internal/documents` — the first-party create route. Identical to
+ * `POST /api/internal/documents` — the web app's create route. Identical to
  * the public create except for one step, done here in the handler wrapper
  * (never in `capture::prepare`, so the public semantics stay unchanged):
  * a prose capture carrying a URL but no `external_id` derives its identity
- * from the canonical URL, via the shared `urlcanon` crate. First-party
- * clients (`web`, collector GUI, Android) therefore send no key and keep
- * no canonicaliser of their own.
+ * from the canonical URL, via the shared `urlcanon` crate, so the SPA
+ * ships no canonicaliser of its own. Session-only like the rest of the
+ * internal surface; every other client canonicalises client-side and
+ * posts an explicit key to the public create.
  */
 export const createDocumentInternal = <ThrowOnError extends boolean = false>(
   options: Options<CreateDocumentInternalData, ThrowOnError>,
@@ -237,7 +235,6 @@ export const createDocumentInternal = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     security: [
-      { scheme: "bearer", type: "http" },
       { name: "X-Mem2-CSRF", type: "apiKey" },
       {
         in: "cookie",

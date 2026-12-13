@@ -71,8 +71,9 @@ class Mem2Client(
      * per-part `Idempotency-Key`, so a retry after a lost response
      * replays instead of duplicating — the collector's contract.
      *
-     * Single-part captures send no `external_id`: they go to the internal
-     * route, which derives identity from the canonical URL server-side.
+     * Single-part captures derive `external_id` client-side from the
+     * canonical URL (the shared `urlcanon` crate via JNI, see [UrlCanon]),
+     * so re-sharing an edited page updates the same memory.
      */
     suspend fun capture(pending: PendingCapture) {
         val parts = splitBody(pending.body)
@@ -84,12 +85,16 @@ class Mem2Client(
                     title = pending.title,
                     url = pending.url,
                     source_type = pending.source_type,
-                    external_id = if (multi) "android:${pending.id}#p${index + 1}" else null,
+                    external_id = if (multi) {
+                        "android:${pending.id}#p${index + 1}"
+                    } else {
+                        UrlCanon.externalIdFor(pending.url)
+                    },
                 ),
             )
             request(
                 method = "POST",
-                path = "/api/internal/documents",
+                path = "/api/v1/documents",
                 body = payload,
                 idempotencyKey = "${pending.id}#p${index + 1}",
             )

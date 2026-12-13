@@ -979,18 +979,24 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     eprintln!("filters: source_type and since/until behave");
 
     // ---- discover ---------------------------------------------------------
+    // Internal is session-only: discover runs on the web session's cookie.
+    let (discover_cookie, discover_csrf) = service.session().await?;
     let mut discovered = None;
     if embeddings {
         let reply = service
-            .post(
+            .call_with(
+                Method::POST,
                 "/api/internal/discover",
-                json!({"query": "brushless motor commutation", "max_results": 2}),
+                Some(&json!({"query": "brushless motor commutation", "max_results": 2})),
+                None,
+                Some(&discover_cookie),
+                Some(&discover_csrf),
                 None,
             )
             .await?;
         ensure!(
             reply.status == StatusCode::OK,
-            "POST /discover returned {}: {}",
+            "POST /api/internal/discover returned {}: {}",
             reply.status,
             reply.body
         );
@@ -1038,9 +1044,13 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         discovered = Some(id_discovered);
     } else {
         let reply = service
-            .post(
+            .call_with(
+                Method::POST,
                 "/api/internal/discover",
-                json!({"query": "anything", "max_results": 1}),
+                Some(&json!({"query": "anything", "max_results": 1})),
+                None,
+                Some(&discover_cookie),
+                Some(&discover_csrf),
                 None,
             )
             .await?;
@@ -1175,14 +1185,30 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         reply.status
     );
 
-    // The consolidation graph over HTTP: readable with the bearer token,
-    // writable only from a browser session (a collector key must not be
-    // able to rewrite how the corpus is forgotten).
+    // The consolidation graph over HTTP: session-only throughout (a
+    // collector key must neither read nor rewrite how the corpus is
+    // forgotten).
     let (cookie, csrf) = service.session().await?;
-    let reply = service.get("/api/internal/consolidation").await?;
+    let bearer_get = service.get("/api/internal/consolidation").await?;
+    ensure!(
+        bearer_get.status == StatusCode::FORBIDDEN,
+        "bearer GET /api/internal/consolidation -> {}, expected 403",
+        bearer_get.status
+    );
+    let reply = service
+        .call_with(
+            Method::GET,
+            "/api/internal/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
     ensure!(
         reply.status == StatusCode::OK,
-        "GET /consolidation -> {}",
+        "session GET /api/internal/consolidation -> {}",
         reply.status
     );
     ensure!(
@@ -1211,7 +1237,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         bearer_put.status == StatusCode::FORBIDDEN,
-        "bearer PUT /consolidation -> {}, expected 403",
+        "bearer PUT /api/internal/consolidation -> {}, expected 403",
         bearer_put.status
     );
     let saved = service
@@ -1227,7 +1253,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         saved.status == StatusCode::OK,
-        "session PUT /consolidation -> {}: {}",
+        "session PUT /api/internal/consolidation -> {}: {}",
         saved.status,
         saved.body
     );
@@ -1247,7 +1273,7 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         rejected.status == StatusCode::BAD_REQUEST,
-        "invalid PUT /consolidation -> {}, expected 400",
+        "invalid PUT /api/internal/consolidation -> {}, expected 400",
         rejected.status
     );
     let reset = service
@@ -1263,10 +1289,20 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         .await?;
     ensure!(
         reset.status == StatusCode::OK,
-        "session DELETE /consolidation -> {}",
+        "session DELETE /api/internal/consolidation -> {}",
         reset.status
     );
-    let after_reset = service.get("/api/internal/consolidation").await?;
+    let after_reset = service
+        .call_with(
+            Method::GET,
+            "/api/internal/consolidation",
+            None,
+            None,
+            Some(&cookie),
+            None,
+            None,
+        )
+        .await?;
     let defer_days = after_reset.body["pipeline"]["nodes"]
         .as_array()
         .unwrap()
