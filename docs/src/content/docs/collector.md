@@ -62,9 +62,12 @@ and transcribes it locally. The same rule applies to YouTube:
 `yt-dlp` — without it, a history import is metadata (title, channel,
 watched time), which is usually all a history import needs. With
 `transcribe: true` additionally set, videos without captions fall back
-to downloading the audio track with yt-dlp and transcribing locally. Note the
-YouTube Data API has no watch-history endpoint at all, which is why
-history comes from Takeout.
+to downloading the audio track with yt-dlp and transcribing locally. The
+one exception is a one-shot GUI file capture of a Takeout export: there
+the synthetic source enables subtitle fetching whenever a
+`fetch_subtitles` tool is configured, and stays metadata-only when
+none is. Note the YouTube Data API has no watch-history endpoint at
+all, which is why history comes from Takeout.
 
 ## Local tools (OCR, Whisper, subtitles)
 

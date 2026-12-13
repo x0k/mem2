@@ -62,8 +62,12 @@ The **Capture** page has two tabs:
 - **File** — drop a file or folder anywhere in the window (the app jumps
   to Capture with it loaded), or browse for one. **Preview** shows what
   would be captured without saving anything. YouTube Takeout exports
-  are detected and parsed as watch history. The format cards under the
-  drop area show what is built in and what needs a tool configured;
+  are detected and parsed as watch history; when a `fetch_subtitles`
+  tool (yt-dlp) is configured under **Collect → Settings**, each
+  video's published captions are fetched and included, otherwise the
+  import is metadata only (title, channel, watched time). The format
+  cards under the drop area show what is built in and what needs a
+  tool configured;
   a **Set up** button there jumps straight to the matching command in
   the collector settings.
 

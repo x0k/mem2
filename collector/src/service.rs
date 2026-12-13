@@ -155,9 +155,12 @@ impl CollectorService {
 
     /// One-shot capture of a dropped/picked path (the desktop client's
     /// Capture page): a YouTube Takeout file or a folder containing one
-    /// runs through Takeout parsing; anything else is a catch-all
-    /// folder import. Equivalent to [`Self::import_once`] for
-    /// non-Takeout paths.
+    /// runs through Takeout parsing — fetching published subtitles when
+    /// a `fetch_subtitles` tool is configured (the synthetic source
+    /// enables `fetch_transcripts`; the tool check in
+    /// `maybe_youtube_transcript` keeps unconfigured setups on the
+    /// metadata-only path); anything else is a catch-all folder import.
+    /// Equivalent to [`Self::import_once`] for non-Takeout paths.
     pub async fn capture_once<F: FnMut(ServiceEvent) + Send>(
         &mut self,
         path: &Path,
@@ -202,7 +205,14 @@ impl CollectorService {
             max_per_poll: None,
             fetch_article: None,
             transcribe: None,
-            fetch_transcripts: None,
+            // Takeout captures fetch published subtitles when a
+            // `fetch_subtitles` tool is configured (see `capture_once`);
+            // `maybe_youtube_transcript` still gates on the tool being
+            // present, so this is a no-op without one. The flag also
+            // feeds the state fingerprint in `run_youtube_takeout`, so
+            // histories first captured metadata-only are re-captured
+            // (updated in place) once captions are available.
+            fetch_transcripts: (kind == SourceKind::YoutubeTakeout).then_some(true),
             channel_id: None,
             api_key_env: None,
             api_key: None,
@@ -668,6 +678,100 @@ mod tests {
         assert_eq!(outcome.stats.created, 1, "{outcome:?}");
         // Configured sources are restored afterwards.
         assert_eq!(service.loaded().config.sources.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The fake subtitle tool is a POSIX shell script; Windows CI skips
+    // this (the tool-running logic itself is covered there by the
+    // `cat`-based tests in `tools.rs`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_takeout_fetches_captions_when_tool_configured() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-captions-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        // Fake yt-dlp: writes one English VTT cue into {dir}.
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'WEBVTT\\n\\n00:00.000 --> 00:01.000\\nhello captions\\n' > \"$2/$3.en.vtt\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // One-shot mock mem2 server: captures the single POST body.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).await.unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).await.unwrap();
+            let payload = r#"{"status":"created"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            reader.get_mut().flush().await.unwrap();
+            String::from_utf8_lossy(&body).into_owned()
+        });
+
+        let text = format!(
+            "server:\n  url: http://{addr}\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, false).unwrap();
+
+        let outcome = service.capture_once(&takeout, &mut |_| {}).await.unwrap();
+        assert_eq!(outcome.stats.created, 1, "{outcome:?}");
+        let posted = server.await.unwrap();
+        assert!(
+            posted.contains("hello captions"),
+            "captions missing: {posted}"
+        );
+        assert!(
+            posted.contains("Transcript"),
+            "transcript marker missing: {posted}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

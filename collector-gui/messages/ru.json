@@ -107,7 +107,7 @@
   "capture_format_setup": "Настроить",
   "capture_format_video_detail": "MP4, MKV, WebM… — нужны извлечение через ffmpeg и расшифровка или извлечение субтитров",
   "capture_format_video_label": "Видео",
-  "capture_format_youtube_takeout_detail": "watch-history.json",
+  "capture_format_youtube_takeout_detail": "watch-history.json — субтитры добавляются, если настроен инструмент субтитров (yt-dlp)",
   "capture_format_youtube_takeout_label": "YouTube Takeout",
   "capture_intro": "Вставьте или введите что угодно, чтобы сохранить это в mem2.",
   "capture_mode_aria_label": "Режим сохранения",
