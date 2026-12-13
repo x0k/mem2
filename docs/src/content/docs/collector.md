@@ -186,8 +186,9 @@ already captured.
 
 On NixOS no hand-written unit is needed: the flake packages the daemon
 (`nix build .#mem2-collect`) and ships a module that renders the same unit
-from declarative settings (secrets still come from an environment file —
-never put them in `settings`, which lands in the world-readable store):
+from a declarative `config` attribute set — exactly the
+`mem2-collect.yaml` shape (secrets still come from an environment file —
+never put them in `config`, which lands in the world-readable store):
 
 ```nix
 services.mem2-collect = {
@@ -195,7 +196,7 @@ services.mem2-collect = {
   environmentFile = "/run/secrets/mem2-collect.env"; # MEM2_API_KEY=…
   user = "you"; # omit for a dynamic user (files must then be readable by it)
   readOnlyPaths = [ "/home/you/inbox" ];
-  settings = {
+  config = {
     server.url = "http://127.0.0.1:8799";
     server.token_env = "MEM2_API_KEY";
     sources = [
@@ -210,20 +211,21 @@ services.mem2-collect = {
 };
 ```
 
-`settings` source paths must be absolute (relative ones would resolve
+`config` source paths must be absolute (relative ones would resolve
 against the generated config in the Nix store). Prefer a hand-written
-file? Set `configFile` instead of `settings`.
+file? Set `configFile` instead of `config`. (The pre-rename
+`settings` spelling still works as an alias.)
 
-The collector's external extraction programs are declarative too.
-`services.mem2-collect.tools` mirrors the `tools:` block of the YAML
-1:1 (typed per-capability `commands` templates, `ocrMode`, `stt.*`),
-merged over any `settings.tools`, and `extraPackages` puts the
-programs the templates invoke on the service's `PATH`:
+External extraction programs are declared with `extraPackages`,
+which puts them on the service's `PATH` for the `tools.commands`
+templates in `config` (templates run without a shell; bare binary
+names resolve through that `PATH`, or interpolate an absolute store
+path such as `"${pkgs.yt-dlp}/bin/yt-dlp …"`):
 
 ```nix
 services.mem2-collect = {
-  extraPackages = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.poppler-utils ];
-  tools.commands = {
+  extraPackages = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.poppler-utils pkgs.tesseract ];
+  config.tools.commands = {
     fetch_subtitles = "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.*,ru.* --sub-format vtt --output {dir}/{stem} {url}";
     extract_pdf_text = "pdftotext -layout {file} -";
     ocr_image = "tesseract {file} stdout";
@@ -231,9 +233,5 @@ services.mem2-collect = {
 };
 ```
 
-Templates run without a shell, so a bare `yt-dlp` resolves through
-that `PATH`; alternatively interpolate an absolute store path
-(`"${pkgs.yt-dlp}/bin/yt-dlp …"`). The typed `tools.*` options are
-merged into the generated config and therefore require `settings`;
-with `configFile`, write the same `tools:` block in the file itself
-(`extraPackages` still applies).
+With `configFile`, write the same `tools:` block in the file itself;
+`extraPackages` still applies.
