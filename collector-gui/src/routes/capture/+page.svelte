@@ -14,7 +14,7 @@
   import X from "~icons/lucide/x";
 
   import { gotoCollectorToolCommand } from "#lib/collector/tab";
-  import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { toolReadiness, videoSetupCommand, type Capability } from "#lib/collector/tools";
   import { sourceTypeLabel } from "#lib/documentCard";
   import { m } from "#lib/paraglide/messages.js";
   import { errorMessage, failureMessage, getApp, plainStats } from "#lib/store.svelte";
@@ -109,7 +109,7 @@
   // show readiness from the shared helper (also used by the Add Source
   // wizard tiles) and deep-link to the exact Settings command field.
   const formatGroups = $derived.by<
-    { label: string; detail: string; ready: boolean | null; command?: string }[]
+    { label: string; detail: string; ready: boolean | null; command?: Capability }[]
   >(() => {
     const readiness = toolReadiness(app.config?.tools);
     return [

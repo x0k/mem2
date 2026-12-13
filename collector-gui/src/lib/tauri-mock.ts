@@ -133,7 +133,7 @@ export async function appInfo(): Promise<AppInfo> {
   return {
     configPath: "~/.config/mem2/collector.yaml (mock)",
     configExists: mockConfigExists,
-    platform: "browser-mock",
+    platform: "other",
     daemonRunning: mockDaemonRunning,
   };
 }

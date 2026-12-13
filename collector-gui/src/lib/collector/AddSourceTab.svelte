@@ -26,7 +26,7 @@
   import { sourceSubtitle } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
   import { gotoCollectorTab, gotoCollectorToolCommand } from "#lib/collector/tab";
-  import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
+  import { toolReadiness, videoSetupCommand, type Capability } from "#lib/collector/tools";
   import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
   import type { SourceConfig, SourceKind } from "#lib/tauri";
@@ -134,7 +134,7 @@
     icon: UiIcon;
     ext: string[];
     disabledReason?: string;
-    command?: string;
+    command?: Capability;
   }[] = $derived([
     {
       value: "notes",

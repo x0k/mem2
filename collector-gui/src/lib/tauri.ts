@@ -54,10 +54,15 @@ export type {
   SearchResponse,
 };
 
+/// Operating system the app runs on, normalized by the backend from
+/// `std::env::consts::OS`; "other" covers unsupported OSes (and the
+/// browser mock used for frontend-only dev).
+export type Platform = "windows" | "linux" | "macos" | "other";
+
 export interface AppInfo {
   configPath: string;
   configExists: boolean;
-  platform: string;
+  platform: Platform;
   daemonRunning: boolean;
 }
 

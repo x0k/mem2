@@ -8,7 +8,12 @@
 
   import IntervalSelect from "#lib/collector/IntervalSelect.svelte";
   import { gotoCollectorSettings } from "#lib/collector/tab";
-  import { envVarNameError } from "#lib/collector/tools";
+  import {
+    CAPABILITIES,
+    capabilityExamples,
+    envVarNameError,
+    type Capability,
+  } from "#lib/collector/tools";
   import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
 
@@ -21,24 +26,8 @@
     { value: "skip", label: m.settings_ocr_mode_never() },
   ]);
 
-  const COMMAND_CAPABILITIES = [
-    "extract_pdf_text",
-    "ocr_image",
-    "ocr_pdf",
-    "render_pdf_pages",
-    "transcribe",
-    "fetch_subtitles",
-    "download_audio",
-    "extract_audio",
-    "extract_subtitles",
-    "segment_audio",
-    "prepare_pdf",
-    "pre_extract",
-    "post_capture",
-  ];
-
   // Plain labels for the raw capability keys above.
-  const CAPABILITY_LABELS = $derived<Record<string, string>>({
+  const CAPABILITY_LABELS = $derived<Record<Capability, string>>({
     extract_pdf_text: m.settings_capability_extract_pdf_text_label(),
     ocr_image: m.settings_capability_ocr_image_label(),
     ocr_pdf: m.settings_capability_ocr_pdf_label(),
@@ -54,26 +43,9 @@
     post_capture: m.settings_capability_post_capture_label(),
   });
 
-  const CAPABILITY_EXAMPLES: Record<string, string> = {
-    extract_pdf_text: "pdftotext -layout {file} -",
-    ocr_image: "tesseract {file} stdout",
-    ocr_pdf: "ocrmypdf --skip-text {file} {dir}/{stem}-ocr.pdf --sidecar {dir}/{stem}.txt",
-    render_pdf_pages: "pdftoppm -png -r 250 {file} {dir}/page",
-    transcribe: "whisper {file} --model base --output_format txt --output_dir {dir}",
-    fetch_subtitles:
-      "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.* --sub-format vtt --output {dir}/{stem} {url}",
-    download_audio: "yt-dlp -x --audio-format wav --audio-quality 0 -o {dir}/{stem}.%(ext)s {url}",
-    extract_audio:
-      "ffmpeg -y -nostats -loglevel error -i {file} -vn -ac 1 -ar 16000 {dir}/{stem}.wav",
-    extract_subtitles: "ffmpeg -nostats -loglevel error -i {file} -map 0:s:0 -f srt -",
-    segment_audio:
-      "ffmpeg -y -nostats -loglevel error -i {file} -vn -ac 1 -ar 16000 -f segment -segment_time {secs} -segment_format wav {dir}/{stem}-%03d.wav",
-    prepare_pdf: "qpdf --password={password} {file} {dir}/{stem}-prepared.pdf",
-    pre_extract: "my-preprocess {file}",
-    post_capture: "my-hook {file} {external_id}",
-  };
+  const examples = $derived(capabilityExamples(app.platform));
 
-  const CAPABILITY_PLACEHOLDERS = $derived<Record<string, string>>({
+  const CAPABILITY_PLACEHOLDERS = $derived<Record<Capability, string>>({
     extract_pdf_text: m.settings_capability_extract_pdf_text_help(),
     ocr_image: m.settings_capability_ocr_image_help(),
     ocr_pdf: m.settings_capability_ocr_pdf_help(),
@@ -97,7 +69,7 @@
   });
   const ocrHint = $derived(OCR_HINTS[app.config?.tools.ocr_mode ?? ""] ?? OCR_HINTS[""]);
 
-  function setCommand(name: string, value: string): void {
+  function setCommand(name: Capability, value: string): void {
     if (!app.config) return;
     app.config.tools ??= { stt: {}, commands: {} };
     app.config.tools.commands ??= {};
@@ -211,7 +183,7 @@
       description={m.settings_commands_description()}
     >
       <div class="space-y-8">
-        {#each COMMAND_CAPABILITIES as capability (capability)}
+        {#each CAPABILITIES as capability (capability)}
           {const configured = $derived((cfg.tools.commands[capability] ?? "").trim().length > 0)}
           <div>
             <div class="flex items-center gap-1.5">
@@ -224,7 +196,7 @@
                   size="sm"
                   class="ml-auto"
                   onclick={() => {
-                    setCommand(capability, CAPABILITY_EXAMPLES[capability] ?? "");
+                    setCommand(capability, examples[capability] ?? "");
                     document.getElementById(`tool-command-${capability}`)?.focus();
                   }}>{m.collector_settings_use_example()}</Button
                 >
@@ -234,7 +206,7 @@
               id={`tool-command-${capability}`}
               class="border-line bg-canvas text-ink placeholder:text-ink/65 mt-1.5 w-full min-w-0 rounded-[7px] border px-3 py-2.5 font-mono text-sm"
               value={cfg.tools.commands[capability] ?? ""}
-              placeholder={CAPABILITY_EXAMPLES[capability] ?? ""}
+              placeholder={examples[capability] ?? ""}
               oninput={(event) => setCommand(capability, event.currentTarget.value)}
             />
             <ul class="text-muted mt-1.5 list-disc space-y-0.5 pl-4 text-xs leading-5">

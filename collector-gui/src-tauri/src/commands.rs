@@ -37,7 +37,14 @@ pub(crate) async fn app_info(state: tauri::State<'_, AppState>) -> CmdResult<App
     Ok(AppInfo {
         config_path: state.config_path.display().to_string(),
         config_exists: state.config_path.exists(),
-        platform: std::env::consts::OS.to_string(),
+        // Normalized to the frontend Platform union; "other" = unsupported OS.
+        platform: match std::env::consts::OS {
+            "windows" => "windows",
+            "macos" => "macos",
+            "linux" => "linux",
+            _ => "other",
+        }
+        .to_string(),
         daemon_running: daemon_is_running(state.inner.as_ref()).await,
     })
 }

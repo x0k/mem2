@@ -1,6 +1,8 @@
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 
+import type { Capability } from "#lib/collector/tools";
+
 export type CollectorTab = "sources" | "settings" | "logs";
 
 export type CollectorSettingsView = "form" | "raw";
@@ -19,13 +21,16 @@ export function gotoCollectorTab(tab: CollectorTab): void {
   void goto(resolve(`/collector?tab=${tab}`), { replace: true, reset: false });
 }
 
-export function gotoCollectorSettings(view: CollectorSettingsView, focusCommand?: string): void {
+export function gotoCollectorSettings(
+  view: CollectorSettingsView,
+  focusCommand?: Capability,
+): void {
   void goto(
     resolve(`/collector?tab=settings&view=${view}${focusCommand ? `&focus=${focusCommand}` : ""}`),
     { replace: true, reset: false },
   );
 }
 
-export function gotoCollectorToolCommand(name: string): void {
+export function gotoCollectorToolCommand(name: Capability): void {
   gotoCollectorSettings("form", name);
 }

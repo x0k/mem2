@@ -52,6 +52,7 @@ import {
   subscribeLogs,
   type AvailableUpdate,
   type CollectorConfig,
+  type Platform,
   type SourceConfig,
   type SourceOutcome,
   type Stats,
@@ -160,6 +161,7 @@ export function createAppStore() {
   // Drives the per-source "next check" countdown in SourcesTab.
   const lastCollectionAt = $state<Record<string, number>>({});
   let autostart = $state(false);
+  let platform = $state<Platform>("other");
   // Set when the initial config load fails; cleared on retry/success.
   // Views gate on `!config` for their loading state and use this to
   // show an error + Retry instead of spinning forever.
@@ -509,8 +511,8 @@ export function createAppStore() {
       return { appInfo: info, config: cfgRes.config ?? {}, text, running, auto };
     },
     onSuccess: (result) => {
-      if (!result) return;
       loadFailed = false;
+      platform = result.appInfo.platform;
       config = normalizeConfig(result.config);
       needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
       seedServerDraft();
@@ -873,6 +875,9 @@ export function createAppStore() {
     },
     get autostart() {
       return autostart;
+    },
+    get platform() {
+      return platform;
     },
     get serverDraft() {
       return serverDraft;

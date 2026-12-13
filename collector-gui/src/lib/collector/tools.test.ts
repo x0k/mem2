@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { ToolsConfig } from "#lib/tauri";
+import type { Platform, ToolsConfig } from "#lib/tauri";
 
-import { envVarNameError, toolReadiness, videoSetupCommand } from "./tools";
+import {
+  CAPABILITIES,
+  CAPABILITY_EXAMPLES,
+  CAPABILITY_EXAMPLES_WINDOWS,
+  capabilityExamples,
+  envVarNameError,
+  toolReadiness,
+  videoSetupCommand,
+} from "./tools";
 
 function tools(partial: Partial<ToolsConfig> = {}): ToolsConfig {
   return { stt: {}, commands: {}, ...partial };
@@ -48,6 +56,40 @@ describe("toolReadiness", () => {
     expect(
       toolReadiness(tools({ commands: { extract_audio: "ffmpeg", transcribe: "whisper" } })).video,
     ).toBe(true);
+  });
+});
+
+describe("capabilityExamples", () => {
+  it("covers every capability in both maps", () => {
+    expect(Object.keys(CAPABILITY_EXAMPLES).toSorted()).toEqual([...CAPABILITIES].toSorted());
+    expect(Object.keys(CAPABILITY_EXAMPLES_WINDOWS).toSorted()).toEqual(
+      [...CAPABILITIES].toSorted(),
+    );
+  });
+
+  it("returns windows examples on windows", () => {
+    const examples = capabilityExamples("windows");
+    expect(examples.extract_pdf_text).toContain(".exe");
+    expect(examples.extract_pdf_text).toContain("{file}");
+    expect(examples.ocr_image).toContain("tesseract.exe");
+    expect(examples.extract_audio).toContain("ffmpeg.exe");
+    expect(examples.extract_audio).toContain("{dir}\\{stem}.wav");
+    expect(examples.prepare_pdf).toContain("qpdf.exe");
+    expect(examples.prepare_pdf).toContain("{dir}\\{stem}-prepared.pdf");
+    expect(examples.fetch_subtitles).toContain("{dir}\\{stem}");
+    expect(examples.transcribe).toBe(
+      "whisper {file} --model base --output_format txt --output_dir {dir}",
+    );
+  });
+
+  it("falls back to the unix examples for other platforms", () => {
+    for (const platform of ["linux", "macos", "other"] as Platform[]) {
+      const examples = capabilityExamples(platform);
+      expect(examples).toBe(CAPABILITY_EXAMPLES);
+      expect(examples.extract_pdf_text).toBe("pdftotext -layout {file} -");
+      expect(examples.extract_audio).toContain("{dir}/{stem}.wav");
+      expect(examples.fetch_subtitles).toContain("{dir}/{stem}");
+    }
   });
 });
 
