@@ -65,9 +65,23 @@ If you run NixOS, the flake provides a service module:
 ```nix
 services.mem2 = {
   enable = true;
-  environmentFile = "/etc/mem2/env"; # mode 600, containing MEM2_TOKEN
+  environmentFile = "/etc/mem2/env"; # mode 600, secrets only: MEM2_TOKEN, OPENAI_API_KEY
+  title = "mem2";
+  embeddings = {
+    baseUrl = "https://api.openai.com/v1";
+    model = "bge-m3";
+  };
+  # authentication.mode = "oidc"; # + authentication.oidc.{issuer,audience,clientId}
 };
 ```
+
+The non-secret server options are typed module options
+(`authentication`, `embeddings`, `summary`, `captureDecisions`,
+`consolidation`, `limits`, `timeouts`, `sessions`, …), each mirroring
+the environment variable of the same meaning and emitted as an
+`Environment=` entry only when set; `extraEnvironment` is the escape
+hatch for anything without a typed option. Secrets stay in the
+environment file, never in this expression.
 
 The same flake also packages the headless collector daemon and its
 service (`services.mem2-collect`, fed by an environment file holding

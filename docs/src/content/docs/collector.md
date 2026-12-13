@@ -213,3 +213,27 @@ services.mem2-collect = {
 `settings` source paths must be absolute (relative ones would resolve
 against the generated config in the Nix store). Prefer a hand-written
 file? Set `configFile` instead of `settings`.
+
+The collector's external extraction programs are declarative too.
+`services.mem2-collect.tools` mirrors the `tools:` block of the YAML
+1:1 (typed per-capability `commands` templates, `ocrMode`, `stt.*`),
+merged over any `settings.tools`, and `extraPackages` puts the
+programs the templates invoke on the service's `PATH`:
+
+```nix
+services.mem2-collect = {
+  extraPackages = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.poppler-utils ];
+  tools.commands = {
+    fetch_subtitles = "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.*,ru.* --sub-format vtt --output {dir}/{stem} {url}";
+    extract_pdf_text = "pdftotext -layout {file} -";
+    ocr_image = "tesseract {file} stdout";
+  };
+};
+```
+
+Templates run without a shell, so a bare `yt-dlp` resolves through
+that `PATH`; alternatively interpolate an absolute store path
+(`"${pkgs.yt-dlp}/bin/yt-dlp …"`). The typed `tools.*` options are
+merged into the generated config and therefore require `settings`;
+with `configFile`, write the same `tools:` block in the file itself
+(`extraPackages` still applies).
