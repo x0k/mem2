@@ -33,7 +33,7 @@ android {
         // Bump manually per release (must increase for upgrades to install);
         // versionName is kept in step by knope (see knope.toml).
         versionCode = 2
-        versionName = "0.2.0"
+        versionName = "0.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
