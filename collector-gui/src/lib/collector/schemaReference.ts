@@ -1,8 +1,8 @@
 // Flattening of the collector config JSON Schema into the reference
-// list shown in the Raw YAML tab. Pure functions over the parsed
+// list shown in the Raw config view. Pure functions over the parsed
 // schema document (an unknown JSON value, walked defensively with
-// small type guards); extracted from YamlTab.svelte so the logic is
-// testable without the editor component.
+// small type guards); extracted from CollectorSettingsRaw.svelte so
+// the logic is testable without the editor component.
 
 export type SchemaNode = Record<string, unknown>;
 

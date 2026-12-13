@@ -14,7 +14,6 @@
   import Copy from "~icons/lucide/copy";
   import Download from "~icons/lucide/download";
 
-  import BusyLabel from "#lib/collector/BusyLabel.svelte";
   import { flattenSchema, isSchemaNode, type SchemaEntry } from "#lib/collector/schemaReference";
   import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
@@ -77,34 +76,12 @@
     }, 1500);
   }
 
-  // --- Editor dirty tracking --------------------------------------------
-  // savedText is seeded once from app.yamlText when it first becomes
-  // non-empty; handleSave adopts the saved snapshot from the save
-  // task's own settlement (doSaveYaml resolves true/false).
-  let savedText = $state("");
-  let savedInitialized = false;
-  let confirmReload = $state(false);
+  // Dirtiness lives in the store (app.yamlDirty: editor text vs the
+  // last-saved snapshot it refreshes on every load/reload/save path),
+  // so the host toolbar's Save/Discard buttons gate on it like the
+  // Form view's.
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-
-  $effect(() => {
-    if (!savedInitialized && app.yamlText) {
-      savedInitialized = true;
-      savedText = app.yamlText;
-    }
-  });
-
-  function handleSave(): void {
-    const text = app.yamlText;
-    app.doSaveYaml({
-      onDone: (saved) => {
-        if (saved) {
-          savedText = text;
-          confirmReload = false;
-        }
-      },
-    });
-  }
 
   $effect(() => {
     return () => {
@@ -112,27 +89,6 @@
       if (copiedPathTimer) clearTimeout(copiedPathTimer);
     };
   });
-
-  function isYamlDirty(): boolean {
-    return savedInitialized && app.yamlText !== savedText;
-  }
-
-  function handleReloadClick(): void {
-    if (isYamlDirty()) {
-      confirmReload = true;
-      return;
-    }
-    app.doReload();
-  }
-
-  function confirmReloadDiscard(): void {
-    confirmReload = false;
-    // Re-seed savedText from the reloaded file text: clearing the guard
-    // flag lets the effect above adopt app.yamlText once reload updates
-    // it (the effect re-runs on the yamlText change).
-    savedInitialized = false;
-    app.doReload();
-  }
 
   async function copyYaml(): Promise<void> {
     if (!(await copyText(app.yamlText))) return;
@@ -290,6 +246,23 @@
 {:else}
   <div class="flex min-h-0 flex-1 gap-4">
     <Panel title="mem2-collect.yaml" class="flex min-h-0 min-w-[380px] flex-1 flex-col">
+      {#snippet actions()}
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={app.busy !== null}
+          onclick={() => void copyYaml()}
+        >
+          {#if copied}
+            <Check class="size-4 shrink-0" aria-hidden="true" />{m.yaml_copied()}{:else}<Copy
+              class="size-4 shrink-0"
+              aria-hidden="true"
+            />{m.yaml_copy()}{/if}
+        </Button>
+        <Button variant="ghost" size="sm" disabled={app.busy !== null} onclick={downloadYaml}>
+          <Download class="size-4 shrink-0" aria-hidden="true" />{m.yaml_download()}
+        </Button>
+      {/snippet}
       <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         <p class="text-muted text-xs">
           {m.yaml_hint()}
@@ -299,46 +272,6 @@
           aria-label="mem2-collect.yaml"
           class="field min-h-0 flex-1 overflow-hidden p-0 font-mono text-xs"
         ></div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Button variant="primary" disabled={app.busy !== null} onclick={handleSave}>
-            {m.yaml_save_file()}
-          </Button>
-          {#if confirmReload && isYamlDirty()}
-            <Button
-              variant="danger-ghost"
-              disabled={app.busy !== null}
-              onclick={confirmReloadDiscard}>{m.yaml_discard_unsaved_changes()}</Button
-            >
-            <Button
-              variant="ghost"
-              disabled={app.busy !== null}
-              onclick={() => (confirmReload = false)}>{m.yaml_keep_editing()}</Button
-            >
-          {:else}
-            <Button disabled={app.busy !== null} onclick={handleReloadClick}
-              >{m.yaml_reload_from_disk()}</Button
-            >
-          {/if}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={app.busy !== null}
-            onclick={() => void copyYaml()}
-          >
-            {#if copied}
-              <Check class="size-4 shrink-0" aria-hidden="true" />{m.yaml_copied()}{:else}<Copy
-                class="size-4 shrink-0"
-                aria-hidden="true"
-              />{m.yaml_copy()}{/if}
-          </Button>
-          <Button variant="ghost" size="sm" disabled={app.busy !== null} onclick={downloadYaml}>
-            <Download class="size-4 shrink-0" aria-hidden="true" />{m.yaml_download()}
-          </Button>
-          {#if isYamlDirty()}
-            <span class="text-muted text-xs">{m.yaml_unsaved_changes()}</span>
-          {/if}
-          <BusyLabel />
-        </div>
       </div>
     </Panel>
 

@@ -13,6 +13,7 @@
   import Upload from "~icons/lucide/upload";
   import X from "~icons/lucide/x";
 
+  import { gotoCollectorToolCommand } from "#lib/collector/tab";
   import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
   import { sourceTypeLabel } from "#lib/documentCard";
   import { m } from "#lib/paraglide/messages.js";
@@ -479,7 +480,7 @@
                       variant="secondary"
                       size="sm"
                       onclick={() => {
-                        if (fmt.command) app.openSettingsToCommand(fmt.command);
+                        if (fmt.command) gotoCollectorToolCommand(fmt.command);
                       }}
                       ><SettingsIcon
                         class="size-4 shrink-0"

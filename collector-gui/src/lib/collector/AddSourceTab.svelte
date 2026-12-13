@@ -25,7 +25,7 @@
   import PathField from "#lib/collector/PathField.svelte";
   import { sourceSubtitle } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
-  import { gotoCollectorTab } from "#lib/collector/tab";
+  import { gotoCollectorTab, gotoCollectorToolCommand } from "#lib/collector/tab";
   import { toolReadiness, videoSetupCommand } from "#lib/collector/tools";
   import { m } from "#lib/paraglide/messages.js";
   import { getApp } from "#lib/store.svelte";
@@ -527,7 +527,7 @@
                               tile.value === "videos"
                                 ? videoSetupCommand(app.config?.tools)
                                 : tile.command;
-                            if (command) app.openSettingsToCommand(command);
+                            if (command) gotoCollectorToolCommand(command);
                           }}>{m.addsource_add_in_settings()}</Button
                         >
                       </div>

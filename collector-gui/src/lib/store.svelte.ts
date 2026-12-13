@@ -135,6 +135,10 @@ export function createAppStore() {
   // and the backend validates it again on save.
   let config = $state<CollectorConfig | null>(null);
   let yamlText = $state("");
+  // Last-saved YAML snapshot, paired with yamlText like `snapshot` pairs
+  // with `config`: every load/reload/save path refreshes both together,
+  // so `yamlDirty` compares editor text against what is on disk.
+  let yamlSavedText = $state("");
   let serverDraft = $state({ url: "", api_key: "" });
   // Success/failure presentation derives from settlement recency:
   // onSuccess/onFailure stamp a monotonic sequence number into these
@@ -166,7 +170,6 @@ export function createAppStore() {
   // the Settings update banner.
   let availableUpdate = $state<AvailableUpdate | null>(null);
   let settingsOpen = $state(false);
-  let settingsFocusCommand = $state<string | null>(null);
   let captureDrop = $state<{ paths: string[]; at: number } | null>(null);
   // Set by the setup wizard after appending a source so the Sources page
   // expands the new card on arrival (the card state itself lives there).
@@ -229,6 +232,7 @@ export function createAppStore() {
     const [cfgRes, text] = await Promise.all([fetchConfig(), fetchConfigText()]);
     config = normalizeConfig(cfgRes.config ?? {});
     yamlText = text;
+    yamlSavedText = text;
     // Keep setup state in sync like the initial load does, so a reload
     // that changes the server URL updates the wizard/check state too.
     needsConnectionSetup = !connectionConfigured(config);
@@ -298,6 +302,7 @@ export function createAppStore() {
   ): Promise<void> {
     config = normalizeConfig(saved ?? fallback ?? defaultConfig());
     yamlText = await fetchConfigText();
+    yamlSavedText = yamlText;
     markClean();
   }
 
@@ -510,6 +515,7 @@ export function createAppStore() {
       needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
       seedServerDraft();
       yamlText = result.text;
+      yamlSavedText = result.text;
       // Seed the derived daemon status with the initial-load value; the
       // polling query below keeps it current from here on.
       daemonStatusQuery.current = result.running;
@@ -628,6 +634,7 @@ export function createAppStore() {
         : null,
   );
   const dirty = $derived(config !== null && JSON.stringify(config) !== snapshot);
+  const yamlDirty = $derived(yamlText !== yamlSavedText);
   const busy = $derived(activeBusyLabel());
   const showConnectionDialog = $derived(config !== null && needsConnectionSetup);
   // Client (search/document/capture) queries gate on this in their `deps`
@@ -713,18 +720,6 @@ export function createAppStore() {
 
   function closeSettings(): void {
     settingsOpen = false;
-  }
-
-  // Open Settings scrolled/focused to one program-command input (the
-  // dialog expands its advanced sections and focuses the field, then
-  // clears the pending focus via clearSettingsFocus).
-  function openSettingsToCommand(name: string): void {
-    settingsFocusCommand = name;
-    settingsOpen = true;
-  }
-
-  function clearSettingsFocus(): void {
-    settingsFocusCommand = null;
   }
 
   function queueCaptureDrop(paths: string[]): void {
@@ -846,6 +841,9 @@ export function createAppStore() {
     set yamlText(text: string) {
       yamlText = text;
     },
+    get yamlDirty() {
+      return yamlDirty;
+    },
     get busy() {
       return busy;
     },
@@ -906,9 +904,6 @@ export function createAppStore() {
     get settingsOpen() {
       return settingsOpen;
     },
-    get settingsFocusCommand() {
-      return settingsFocusCommand;
-    },
     get captureDrop() {
       return captureDrop;
     },
@@ -928,8 +923,6 @@ export function createAppStore() {
     wizardTestConnection,
     openSettings,
     closeSettings,
-    openSettingsToCommand,
-    clearSettingsFocus,
     queueCaptureDrop,
     clearCaptureDrop,
     dismissSettlement,

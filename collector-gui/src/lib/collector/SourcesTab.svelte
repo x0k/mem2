@@ -31,6 +31,7 @@
     sourceSubtitle,
   } from "#lib/collector/sourceKind";
   import SourceTypeFields from "#lib/collector/SourceTypeFields.svelte";
+  import { gotoCollectorToolCommand } from "#lib/collector/tab";
   import { sourceTypeLabel } from "#lib/documentCard";
   import { m } from "#lib/paraglide/messages.js";
   import { getApp, plainStats } from "#lib/store.svelte";
@@ -548,7 +549,7 @@
                       <Button
                         size="sm"
                         variant="ghost"
-                        onclick={() => app.openSettingsToCommand("fetch_subtitles")}
+                        onclick={() => gotoCollectorToolCommand("fetch_subtitles")}
                         >{m.sources_add_in_settings()}</Button
                       >
                     </div>
