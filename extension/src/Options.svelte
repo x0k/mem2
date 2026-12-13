@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Edge } from "@xyflow/svelte";
-  import { Button, LanguageToggle, Tabs, ThemeToggle, Toast } from "mem2-ui";
+  import { Alert, Button, LanguageToggle, Tabs, ThemeToggle } from "mem2-ui";
+  import { uiString } from "mem2-ui/locale.js";
+  import { localeManager } from "mem2-ui/locale.svelte.js";
   import { onMount } from "svelte";
 
   import { errorText } from "./errors";
@@ -59,6 +61,10 @@
   ]);
 
   const ExternalIcon = icons.external;
+  const CheckIcon = icons.check;
+  const FailedIcon = icons.failed;
+  const InfoIcon = icons.info;
+  const CloseIcon = icons.close;
 
   function tabFromHash(): TabId {
     const hash = typeof location === "undefined" ? "" : location.hash.replace(/^#/, "");
@@ -777,7 +783,31 @@
 </div>
 
 {#if statusText}
-  <Toast text={statusText} kind={statusKind} ondismiss={() => setStatus("")} />
+  <Alert
+    floating
+    variant={statusKind === "ok" ? "success" : statusKind === "err" ? "error" : "info"}
+  >
+    {#snippet icon()}
+      {#if statusKind === "ok"}
+        <CheckIcon class="text-ok size-4 shrink-0" aria-hidden="true" />
+      {:else if statusKind === "err"}
+        <FailedIcon class="text-err size-4 shrink-0" aria-hidden="true" />
+      {:else}
+        <InfoIcon class="text-muted size-4 shrink-0" aria-hidden="true" />
+      {/if}
+    {/snippet}
+    {#snippet action()}
+      <button
+        type="button"
+        class="text-muted hover:bg-err/15 hover:text-err grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent transition-colors"
+        aria-label={uiString(localeManager.locale, "dismiss")}
+        onclick={() => setStatus("")}
+      >
+        <CloseIcon class="size-4" aria-hidden="true" />
+      </button>
+    {/snippet}
+    {statusText}
+  </Alert>
 {/if}
 
 <style>

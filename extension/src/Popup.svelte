@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Alert,
     Button,
     IconButton,
     LanguageToggle,
@@ -528,20 +529,27 @@
   </div>
 </header>
 
+{#snippet connectionAction()}
+  <Button variant="secondary" size="sm" onclick={openSettings}>{m.popup_settings()}</Button>
+{/snippet}
+
 <main>
-  <div class="connection {statusKind}" role="status">
-    {#if statusKind === "ok"}
-      <CheckIcon class="icon-sm" aria-hidden="true" />
-    {:else if statusKind === "err"}
-      <FailedIcon class="icon-sm" aria-hidden="true" />
-    {:else}
-      <Spinner />
-    {/if}
-    <span class="connection-text">{statusText}</span>
-    {#if statusKind === "err"}
-      <Button variant="secondary" size="sm" onclick={openSettings}>{m.popup_settings()}</Button>
-    {/if}
-  </div>
+  <Alert
+    variant={statusKind === "ok" ? "success" : statusKind === "err" ? "error" : "info"}
+    class="px-[9px] py-[7px] text-[11px] leading-[1.5]"
+    action={statusKind === "err" ? connectionAction : undefined}
+  >
+    {#snippet icon()}
+      {#if statusKind === "ok"}
+        <CheckIcon class="icon-sm" aria-hidden="true" />
+      {:else if statusKind === "err"}
+        <FailedIcon class="icon-sm" aria-hidden="true" />
+      {:else}
+        <Spinner />
+      {/if}
+    {/snippet}
+    {statusText}
+  </Alert>
 
   <section class="page">
     <p class="eyebrow">{m.popup_current_page()}</p>
@@ -665,27 +673,39 @@
   </section>
 
   {#if resultText}
-    <div class="result {resultKind}" role="status" aria-live="polite">
-      {#if resultKind === "ok"}
-        <CheckIcon class="icon-sm" aria-hidden="true" />
-      {:else if resultKind === "err"}
-        <FailedIcon class="icon-sm" aria-hidden="true" />
-      {:else}
-        <Spinner />
-      {/if}
-      <span>{resultText}</span>
-    </div>
+    <Alert
+      variant={resultKind === "ok" ? "success" : "error"}
+      class="px-[10px] py-[8px] text-[11px] leading-[1.5]"
+    >
+      {#snippet icon()}
+        {#if resultKind === "ok"}
+          <CheckIcon class="icon-sm" aria-hidden="true" />
+        {:else if resultKind === "err"}
+          <FailedIcon class="icon-sm" aria-hidden="true" />
+        {:else}
+          <Spinner />
+        {/if}
+      {/snippet}
+      {resultText}
+    </Alert>
   {/if}
 
   {#if queue && queue.count > 0}
-    <div class="queue {queue.authBlocked ? 'err' : ''}">
-      <ClockIcon class="icon-sm" aria-hidden="true" />
-      <span>{queueText(queue)}</span>
-      <Button variant="ghost" size="sm" onclick={() => void drainOutbox()}>
-        <RetryIcon class="icon-sm" aria-hidden="true" />
-        {m.popup_retry()}
-      </Button>
-    </div>
+    <Alert
+      variant={queue.authBlocked ? "error" : "warning"}
+      class="px-[10px] py-[8px] text-[11px] leading-[1.5]"
+    >
+      {#snippet icon()}
+        <ClockIcon class="icon-sm" aria-hidden="true" />
+      {/snippet}
+      {#snippet action()}
+        <Button variant="ghost" size="sm" onclick={() => void drainOutbox()}>
+          <RetryIcon class="icon-sm" aria-hidden="true" />
+          {m.popup_retry()}
+        </Button>
+      {/snippet}
+      {queueText(queue)}
+    </Alert>
   {/if}
 
   {#if last}
@@ -788,37 +808,6 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px 16px 16px;
-  }
-
-  .connection {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 7px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--panel);
-    color: var(--dim);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-
-  .connection-text {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .connection.ok {
-    border-color: color-mix(in srgb, var(--ok) 30%, var(--line));
-    background: color-mix(in srgb, var(--ok) 5%, var(--panel));
-    color: color-mix(in srgb, var(--ok) 70%, var(--dim));
-  }
-
-  .connection.err {
-    border-color: color-mix(in srgb, var(--err) 32%, var(--line));
-    background: color-mix(in srgb, var(--err) 5%, var(--panel));
-    color: var(--err);
   }
 
   .page {
@@ -1093,60 +1082,6 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 7px;
-  }
-
-  .result {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--panel);
-    color: var(--dim);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-
-  .result span {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .result.ok {
-    border-color: color-mix(in srgb, var(--ok) 30%, var(--line));
-    background: color-mix(in srgb, var(--ok) 5%, var(--panel));
-    color: color-mix(in srgb, var(--ok) 85%, var(--dim));
-  }
-
-  .result.err {
-    border-color: color-mix(in srgb, var(--err) 30%, var(--line));
-    background: color-mix(in srgb, var(--err) 5%, var(--panel));
-    color: var(--err);
-  }
-
-  .queue {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 8px 10px;
-    border: 1px solid color-mix(in srgb, var(--warn) 24%, var(--line));
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--warn) 4%, var(--panel));
-    color: var(--warn);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-
-  .queue.err {
-    border-color: color-mix(in srgb, var(--err) 30%, var(--line));
-    background: color-mix(in srgb, var(--err) 5%, var(--panel));
-    color: var(--err);
-  }
-
-  .queue span {
-    flex: 1;
-    min-width: 0;
   }
 
   .activity {

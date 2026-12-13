@@ -95,14 +95,14 @@
     {const ResultIcon = $derived(testResult.ok ? CheckIcon : FailedIcon)}
     <!-- col-span-full alongside span-all: see the Field note above. -->
     <Alert variant={testResult.ok ? "success" : "error"} class="span-all col-span-full">
-      <div class="test-row">
+      {#snippet icon()}
         <span class="test-icon" aria-hidden="true">
           <ResultIcon class="icon-md" />
         </span>
-        <div class="test-copy">
-          <strong>{testResult.title}</strong>
-          <span>{testResult.detail}</span>
-        </div>
+      {/snippet}
+      <div class="test-copy">
+        <strong>{testResult.title}</strong>
+        <span>{testResult.detail}</span>
       </div>
     </Alert>
   {/if}
@@ -144,23 +144,15 @@
     margin-top: 8px;
   }
 
-  .test-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  /* Colours inherit from the shared Alert (success/error text colour).
-     The negative top margin centers the 32px badge on the title's
-     line box (the shared Alert's text-sm line-height is 1.25rem);
-     without it the badge hangs 6px below the title's center. */
+  /* Badge circle for the Alert icon slot; colours inherit from the
+     shared Alert (success/error text colour). The icon column is
+     stretched and centred by Alert itself. */
   .test-icon {
     display: grid;
     place-items: center;
     flex: none;
     width: 32px;
     height: 32px;
-    margin-top: calc((1.25rem - 32px) / 2);
     border-radius: 50%;
     background: color-mix(in srgb, currentColor 16%, transparent);
   }
