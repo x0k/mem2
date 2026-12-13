@@ -107,7 +107,7 @@
   "capture_format_setup": "Set up",
   "capture_format_video_detail": "MP4, MKV, WebM… — needs ffmpeg extraction + transcription, or subtitle extraction",
   "capture_format_video_label": "Video",
-  "capture_format_youtube_takeout_detail": "watch-history.json",
+  "capture_format_youtube_takeout_detail": "watch-history.json — captions included when the subtitles tool (yt-dlp) is configured",
   "capture_format_youtube_takeout_label": "YouTube Takeout",
   "capture_intro": "Paste or type anything to save it in mem2.",
   "capture_mode_aria_label": "Capture mode",
