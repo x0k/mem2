@@ -6,6 +6,13 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # Browsers for the Vitest browser-mode component tests. Must match the
+  # `playwright` catalog pin in pnpm-workspace.yaml and the
+  # playwright-web-flake tag in flake.nix; the cache key below is only as
+  # correct as this match (a bumped version must bump all three places).
+  PLAYWRIGHT_VERSION: "1.66.0"
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -24,6 +31,27 @@ jobs:
           version: 0.24.0
       - run: pnpm run release:check
       - run: pnpm run test:scripts
+      # Browsers for the Vitest browser-mode component tests in mem2-ui,
+      # mem2-web and mem2-collector-gui (one install serves all three
+      # verifies below via Playwright's cache dir). Locally the Nix
+      # devshell provides patched browsers instead (see flake.nix).
+      - name: Cache Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+
+      - name: Install Playwright browsers
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter mem2-ui exec playwright install --with-deps --only-shell chromium
+      # System libraries are not part of the cache; a restore on a fresh
+      # runner still needs them installed.
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --filter mem2-ui exec playwright install-deps chromium-headless-shell
       - run: pnpm --filter mem2-ui run verify
       - run: pnpm --filter mem2-web run format:check
       - run: pnpm --filter mem2-web run check

@@ -33,10 +33,13 @@
     "@sveltejs/adapter-static": "catalog:",
     "@sveltejs/kit": "catalog:",
     "@tailwindcss/vite": "catalog:",
+    "@vitest/browser-playwright": "catalog:",
     "@xyflow/svelte": "catalog:",
+    "playwright": "catalog:",
     "svelte": "catalog:",
     "tailwindcss": "catalog:",
-    "unplugin-icons": "catalog:"
+    "unplugin-icons": "catalog:",
+    "vitest-browser-svelte": "catalog:"
   },
   "engines": {
     "node": ">=26"

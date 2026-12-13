@@ -47,11 +47,14 @@
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tauri-apps/cli": "^2",
+    "@vitest/browser-playwright": "catalog:",
     "@xyflow/svelte": "catalog:",
+    "playwright": "catalog:",
     "svelte": "catalog:",
     "tailwindcss": "catalog:",
     "unplugin-icons": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "vitest-browser-svelte": "catalog:"
   },
   "engines": {
     "node": ">=26"

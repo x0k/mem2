@@ -80,15 +80,20 @@
     "format:check": "oxfmt --check .",
     "lint": "eslint . --max-warnings=0",
     "urlcanon:build": "node scripts/build-urlcanon.mjs",
-    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run package"
+    "test": "vitest run",
+    "verify": "pnpm run format:check && pnpm run check && pnpm run lint && pnpm run test && pnpm run package"
   },
   "devDependencies": {
     "@iconify-json/lucide": "catalog:",
     "@sveltejs/package": "^3.0.3",
+    "@vitest/browser-playwright": "catalog:",
     "@xyflow/svelte": "catalog:",
+    "playwright": "catalog:",
     "svelte": "catalog:",
     "tailwindcss": "catalog:",
-    "unplugin-icons": "catalog:"
+    "unplugin-icons": "catalog:",
+    "vitest": "catalog:",
+    "vitest-browser-svelte": "catalog:"
   },
   "peerDependencies": {
     "@xyflow/svelte": "^2.0.3",

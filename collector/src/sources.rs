@@ -1510,6 +1510,13 @@ async fn youtube_api_get(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use crate::config::Loaded;
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::TcpListener;
 
     fn src_from_yaml(extra: &str) -> SourceConfig {
         serde_yaml_ng::from_str(&format!("type: folder\npath: /tmp\n{extra}")).unwrap()
@@ -1524,6 +1531,8 @@ mod tests {
             body: body.to_string(),
         }
     }
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn glob_matching() {
@@ -1630,5 +1639,911 @@ mod tests {
             ..rctx
         };
         assert!(apply_rules(doc("Stmt", "numbers"), &src, &other).is_none());
+    }
+
+    /// A request the mock server received. For captures (`POST`), every field
+    /// comes from the JSON body the collector sent.
+    #[derive(Debug, Clone)]
+    struct Captured {
+        method: String,
+        path: String,
+        external_id: String,
+        title: Option<String>,
+        url: Option<String>,
+        source_type: String,
+        body: String,
+        idempotency_key: String,
+        bearer: Option<String>,
+    }
+
+    /// A mock answer to a request that is not a capture: a published
+    /// transcript fetched by `fetch_transcript`.
+    #[derive(Clone)]
+    struct MockReply {
+        status: &'static str,
+        content_type: &'static str,
+        body: String,
+    }
+
+    impl MockReply {
+        fn text(body: impl Into<String>) -> MockReply {
+            MockReply {
+                status: "200 OK",
+                content_type: "text/plain; charset=utf-8",
+                body: body.into(),
+            }
+        }
+    }
+
+    type Routes = Arc<dyn Fn(&Captured) -> Option<MockReply> + Send + Sync>;
+
+    /// In-memory stand-in for the mem2 server on 127.0.0.1. It answers the
+    /// capture endpoint the way the real one does (the first body for an
+    /// `external_id` is created, the same body again is a duplicate, a new body
+    /// for the same id is an update), records every request it read so a test
+    /// can assert what was sent *and* what was not, and serves `GET` routes so
+    /// feed sources poll with no network at all. Statuses are always parseable
+    /// JSON, so a capture never enters the client's retry/backoff path.
+    struct MockMem2 {
+        base: String,
+        captures: Arc<Mutex<Vec<Captured>>>,
+        posts: Arc<AtomicUsize>,
+        shutdown: Option<tokio::sync::watch::Sender<bool>>,
+        handle: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl MockMem2 {
+        /// Capture endpoint only; any other request 404s.
+        async fn start() -> MockMem2 {
+            Self::with_routes(|_| None).await
+        }
+
+        /// Reserves the port up front, so a fixture can write a config (and a
+        /// feed document) whose URLs point at the mock before it serves.
+        async fn reserve() -> (String, TcpListener) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            (base, listener)
+        }
+
+        async fn with_routes(
+            routes: impl Fn(&Captured) -> Option<MockReply> + Send + Sync + 'static,
+        ) -> MockMem2 {
+            let (_, listener) = Self::reserve().await;
+            Self::serving(listener, routes).await
+        }
+
+        async fn serving(
+            listener: TcpListener,
+            routes: impl Fn(&Captured) -> Option<MockReply> + Send + Sync + 'static,
+        ) -> MockMem2 {
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let captures = Arc::new(Mutex::new(Vec::new()));
+            // external_id -> bodies already accepted for it (created /
+            // duplicate / updated answers, like the real server).
+            let accepted = Arc::new(Mutex::new(BTreeMap::new()));
+            let posts = Arc::new(AtomicUsize::new(0));
+            let routes: Routes = Arc::new(routes);
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let (captures2, accepted2, posts2) =
+                (captures.clone(), accepted.clone(), posts.clone());
+            let handle = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        accepted = listener.accept() => {
+                            let Ok((stream, _)) = accepted else { return };
+                            let (captures3, accepted3, posts3, routes3) = (
+                                captures2.clone(),
+                                accepted2.clone(),
+                                posts2.clone(),
+                                routes.clone(),
+                            );
+                            tokio::spawn(async move {
+                                let mut reader = BufReader::new(stream);
+                                loop {
+                                    let Some(req) = read_request(&mut reader).await else {
+                                        return;
+                                    };
+                                    if req.method == "POST" {
+                                        posts3.fetch_add(1, Ordering::AcqRel);
+                                        let status = {
+                                            let mut guard = accepted3.lock().unwrap();
+                                            let bodies: &mut Vec<String> =
+                                                guard.entry(req.external_id.clone()).or_default();
+                                            if bodies.contains(&req.body) {
+                                                "duplicate"
+                                            } else {
+                                                bodies.push(req.body.clone());
+                                                if bodies.len() == 1 {
+                                                    "created"
+                                                } else {
+                                                    "updated"
+                                                }
+                                            }
+                                        };
+                                        captures3.lock().unwrap().push(req);
+                                        let payload = format!(r#"{{"status":"{status}"}}"#);
+                                        if !write_response(
+                                            &mut reader,
+                                            "200 OK",
+                                            "application/json",
+                                            &payload,
+                                        )
+                                        .await
+                                        {
+                                            return;
+                                        }
+                                    } else {
+                                        let Some(reply) =
+                                            (routes3)(&req).or_else(feed_not_found)
+                                        else {
+                                            return;
+                                        };
+                                        if !write_response(
+                                            &mut reader,
+                                            reply.status,
+                                            reply.content_type,
+                                            &reply.body,
+                                        )
+                                        .await
+                                        {
+                                            return;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        _ = rx.changed() => return,
+                    }
+                }
+            });
+            MockMem2 {
+                base,
+                captures,
+                posts,
+                shutdown: Some(tx),
+                handle: Some(handle),
+            }
+        }
+
+        /// Every capture body the mock was sent, oldest first.
+        fn captures(&self) -> Vec<Captured> {
+            self.captures.lock().unwrap().clone()
+        }
+
+        fn ids(&self) -> Vec<String> {
+            self.captures()
+                .iter()
+                .map(|c| c.external_id.clone())
+                .collect()
+        }
+
+        fn capture_for(&self, external_id: &str) -> Captured {
+            self.captures()
+                .into_iter()
+                .find(|c| c.external_id == external_id)
+                .unwrap_or_else(|| panic!("no capture for {external_id}: {:?}", self.ids()))
+        }
+
+        /// Bodies captured under one `external_id`, oldest first: more than one
+        /// means the source re-sent the item.
+        fn bodies_for(&self, external_id: &str) -> Vec<String> {
+            self.captures()
+                .into_iter()
+                .filter(|c| c.external_id == external_id)
+                .map(|c| c.body)
+                .collect()
+        }
+
+        /// Captures read off the wire. Because a source awaits every POST
+        /// before the poll returns, this count is final the moment `poll` is
+        /// done: asserting it stayed put proves nothing was re-sent.
+        fn posts(&self) -> usize {
+            self.posts.load(Ordering::Acquire)
+        }
+
+        fn stop(&mut self) {
+            if let Some(tx) = self.shutdown.take() {
+                let _ = tx.send(true);
+            }
+            if let Some(handle) = self.handle.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    impl Drop for MockMem2 {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn feed_not_found() -> Option<MockReply> {
+        Some(MockReply {
+            status: "404 Not Found",
+            content_type: "application/json",
+            body: r#"{"error":"no such route"}"#.to_string(),
+        })
+    }
+
+    async fn read_request(reader: &mut BufReader<tokio::net::TcpStream>) -> Option<Captured> {
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).await.ok()? == 0 {
+            return None;
+        }
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut content_length: Option<usize> = None;
+        let mut chunked = false;
+        loop {
+            let mut line = String::new();
+            let Ok(n) = reader.read_line(&mut line).await else {
+                return None;
+            };
+            if n == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let v = v.trim();
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.parse().ok();
+            } else if k.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
+            headers.push((k.trim().to_string(), v.to_string()));
+        }
+        let bytes = if chunked {
+            read_chunked(reader).await?
+        } else if let Some(len) = content_length {
+            let mut buf = vec![0u8; len];
+            reader.read_exact(&mut buf).await.ok()?;
+            buf
+        } else {
+            Vec::new()
+        };
+        let target = request_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let field = |name: &str| {
+            json.get(name)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_default()
+        };
+        Some(Captured {
+            method: request_line
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            path: target,
+            external_id: field("external_id"),
+            title: json
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            url: json
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|u| !u.is_empty())
+                .map(str::to_string),
+            source_type: field("source_type"),
+            body: field("body"),
+            idempotency_key: headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+            bearer: headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.clone()),
+        })
+    }
+
+    async fn read_chunked(reader: &mut BufReader<tokio::net::TcpStream>) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            if reader.read_line(&mut size_line).await.ok()? == 0 {
+                return Some(out);
+            }
+            let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else {
+                return Some(out);
+            };
+            if size == 0 {
+                let mut trailer = String::new();
+                let _ = reader.read_line(&mut trailer).await;
+                return Some(out);
+            }
+            let mut buf = vec![0u8; size];
+            reader.read_exact(&mut buf).await.ok()?;
+            out.extend_from_slice(&buf);
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf).await;
+        }
+    }
+
+    async fn write_response(
+        reader: &mut BufReader<tokio::net::TcpStream>,
+        status: &str,
+        content_type: &str,
+        body: &str,
+    ) -> bool {
+        let head = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        let stream = reader.get_mut();
+        stream.write_all(head.as_bytes()).await.is_ok()
+            && stream.write_all(body.as_bytes()).await.is_ok()
+            && stream.flush().await.is_ok()
+    }
+
+    /// Source tree for a poll test. Files are written *before* any config is
+    /// loaded (validation requires folder and maildir paths to exist), and the
+    /// state file lives in the same directory, so a later poll sees exactly what
+    /// an earlier one recorded.
+    struct Tree {
+        dir: PathBuf,
+    }
+
+    /// Fixed file timestamps: a test decides what "changed" means instead of
+    /// racing the clock.
+    const MTIME_ONE: u64 = 1_770_000_000;
+    const MTIME_TWO: u64 = 1_770_003_600;
+
+    impl Tree {
+        fn new() -> Tree {
+            let dir = std::env::temp_dir().join(format!(
+                "mem2-collect-sources-{}-{}",
+                std::process::id(),
+                TEST_SEQ.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Tree { dir }
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.dir.join(rel)
+        }
+
+        fn mkdir(&self, rel: &str) -> PathBuf {
+            let path = self.path(rel);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        }
+
+        /// Writes `rel` (parents included) with a fixed mtime, so a test decides
+        /// what "changed" means instead of racing the clock.
+        fn write(&self, rel: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+            self.write_at(rel, contents, MTIME_ONE)
+        }
+
+        fn write_at(&self, rel: &str, contents: impl AsRef<[u8]>, mtime: u64) -> PathBuf {
+            let path = self.path(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&path, contents).unwrap();
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+            path
+        }
+
+        /// Parses the fixture config the way a daemon start does: `{dir}`
+        /// becomes this tree, `{mock}` the mock server's base URL.
+        fn load(&self, mock: &MockMem2, sources: &str) -> Loaded {
+            let yaml = format!(
+                "server:\n  url: {base}\n  token: test-token-123456\nstate_file: state.json\nsources:\n{sources}\n",
+                base = mock.base,
+                sources = sources
+                    .replace("{dir}", &self.dir.display().to_string())
+                    .replace("{mock}", &mock.base)
+            );
+            Config::load_from_str(&yaml, &self.path("collect.yaml")).expect("fixture config")
+        }
+
+        /// One poll of one source, from a fresh config and a state reloaded from
+        /// disk, then saved again: the same shape `CollectorService::run_once`
+        /// has, which is what makes "the next poll remembers" observable.
+        async fn poll(&self, mock: &MockMem2, sources: &str, index: usize) -> Stats {
+            let loaded = self.load(mock, sources);
+            let client = Client::new(&loaded.server_url, &loaded.token).unwrap();
+            let tools = Tools::resolve(&loaded.config.tools);
+            let http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap();
+            let mut state = State::load(&loaded.state_path).unwrap();
+            let ctx = Ctx {
+                client: &client,
+                tools: &tools,
+                http: &http,
+                config: &loaded.config,
+            };
+            let stats = run_source(&loaded.config.sources[index], index, &ctx, &mut state).await;
+            state.save(&loaded.state_path).unwrap();
+            stats
+        }
+
+        /// Source-relative name the state file keys on.
+        /// What the last poll recorded for source `name`: external_id ->
+        /// size/mtime/hash, read back from the state file on disk.
+        fn recorded(&self, name: &str) -> BTreeMap<String, crate::state::FileState> {
+            State::load(&self.path("state.json"))
+                .unwrap()
+                .sources
+                .get(name)
+                .map(|s| s.files.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    // ─── Integration tests ──────────────────────────────────────────────
+
+    /// One note file, one vault source: captured on the first poll, skipped
+    /// while unchanged, captured again once its bytes change — and a pure touch
+    /// (new mtime, same bytes) re-sends nothing.
+    #[tokio::test]
+    async fn folder_source_captures_then_skips_unchanged() {
+        let tree = Tree::new();
+        tree.write("vault/note.md", "# My Note\n\nfirst body\n");
+        let mock = MockMem2::start().await;
+
+        let yaml = "
+  - name: vault
+    type: folder
+    path: {dir}/vault
+    rules:
+      - filename_glob: \"*.md\"
+        source_type: note
+";
+
+        let stats1 = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats1.created, 1, "{stats1:?}");
+        assert_eq!(stats1.updated, 0, "{stats1:?}");
+        assert_eq!(stats1.duplicate, 0, "{stats1:?}");
+        assert_eq!(stats1.skipped, 0, "{stats1:?}");
+        assert_eq!(stats1.failed, 0, "{stats1:?}");
+
+        let machine = crate::config::local_machine_name();
+        let id = format!("{machine}:file:vault:note.md");
+        assert_eq!(mock.ids(), vec![id.clone()]);
+
+        let c = mock.capture_for(&id);
+        assert_eq!(c.title.as_deref(), Some("My Note"));
+        assert_eq!(c.source_type, "note");
+        assert_eq!(c.method, "POST");
+        assert_eq!(c.path, "/api/v1/documents");
+        assert_eq!(c.bearer.as_deref(), Some("Bearer test-token-123456"));
+        assert!(
+            c.idempotency_key.starts_with("mc-"),
+            "{}",
+            c.idempotency_key
+        );
+        assert!(c.body.contains("first body"), "{}", c.body);
+
+        // Second poll with unchanged file: size + mtime match the state entry,
+        // so the file is skipped before it is even read.
+        let stats2 = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats2.skipped, 1, "{stats2:?}");
+        assert_eq!(stats2.created, 0, "{stats2:?}");
+        assert_eq!(mock.posts(), 1, "second poll sent nothing");
+
+        // Touched, not edited: new mtime, identical bytes. The content hash
+        // still matches, so no extraction and no re-send — only the recorded
+        // mtime moves, which the next poll sees as unchanged again.
+        tree.write_at("vault/note.md", "# My Note\n\nfirst body\n", MTIME_TWO);
+        let stats3 = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats3.skipped, 1, "{stats3:?}");
+        assert_eq!(mock.posts(), 1, "a touch must not re-capture");
+        let recorded = tree.recorded("vault");
+        let fs = recorded.get(&id).unwrap();
+        assert_eq!(
+            fs.mtime_ns,
+            mtime_ns(&std::fs::metadata(tree.path("vault/note.md")).unwrap()),
+            "touch updated the recorded mtime in place"
+        );
+
+        // Edited content (new size, new hash): the same external_id is sent
+        // again, and the server updates the document instead of duplicating.
+        tree.write_at(
+            "vault/note.md",
+            "# My Note\n\nsecond body here\n",
+            MTIME_TWO,
+        );
+        let stats4 = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats4.updated, 1, "{stats4:?}");
+        assert_eq!(stats4.created, 0, "{stats4:?}");
+        assert_eq!(mock.posts(), 2);
+        let bodies = mock.bodies_for(&id);
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(bodies[0].contains("first body"), "{bodies:?}");
+        assert!(bodies[1].contains("second body here"), "{bodies:?}");
+    }
+
+    /// Non-matching extensions (.pdf, .log), hidden dirs (.git/), and files whose
+    /// parent dot-dirs are excluded — all ignored by the default walker filter.
+    #[tokio::test]
+    async fn folder_source_ignores_non_matching_files() {
+        let tree = Tree::new();
+        tree.mkdir("vault");
+        tree.write("vault/report.pdf", "not a real pdf");
+        tree.write("vault/debug.log", "debug output");
+        tree.mkdir("vault/.git");
+        tree.write("vault/.git/config", "[core]\n...");
+        let mock = MockMem2::start().await;
+
+        let yaml = "
+  - name: vault
+    type: folder
+    path: {dir}/vault
+    rules:
+      - ext: [txt]
+        source_type: document
+";
+
+        let _ = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(mock.posts(), 0);
+        assert_eq!(mock.captures().len(), 0);
+    }
+
+    /// Changing `id_prefix` on the source changes every capture's `external_id`.
+    #[tokio::test]
+    async fn folder_id_prefix_changes_external_ids() {
+        let tree = Tree::new();
+        tree.mkdir("vault");
+        tree.write("vault/note.md", "# Note\n\ncontent\n");
+        let mock = MockMem2::start().await;
+
+        let yaml1 = "
+  - name: vault
+    type: folder
+    path: {dir}/vault
+    rules:
+      - filename_glob: \"*.md\"
+        source_type: note
+";
+        let yaml2 = "
+  - name: vault
+    type: folder
+    path: {dir}/vault
+    id_prefix: notes
+    rules:
+      - filename_glob: \"*.md\"
+        source_type: note
+";
+
+        let _ = tree.poll(&mock, yaml1, 0).await;
+        let ids1 = mock.ids();
+        assert_eq!(ids1.len(), 1);
+        let base = crate::config::local_machine_name();
+        assert!(
+            ids1[0].starts_with(&format!("{base}:file:vault:")),
+            "{ids1:?}"
+        );
+
+        // id_prefix changes → external_id changes → the file is re-captured (not skipped).
+        let _ = tree.poll(&mock, yaml2, 0).await;
+        let ids2 = mock.ids();
+        assert_eq!(ids2.len(), 2);
+        assert!(
+            ids2[1].starts_with(&format!("{base}:notes:vault:")),
+            "{ids2:?}"
+        );
+    }
+
+    /// Two `.eml` files under `cur/`, each captured under `mail:<Message-ID>`,
+    /// with no IMAP calls. Also tests a message without Message-ID falls back
+    /// to `mail:sha256:<hash>`.
+    #[tokio::test]
+    async fn maildir_source_captures_each_message_once() {
+        let tree = Tree::new();
+        tree.mkdir("mymail/cur");
+
+        let msg1 = b"From: alice@example.org\r\nTo: bob@example.org\r\nMessage-ID: <abc-123@mail.example>\r\nSubject: Hello Alice\r\n\r\nHello Bob!";
+        let msg2 = b"From: carol@example.org\r\nTo: bob@example.org\r\nSubject: Reminder\r\n\r\nDon't forget.\r\n"; // no Message-ID → sha256 fallback
+
+        tree.write("mymail/cur/msg-1.txt", msg1);
+        tree.write("mymail/cur/msg-2.txt", msg2);
+
+        let mock = MockMem2::start().await;
+
+        let yaml = "
+  - name: myinbox
+    type: maildir
+    path: {dir}/mymail
+    rules:
+      - from_contains: example
+        source_type: other
+";
+
+        let stats = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats.created, 2, "{stats:?}");
+        assert_eq!(mock.posts(), 2);
+
+        let caps = mock.captures();
+        let msgs: Vec<&str> = caps.iter().map(|c| c.external_id.as_str()).collect();
+        let has_tagged = msgs.contains(&"mail:abc-123@mail.example");
+        assert!(has_tagged, "tagged message found: {:?}", msgs);
+
+        // The second message should fall back to sha256 hash.
+        let has_hash = msgs.iter().any(|id| id.starts_with("mail:sha256:"));
+        assert!(has_hash, "sha256 fallback found: {:?}", msgs);
+    }
+
+    /// A feed served via mock GET routes: assertions on item count, titles,
+    /// `rss:{feed}:{guid}` ids, and source_type per enclosure vs article.
+    #[tokio::test]
+    async fn feed_source_via_mock_http_posts_every_item_once() {
+        let tree = Tree::new();
+        let mock = MockMem2::start().await;
+
+        let rss = "<?xml version=\"1.0\"?>\n\
+            <rss version=\"2.0\" xmlns:podcast=\"http://www.Podbean.com/schema/podcast-1\">\n\
+                <channel>\n\
+                    <title>Test Feed</title>\n\
+                    <item>\n\
+                        <guid>item-one</guid>\n\
+                        <title>First episode</title>\n\
+                        <link>https://example.org/1</link>\n\
+                        <description>A simple text post.</description>\n\
+                    </item>\n\
+                    <item>\n\
+                        <guid>item-two</guid>\n\
+                        <title>Podcast audio</title>\n\
+                        <link>https://example.org/2</link>\n\
+                        <description>The show notes.</description>\n\
+                        <enclosure url=\"https://example.org/ep.mp3\" type=\"audio/mpeg\"/>\n\
+                    </item>\n\
+                </channel>\n\
+            </rss>";
+
+        // Put the feed document directly in the tree so `path` exists;
+        // `fetch_feed_document` reads local files when set.
+        tree.write("feed.xml", rss);
+
+        // The feed uses `path`, not `url`, so the mock HTTP server isn't
+        // invoked for fetching; we still need the client token to build Ctx.
+        let yaml = "
+  - name: myfeed
+    type: rss
+    path: {dir}/feed.xml
+    fetch_article: false
+";
+
+        let stats = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats.created, 2, "{stats:?}");
+        assert_eq!(mock.posts(), 2);
+
+        let caps = mock.captures();
+        assert_eq!(caps.len(), 2);
+        let ids: Vec<&str> = caps.iter().map(|c| c.external_id.as_str()).collect();
+        assert!(ids.contains(&"rss:myfeed:item-one"), "{ids:?}");
+        assert!(ids.contains(&"rss:myfeed:item-two"), "{ids:?}");
+
+        // The podcast item has an audio enclosure → source_type "video".
+        let video = caps
+            .iter()
+            .find(|c| c.external_id.contains("item-two"))
+            .unwrap();
+        assert_eq!(video.source_type, "video", "audio enclosure → video");
+
+        // The plain-text post → source_type "web".
+        let web = caps
+            .iter()
+            .find(|c| c.external_id.contains("item-one"))
+            .unwrap();
+        assert_eq!(web.source_type, "web", "plain article → web");
+
+        // URLs were forwarded from the feed items.
+        assert_eq!(web.url.as_deref(), Some("https://example.org/1"));
+    }
+
+    /// Same feed polled again: if no etag tracking is involved (local feed
+    /// via `path`), re-read happens on every poll. But items that already
+    /// have state are deduped by `seen()` / content hash.
+    #[tokio::test]
+    async fn feed_repoll_skips_items_already_seen() {
+        let tree = Tree::new();
+        tree.write("feed.xml", "<?xml version=\"1.0\"?>\
+            <rss version=\"2.0\"><channel>\
+            <title>T</title>\
+            <item><guid>a</guid><title>A</title><link>http://a</link><description>X</description></item>\
+            </channel></rss>");
+
+        let mock = MockMem2::start().await;
+        let yaml = "
+  - name: f
+    type: rss
+    path: {dir}/feed.xml
+";
+
+        let _ = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(mock.posts(), 1);
+
+        let _ = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(
+            mock.posts(),
+            1,
+            "second poll of identical local feed: nothing new"
+        );
+    }
+
+    // ─── Pure-helper tests ──────────────────────────────────────────────
+
+    #[test]
+    fn audio_enclosures_are_detected_by_mimetype() {
+        use super::is_audio_enclosure;
+        use crate::feeds::FeedItem;
+
+        let feed_item = |url: &str, mt: &str| -> FeedItem {
+            FeedItem {
+                enclosure_url: url.to_string(),
+                enclosure_type: mt.to_string(),
+                ..Default::default()
+            }
+        };
+
+        assert!(is_audio_enclosure(&feed_item(
+            "http://x/a.mp3",
+            "audio/mpeg"
+        )));
+        assert!(is_audio_enclosure(&feed_item("", "audio/mp4")));
+        assert!(is_audio_enclosure(&feed_item("", "audio/wav")));
+        assert!(is_audio_enclosure(&feed_item("", "audio/flac")));
+        assert!(is_audio_enclosure(&feed_item("", "audio/ogg")));
+        assert!(is_audio_enclosure(&feed_item("", "audio/opus")));
+        assert!(is_audio_enclosure(&feed_item("", "audio/aac")));
+    }
+
+    #[test]
+    fn non_audio_types_skip_enclosure_detection() {
+        use super::is_audio_enclosure;
+        use crate::feeds::FeedItem;
+
+        let feed_item = |url: &str, mt: &str| -> FeedItem {
+            FeedItem {
+                enclosure_url: url.to_string(),
+                enclosure_type: mt.to_string(),
+                ..Default::default()
+            }
+        };
+
+        assert!(!is_audio_enclosure(&feed_item("photo.jpg", "image/jpeg")));
+        assert!(!is_audio_enclosure(&feed_item("pic.png", "image/png")));
+        assert!(!is_audio_enclosure(&feed_item("video.mp4", "video/mp4")));
+        assert!(!is_audio_enclosure(&feed_item(
+            "doc.pdf",
+            "application/pdf"
+        )));
+    }
+
+    #[test]
+    fn cue_timings_are_stripped() {
+        let input = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\nHello world\n\nThis is a line.";
+        let out = super::strip_cue_timings(input);
+        // Cue separators collapse to single newlines between cue texts.
+        assert_eq!(out.trim(), "Hello world\nThis is a line.");
+
+        // Empty/whitespace-only returns empty.
+        assert!(super::strip_cue_timings("").trim().is_empty());
+        assert!(super::strip_cue_timings("\n\n").trim().is_empty());
+        assert!(super::strip_cue_timings("WEBVTT").is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_transcript_decodes_published_transcripts() {
+        let mock = MockMem2::with_routes(|req| match req.path.as_str() {
+            "/t.vtt" => Some(MockReply::text(
+                "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\nHello world\n",
+            )),
+            "/t.json" => Some(MockReply::text(r#"{"text":"spoken words"}"#)),
+            _ => None,
+        })
+        .await;
+        let yaml = format!(
+            "server:\n  url: {}\n  token: test-token-123456\nsources: []\n",
+            mock.base
+        );
+        let loaded = Config::load_from_str(&yaml, Path::new("collect.yaml")).expect("config");
+        let client = Client::new(&loaded.server_url, &loaded.token).unwrap();
+        let tools = Tools::resolve(&loaded.config.tools);
+        let http = reqwest::Client::new();
+        let ctx = Ctx {
+            client: &client,
+            tools: &tools,
+            http: &http,
+            config: &loaded.config,
+        };
+        let item = |url: String, ty: &str| crate::feeds::FeedItem {
+            transcript_url: url,
+            transcript_type: ty.to_string(),
+            ..Default::default()
+        };
+
+        let vtt = fetch_transcript(&ctx, &item(format!("{}/t.vtt", mock.base), "text/vtt"))
+            .await
+            .unwrap();
+        assert_eq!(vtt.as_deref(), Some("Hello world"));
+
+        let json = fetch_transcript(
+            &ctx,
+            &item(format!("{}/t.json", mock.base), "application/json"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(json.as_deref(), Some("spoken words"));
+
+        // An unpublished transcript (404 from the mock) is Ok(None), not an error.
+        let missing = fetch_transcript(&ctx, &item(format!("{}/nope.vtt", mock.base), "text/vtt"))
+            .await
+            .unwrap();
+        assert_eq!(missing, None);
+    }
+
+    // ─── Group 3: state roundtrip ───────────────────────────────────────
+
+    #[tokio::test]
+    async fn state_records_files_and_survives_a_reload() {
+        let tree = Tree::new();
+        tree.mkdir("vault");
+        let mock = MockMem2::start().await;
+
+        let yaml = "
+  - name: vault
+    type: folder
+    path: {dir}/vault
+    rules:
+      - filename_glob: \"*.md\"
+        source_type: note
+";
+
+        tree.write("vault/post.md", "# Post\n\ncontent\n");
+
+        let stats = tree.poll(&mock, yaml, 0).await;
+        assert_eq!(stats.created, 1);
+
+        let machine = crate::config::local_machine_name();
+        let id = format!("{machine}:file:vault:post.md");
+
+        // Check that the file was recorded in the state.
+        let recorded = tree.recorded("vault");
+        assert!(
+            recorded.contains_key(&id),
+            "state records external_id {}",
+            id
+        );
+
+        // Verify the FileState matches.
+        let fs = recorded.get(&id).unwrap();
+        let meta = std::fs::metadata(tree.path("vault/post.md")).unwrap();
+        let expected_size = meta.len();
+        assert_eq!(fs.size, expected_size);
+        assert_eq!(fs.hash.len(), 64); // sha256 hex
+
+        // seen(id, hash) must return true now.
+        let state = State::load(&tree.path("state.json")).unwrap();
+        let src_state = state.sources.get("vault").unwrap();
+        assert!(src_state.seen(&id, &fs.hash));
+        assert!(src_state.file_unchanged(&id, fs.size, fs.mtime_ns));
     }
 }

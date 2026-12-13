@@ -1,0 +1,76 @@
+name: android
+
+on:
+  # See web.yml: PRs for review, `main` so the merge result is verified.
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    # Cold cache = Gradle dependencies plus the ~100 MB Robolectric images;
+    # the whole job is a few minutes once cached.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner image ships JDK 17/21; pick one explicitly for Gradle,
+      # like the release.yml android job does (the flake pins JDK 21 locally).
+      - name: Select Java
+        run: |
+          set -euo pipefail
+          if [ -n "${JAVA_HOME_21_X64:-}" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          elif [ -n "${JAVA_HOME_17_X64:-}" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          else
+            echo "::error::no JDK 17+ found on runner"
+            ls /usr/lib/jvm
+            exit 1
+          fi
+      - name: Install Android SDK 36
+        run: |
+          set -euo pipefail
+          # sdkmanager is not on PATH in the current runner image (the
+          # release.yml step still calls it bare); use the full path.
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          # `yes` dies with SIGPIPE once sdkmanager has read enough; under
+          # pipefail that would fail the step, so tolerate exactly that.
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      # Gradle downloads the AGP/Kotlin/AndroidX/Maven Central dependencies on
+      # a cold runner, and Robolectric fetches its `android-all` emulator
+      # images into ~/.m2 the first time a Robolectric class runs (they are
+      # big, so they are worth caching). The caches only ever hold resolved
+      # artifacts, never the SDK (installed above) or build outputs.
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-gradle-android-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/build.gradle.kts', 'android/settings.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-android-
+      # `testDebugUnitTest` alone: the JVM unit tests (JUnit4 + Robolectric)
+      # compile the app but never package it, so the task graph does not
+      # include `buildUrlcanonLibs` / the jniLibs merge — verified with
+      # `gradle -p android testDebugUnitTest --dry-run`. No cargo with the
+      # Android targets, no NDK, no signing secrets, and no pnpm/node here
+      # (assembleRelease does all of that in release.yml).
+      # The wrapper pins Gradle 8.14.8, the same version the flake provides
+      # for `mk ab`/`gradle -p android ...`.
+      - name: JVM unit tests
+        run: ./android/gradlew -p android testDebugUnitTest --console=plain
+      - name: Attach test report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-test-report
+          path: android/app/build/reports/tests/testDebugUnitTest/
