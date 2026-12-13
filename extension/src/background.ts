@@ -11,15 +11,23 @@
 import { isAppLocale, uiString, type AppLocale, type UiStringKey } from "mem2-ui/locale.js";
 
 import { readDocument, readSelection } from "./adapters";
-import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
+import {
+  MAX_CAPTURE_BYTES,
+  captureKeys,
+  cleanText,
+  fitUtf8,
+  hostRulesFor,
+  payloadFor,
+  selectionDocument,
+} from "./capturePayload";
 import { decideCapture } from "./decision";
 import { errorText } from "./errors";
 import { startHighlighter, type HighlighterStrings } from "./highlighter";
 import { mem2CreateDocument } from "./mem2-client";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
 import { REGISTRIES_KEY, getCompiledRegistries, invalidateRegistries, policyFor } from "./policy";
-import { assessQuality, qualitySummary } from "./quality";
+import { assessQuality } from "./quality";
 import {
   QUEUE_ALARM,
   MAX_ATTEMPTS,
@@ -76,39 +84,6 @@ import type {
   Verdict,
 } from "./types";
 import { canonicalWatchUrl, youtubeVideoId } from "./youtube";
-
-// Leave room for the JSON envelope under the server's 1 MiB default body limit.
-const MAX_CAPTURE_BYTES = 900_000;
-
-function cleanText(text: unknown): string {
-  return String(text || "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n[ \t]+/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-/// Cuts a string to a UTF-8 byte budget without splitting a code point.
-function fitUtf8(text: string, limit: number): { text: string; truncated: boolean } {
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).length <= limit) {
-    return { text, truncated: false };
-  }
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (encoder.encode(text.slice(0, mid)).length <= limit) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  // Do not leave half of a surrogate pair at the end.
-  if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1])) low -= 1;
-  return { text: text.slice(0, low), truncated: true };
-}
 
 async function hasServerAccess(serverUrl: string): Promise<boolean> {
   const url = parseUrl(serverUrl);
@@ -333,67 +308,6 @@ async function deliver(
     }
     return { result: null, queued: true };
   }
-}
-
-function payloadFor(
-  page: PageDocument,
-  mode: "page" | "selection",
-  text: string,
-): { payload: CapturePayload; truncated: boolean } {
-  // Selection captures omit the URL and identity fields: they are
-  // content-addressed by body, so they cannot replace the full-page document.
-  // The source URL goes in the body instead, where it is searchable. A
-  // pathological URL must not eat the whole body budget.
-  const suffix = mode === "selection" && page.url ? `\n\nSource: ${page.url.slice(0, 2_000)}` : "";
-  const reserve = new TextEncoder().encode(suffix).length;
-  const fitted = fitUtf8(text, Math.max(1_000, MAX_CAPTURE_BYTES - reserve));
-  const payload: CapturePayload = {
-    body: fitted.text + suffix,
-    source_type: mode === "selection" ? "note" : page.sourceType || "web",
-  };
-  if (page.title) {
-    payload.title = mode === "selection" ? `${page.title} — selection` : page.title;
-  }
-  if (mode === "page") {
-    // The retention graph's readability node branches on these numbers later,
-    // on the server. They describe the stored body only, so chars counts the
-    // fitted (possibly truncated) text, not the pre-truncation page text. The
-    // selection suffix above never applies to page captures.
-    payload.quality = qualitySummary(page, fitted.text);
-    const url = page.url;
-    if (url) {
-      payload.url = url;
-      // Identity is explicit now: the server no longer canonicalises or
-      // dedupes by URL. The visited page URL, canonicalised by the shared
-      // `urlcanon` crate, is the key, so re-capturing the same page updates it
-      // instead of creating a second document. A page with an invalid URL falls
-      // back to content addressing.
-      payload.external_id = normalizedUrl(url) || url;
-    }
-  }
-  return { payload, truncated: fitted.truncated };
-}
-
-/// The bucket keys a capture attempt suppresses: the tab URL it started from
-/// and the extracted page URL. They differ for YouTube, where the tab may be
-/// youtu.be//shorts/ but the adapter reports the canonical watch URL, and the
-/// pipeline's seen check consults both forms.
-function captureKeys(key: string, pageUrl: string | undefined): string[] {
-  const pageKey = normalizedUrl(pageUrl);
-  return pageKey && pageKey !== key ? [key, pageKey] : [key];
-}
-
-function selectionDocument(selection: SelectionInfo): PageDocument {
-  return {
-    adapter: "selection",
-    trusted: true,
-    title: selection.title || "",
-    url: selection.url || "",
-    sourceType: "note",
-    text: selection.text || "",
-    quality: { root: "selection", linkDensity: 0, paragraphs: 0 },
-    warnings: [],
-  };
 }
 
 async function capture(
@@ -725,11 +639,6 @@ async function drainQueue(): Promise<QueueDrainResponse> {
   }
 
   return { ...(await queueInfo()), drained, dropped };
-}
-
-/// The two URLPatterns a quick rule writes: the host itself and its subdomains.
-function hostRulesFor(host: string): string[] {
-  return [`*://${host}/*`, `*://*.${host}/*`];
 }
 
 /// Adds or removes a host rule on the pinned global lists. A block rule goes to
