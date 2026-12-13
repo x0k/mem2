@@ -514,7 +514,7 @@
             {selectedCategories}
             onCategoryClick={onCardCategoryClick}
             onDomainClick={(d) => {
-              domain = d;
+              domain = domain.trim() === d ? "" : d;
             }}
             selectedDomain={domain}
             showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}

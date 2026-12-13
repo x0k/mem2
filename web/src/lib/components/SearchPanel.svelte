@@ -3,7 +3,7 @@
   import { createQuery, debounce } from "mem2-ui/task.svelte.js";
   import Blend from "~icons/lucide/blend";
   import Columns2 from "~icons/lucide/columns-2";
-  import Power from "~icons/lucide/power";
+  import PowerOff from "~icons/lucide/power-off";
   import Rows2 from "~icons/lucide/rows-2";
   import Sparkles from "~icons/lucide/sparkles";
   import Type from "~icons/lucide/type";
@@ -20,7 +20,8 @@
   let q = $state("");
   /// Icon toggle for the search mode: blend (text + semantic), type (exact
   /// words), sparkles (meaning — the model glyph established in
-  /// `policy-icons.ts`). Labels live in `title`/`aria-label` only.
+  /// `policy-icons.ts`). The caption above the control shows the selected
+  /// mode's label, mirroring the collector GUI.
   const SEARCH_MODES = [
     { value: "hybrid", label: m.search_mode_hybrid(), icon: Blend },
     { value: "text", label: m.search_mode_text(), icon: Type },
@@ -29,13 +30,30 @@
   type SearchMode = (typeof SEARCH_MODES)[number]["value"];
   let mode = $state<SearchMode>("hybrid");
   /// Discover is one three-state icon toggle — off, below the memory cards,
-  /// or beside them — persisted as a single localStorage value. A first visit
-  /// starts off; storage failures (private mode, quotas) only mean the choice
-  /// is forgotten on the next visit, never an error worth showing.
+  /// or beside them — persisted as a single localStorage value. Full-sentence
+  /// labels stay the icon buttons' accessible names; `shortLabel` is the
+  /// visible caption. A first visit starts off; storage failures (private
+  /// mode, quotas) only mean the choice is forgotten on the next visit, never
+  /// an error worth showing.
   const DISCOVER_MODES = [
-    { value: "off", label: m.search_discover_off(), icon: Power },
-    { value: "below", label: m.search_discover_below(), icon: Rows2 },
-    { value: "columns", label: m.search_discover_columns(), icon: Columns2 },
+    {
+      value: "off",
+      label: m.search_discover_off(),
+      shortLabel: m.search_discover_off(),
+      icon: PowerOff,
+    },
+    {
+      value: "below",
+      label: m.search_discover_below(),
+      shortLabel: m.search_discover_below_short(),
+      icon: Rows2,
+    },
+    {
+      value: "columns",
+      label: m.search_discover_columns(),
+      shortLabel: m.search_discover_columns_short(),
+      icon: Columns2,
+    },
   ] as const;
   type DiscoverMode = (typeof DISCOVER_MODES)[number]["value"];
   const DISCOVER_KEY = "mem2.discover.mode";
@@ -52,6 +70,10 @@
   let discoverMode = $state<DiscoverMode>(storedMode());
   let discoverEnabled = $derived(discoverMode !== "off");
   let twoColumns = $derived(discoverMode === "columns");
+  let discoverCaption = $derived.by(() => {
+    const entry = DISCOVER_MODES.find((e) => e.value === discoverMode);
+    return entry?.shortLabel ?? entry?.label ?? m.search_web_results_label();
+  });
   function setDiscoverMode(value: DiscoverMode): void {
     discoverMode = value;
     try {
@@ -241,52 +263,59 @@
   <form class="space-y-4">
     <!-- Search field: caption on top; the help text lives in the input's
          placeholder. -->
-    <div class="flex flex-col gap-1.5">
-      <span class="text-muted text-[13px]">{m.nav_search()}</span>
-      <input
-        type="search"
-        class="field"
-        placeholder={m.search_placeholder()}
-        aria-label={m.search_input_aria_label()}
-        bind:value={q}
-      />
+    <div class="flex flex-wrap items-start gap-2">
+      <div class="flex flex-col gap-1.5">
+        <span class="text-muted text-[13px]"
+          >{SEARCH_MODES.find((entry) => entry.value === mode)?.label ??
+            m.search_mode_label()}</span
+        >
+        <SegmentedControl
+          variant="joined"
+          ariaLabel={m.search_mode_label()}
+          bind:value={mode}
+          options={SEARCH_MODES.map((entry) => ({
+            value: entry.value,
+            label: entry.label,
+            icon: entry.icon,
+            iconOnly: true,
+          }))}
+        />
+      </div>
+      <div class="flex min-w-64 flex-1 flex-col gap-1.5">
+        <span class="text-muted text-[13px]">{m.nav_search()}</span>
+        <input
+          type="search"
+          class="field"
+          placeholder={m.search_placeholder()}
+          aria-label={m.search_input_aria_label()}
+          bind:value={q}
+        />
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <span class="text-muted text-[13px]">{discoverCaption}</span>
+        <SegmentedControl
+          variant="joined"
+          ariaLabel={m.search_web_results_label()}
+          bind:value={() => discoverMode, setDiscoverMode}
+          options={DISCOVER_MODES.map((entry) => ({
+            value: entry.value,
+            label: entry.shortLabel ?? entry.label,
+            ariaLabel: entry.label,
+            icon: entry.icon,
+            iconOnly: true,
+          }))}
+        />
+      </div>
     </div>
 
     <div class="space-y-8">
-      <!-- Filters row: the two toggles together at the start, then the four
-         fields, then clear at the end. Every cell is label on top, control
-         below. All labels share
-         one style, all controls share the field height (py-2 with a
-         20px line/icon). -->
+      <!-- Filters row: the four fields, then clear at the end; the two
+           toggles now flank the search input in the row above. Every cell
+           is label on top, control below. All labels share one style, all
+           controls share the field height: the `joined`-variant toggles
+           (py-2 with a 20px line/icon) match the 38px `.field` input
+           beside them. -->
       <div class="flex flex-wrap items-start gap-2">
-        <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">{m.search_mode_label()}</span>
-          <SegmentedControl
-            variant="joined"
-            ariaLabel={m.search_mode_label()}
-            bind:value={mode}
-            options={SEARCH_MODES.map((entry) => ({
-              value: entry.value,
-              label: entry.label,
-              icon: entry.icon,
-              iconOnly: true,
-            }))}
-          />
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <span class="text-muted text-[13px]">{m.search_web_results_label()}</span>
-          <SegmentedControl
-            variant="joined"
-            ariaLabel={m.search_web_results_label()}
-            bind:value={() => discoverMode, setDiscoverMode}
-            options={DISCOVER_MODES.map((entry) => ({
-              value: entry.value,
-              label: entry.label,
-              icon: entry.icon,
-              iconOnly: true,
-            }))}
-          />
-        </div>
         <div class="grid min-w-64 flex-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={m.search_source_label()}>
             <select bind:value={sourceType}>
@@ -308,20 +337,22 @@
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="text-muted text-[13px]">{m.search_clear_label()}</span>
-          <IconButton
-            size="md"
-            title={m.search_clear_all_filters()}
-            aria-label={m.search_clear_all_filters()}
-            disabled={!filtering}
-            onclick={clearFilters}
-          >
-            <X class="size-5" aria-hidden="true" />
-          </IconButton>
+          <div class="flex h-[38px] items-center">
+            <IconButton
+              size="md"
+              title={m.search_clear_all_filters()}
+              aria-label={m.search_clear_all_filters()}
+              disabled={!filtering}
+              onclick={clearFilters}
+            >
+              <X class="size-5" aria-hidden="true" />
+            </IconButton>
+          </div>
         </div>
       </div>
 
       {#if usedCategories.length}
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5">
           {#each CATEGORY_KINDS as def (def.kind)}
             {const used = $derived(
               def.variants
@@ -329,24 +360,23 @@
                 .filter((entry) => entry.count > 0),
             )}
             {#if used.length}
-              <span
-                class="text-muted mr-1 ml-4 text-xs font-semibold tracking-wide uppercase first:ml-0"
-                >{def.label}</span
-              >
-              {#each used as entry (entry.variant)}
-                <button
-                  type="button"
-                  aria-pressed={selectedCategory(def.kind, entry.variant)}
-                  onclick={() => toggleCategory(def.kind, entry.variant)}
-                  class={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    selectedCategory(def.kind, entry.variant)
-                      ? "border-accent bg-accent text-canvas font-semibold"
-                      : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
-                  }`}
-                >
-                  {entry.variant}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
-                </button>
-              {/each}
+              <div class="flex flex-wrap items-center justify-center gap-1.5">
+                <span class="text-muted mr-1 text-xs font-medium">{def.label}</span>
+                {#each used as entry (entry.variant)}
+                  <button
+                    type="button"
+                    aria-pressed={selectedCategory(def.kind, entry.variant)}
+                    onclick={() => toggleCategory(def.kind, entry.variant)}
+                    class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                      selectedCategory(def.kind, entry.variant)
+                        ? "border-accent bg-accent text-canvas font-semibold"
+                        : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
+                    }`}
+                  >
+                    {entry.variant}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
+                  </button>
+                {/each}
+              </div>
             {/if}
           {/each}
         </div>
@@ -380,7 +410,7 @@
         window.scrollTo({ top: 0, behavior: "smooth" });
       }}
       onDomainClick={(clickedDomain) => {
-        domain = clickedDomain;
+        domain = domain.trim() === clickedDomain ? "" : clickedDomain;
         window.scrollTo({ top: 0, behavior: "smooth" });
       }}
       {selectedCategories}
