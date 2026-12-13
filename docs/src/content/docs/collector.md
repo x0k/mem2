@@ -10,6 +10,10 @@ anything itself; the collector is the only part that reads your disk or
 polls the network, and it only posts to `POST /documents` with your API
 key.
 
+Prefer a window? The [desktop app](/desktop/) embeds the same collector
+and shares this config file — add and edit sources in forms there
+instead of editing YAML here.
+
 ## Quick start
 
 Copy [`collector/mem2-collect.example.yaml`](https://github.com/x0k/mem2/blob/main/collector/mem2-collect.example.yaml)

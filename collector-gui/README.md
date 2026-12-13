@@ -74,8 +74,11 @@ AppImage bundles on Linux, `.app` on macOS unsigned).
 
 ### Code signing
 
-Bundles are currently **unsigned**, and no CI job builds them at all
-(`rust.yml` only `cargo check`s the GUI). To ship signed builds:
+Bundles are currently **unsigned**. The release workflow's `gui` job
+(`.github/workflows/release.yml`) builds them with `tauri-action` on
+Windows, macOS (universal) and Linux and attaches them — with updater
+signatures and `latest.json` — to the GitHub release. To ship signed
+builds:
 
 - **Windows:** Authenticode via `bundle.windows.certificateThumbprint`
   (OV/EV certificate in the CI runner) or a custom `signCommand`;

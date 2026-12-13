@@ -49,6 +49,7 @@ export default defineConfig({
           items: [
             { label: "Capturing pages", slug: "capturing" },
             { label: "Android app", slug: "android" },
+            { label: "Desktop app", slug: "desktop" },
             { label: "Searching", slug: "searching" },
             { label: "Retention", slug: "retention" },
           ],
