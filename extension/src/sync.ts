@@ -1,7 +1,7 @@
 // Server-side settings backup.
 //
 // The extension keeps its settings in browser.storage.local, which is per
-// browser profile. /documents is a client-agnostic document store, so a
+// browser profile. The document store is client-agnostic, so a
 // profile can back its configuration up there and restore it elsewhere. The
 // document is stored verbatim: it is JSON, not prose, and must not be
 // normalised or indexed. The API key is deliberately never part of the body.

@@ -1,7 +1,7 @@
 //! Posting captures to the mem2 server.
 //!
 //! The collector is a client like the browser extension: it sends extracted
-//! text to `POST /documents` with a stable `external_id` (path-based for
+//! text to the server with a stable `external_id` (path-based for
 //! files, GUID/Message-ID for feeds and mail), so re-imports update in place
 //! and retries are duplicates, never second copies. The server stays
 //! network-quiet; only this user-hosted process fetches feeds, mail and
@@ -145,7 +145,7 @@ impl Client {
                 hasher.update(b"\n");
                 hasher.update(doc.body.as_bytes());
                 let idem = format!("mc-{}", hex::encode(hasher.finalize()));
-                let url = format!("{base}/documents");
+                let url = format!("{base}/api/v1/documents");
                 let mut attempt = 0u32;
                 loop {
                     attempt += 1;
@@ -255,7 +255,7 @@ fn floor_char_boundary(s: &str, max: usize) -> usize {
 }
 
 /// Probe the mem2 server for `--check`: unauthenticated `/health`, then an
-/// authenticated `GET /documents?limit=1` to verify the token.
+/// authenticated document-list probe to verify the token.
 pub async fn check_server(base: &str, token: &str) -> Result<String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -272,11 +272,11 @@ pub async fn check_server(base: &str, token: &str) -> Result<String> {
         bail!("GET {base}/health returned HTTP {}", health.status());
     }
     let auth = client
-        .get(format!("{base}/documents?limit=1"))
+        .get(format!("{base}/api/v1/documents?limit=1"))
         .bearer_auth(token)
         .send()
         .await
-        .context("GET /documents (auth probe)")?;
+        .context("GET /api/v1/documents (auth probe)")?;
     if auth.status() == reqwest::StatusCode::UNAUTHORIZED
         || auth.status() == reqwest::StatusCode::FORBIDDEN
     {
@@ -286,7 +286,7 @@ pub async fn check_server(base: &str, token: &str) -> Result<String> {
         );
     }
     if !auth.status().is_success() {
-        bail!("GET /documents returned HTTP {}", auth.status());
+        bail!("GET /api/v1/documents returned HTTP {}", auth.status());
     }
     Ok(format!(
         "health {}, auth {}",

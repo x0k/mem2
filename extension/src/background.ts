@@ -1,4 +1,4 @@
-// mem2 Capture: read pages at the edge and POST them to /documents.
+// mem2 Capture: read pages at the edge and POST them to the server.
 //
 // The server never fetches a URL. This worker extracts the readable text of a
 // page with chrome.scripting and sends the same JSON a person pasting into the
@@ -247,7 +247,7 @@ interface Delivery {
   queued: boolean;
 }
 
-/// One POST /documents. The idempotency key is supplied by the caller so a queued
+/// One capture POST. The idempotency key is supplied by the caller so a queued
 /// retry is the same request, not a second document.
 async function postCapture(
   settings: Settings,

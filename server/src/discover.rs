@@ -2,7 +2,7 @@
 //!
 //! This is the one feature where mem2 talks to a search endpoint on the user's
 //! behalf, and it is deliberately a proxy rather than a crawler: the response is
-//! displayed, and capturing a result is still an explicit `POST /documents` with the
+//! displayed, and capturing a result is still an explicit capture with the
 //! text the user chose. Nothing here writes to SQLite and nothing logs the query or
 //! the result text.
 //!
@@ -45,7 +45,7 @@ pub struct DiscoverResult {
     pub score: Option<f64>,
 }
 
-/// The response body of `POST /discover`.
+/// The response body of the discover route.
 #[derive(ToSchema, Debug, Clone, Serialize)]
 pub struct DiscoverResponse {
     pub query: String,

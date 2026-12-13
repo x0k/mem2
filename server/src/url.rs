@@ -2,10 +2,13 @@
 //!
 //! The server never fetches a URL: clients send the text they already captured.
 //! A capture stores `url` as sent for provenance and derives `domain` when it
-//! parses, so nothing here decides document identity. The canonicalisation that
-//! clients use lives in the `urlcanon` crate (and is compiled to WebAssembly for
-//! the extension), so there is only one implementation.
+//! parses. On the public API nothing here decides document identity; the
+//! internal HTTP handler derives identity from the canonical URL instead
+//! (see `http::create_document_internal`). The canonicalisation lives in the
+//! `urlcanon` crate (and is compiled to WebAssembly for the extension), so
+//! there is only one implementation.
 
+pub use urlcanon::canonicalize;
 pub use urlcanon::domain_of;
 
 /// A loose validation for the `domain` search filter: lowercased, no scheme, no

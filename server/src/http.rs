@@ -49,8 +49,9 @@ pub const MAX_LIMIT: u32 = 200;
 #[derive(Debug, Clone, Copy)]
 pub struct CurrentUser(pub i64);
 
-/// How the request was authenticated. `/api/keys` is session-only, and `/api/me`
-/// reports this so the SPA can tell a browser session from a script token.
+/// How the request was authenticated. `/api/internal/keys` is session-only, and
+/// `/api/v1/me` reports this so the SPA can tell a browser session from a
+/// script token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthKind {
     /// `Authorization: Bearer …`: `MEM2_TOKEN`, an OIDC JWT, or an API key.
@@ -91,15 +92,15 @@ pub struct HealthResponse {
     pub counts: Option<Counts>,
 }
 
-/// `POST`/`GET /api/session` — a browser session's CSRF token and expiry. The
-/// session id itself travels only in the `Set-Cookie` header.
+/// `POST`/`GET /api/internal/session` — a browser session's CSRF token and expiry.
+/// The session id itself travels only in the `Set-Cookie` header.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct SessionResponse {
     pub csrf_token: String,
     pub expires_at: String,
 }
 
-/// `GET /api/me` — the identity behind the current credential.
+/// `GET /api/v1/me` — the identity behind the current credential.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MeResponse {
     pub user: MeUser,
@@ -150,11 +151,6 @@ pub struct ResetReviewsResponse {
     pub reset: u64,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RequeueResponse {
-    pub requeued_chunks: usize,
-}
-
 /// Everything the handlers need: cheap to clone, and cloned per blocking task so
 /// the connection mutex is never held across an await.
 #[derive(Clone)]
@@ -166,10 +162,10 @@ pub struct AppState<E: EmbedSource> {
     /// Nudges the embedding worker after a capture, so a new memory is searchable
     /// semantically seconds later instead of after the worker's idle poll.
     pub wake: Arc<tokio::sync::Notify>,
-    /// The web-search source behind `/discover`. A trait object so tests can swap
-    /// in a fake and no handler grows a second generic parameter.
+    /// The web-search source behind the discover route. A trait object so tests
+    /// can swap in a fake and no handler grows a second generic parameter.
     pub discover: Arc<dyn SearchSource>,
-    /// The capture-decision source behind `/decide`. `None` means the route answers
+    /// The capture-decision source behind the decide route. `None` means the route answers
     /// `degraded` without a model call.
     pub decide: Option<Arc<dyn DecisionSource>>,
 }
@@ -209,7 +205,7 @@ impl<E: EmbedSource> AppState<E> {
     }
 
     /// Installs the capture-decision client (or a test double). Keeping it optional
-    /// lets the service start without an API key and answer `/decide` as degraded.
+    /// lets the service start without an API key and still answer decide calls as degraded.
     pub fn with_decide(mut self, decide: Arc<dyn DecisionSource>) -> Self {
         self.decide = Some(decide);
         self
@@ -235,7 +231,7 @@ impl Modify for SecurityAddon {
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Bearer)
                     .description(Some(
-                        "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted at `POST /api/keys` (any mode, checked per request so revocation is immediate)",
+                        "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted from a browser session (any mode, checked per request so revocation is immediate)",
                     ))
                     .build(),
             ),
@@ -244,37 +240,40 @@ impl Modify for SecurityAddon {
             "sessionCookie",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 crate::auth::SESSION_COOKIE,
-                "Server-side browser session from `POST /api/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
+                "Server-side browser session from `POST /api/internal/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
             ))),
         );
         components.add_security_scheme(
             "csrfToken",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "X-Mem2-CSRF",
-                "CSRF token returned by `POST`/`GET /api/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
+                "CSRF token returned by `POST`/`GET /api/internal/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
             ))),
         );
         components.add_security_scheme(
             "forwardAuth",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "Remote-User",
-                "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/session`",
+                "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/internal/session`",
             ))),
         );
     }
 }
 
-/// The OpenAPI document for this API, generated at compile time from the
-/// `#[utoipa::path]` annotations and the DTOs' `ToSchema` derives. Served at
-/// `GET /openapi.json`; `server/openapi.json` is the same document committed
-/// to the repo, and a test keeps the two byte-identical so drift fails CI.
-/// The SPA shell and its assets are not API operations and do not appear.
+/// The OpenAPI document for this API, generated at compile time from
+/// the `#[utoipa::path]` annotations and the DTOs' `ToSchema` derives.
+/// Served at `GET /api/v1/openapi.json`; `server/openapi.json` is the same
+/// document committed to the repo, and a test keeps the two byte-identical
+/// so drift fails CI. It describes the public `/api/v1/*` surface plus the
+/// first-party `/api/internal/*` routes (see the `info.description` note on
+/// their status) and the unversioned `/health` probe. The SPA shell and its
+/// assets are not API operations and do not appear.
 #[derive(OpenApi)]
 #[openapi(
     info(
         title = "mem2 API",
         version = crate::OPENAPI_VERSION,
-        description = "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /documents`; the server never fetches URLs. Every route except `/health` and `/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status."
+        description = "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /api/v1/documents`; the server never fetches URLs. Document identity is explicit: an idempotency key, then `external_id`, then the body hash — `url` is provenance only and never merges documents. Every route except `/health` and `/api/v1/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status. The `/api/internal/*` operations documented here are first-party only: they carry no version segment of their own, but they are versioned together with the version named in `info.version` and ship in lockstep with the bundled clients. They are not a public contract and may change in any release — build on `/api/v1/*` instead."
     ),
     modifiers(&SecurityAddon),
     tags(
@@ -286,7 +285,6 @@ impl Modify for SecurityAddon {
         (name = "session", description = "Browser sessions: exchange a credential for an HttpOnly cookie plus CSRF token"),
         (name = "api-keys", description = "Collector API keys, managed from a browser session only"),
         (name = "account", description = "The identity behind the current credential"),
-        (name = "admin", description = "Operator actions on the caller's own chunks"),
     ),
     paths(
         health,
@@ -295,6 +293,7 @@ impl Modify for SecurityAddon {
         get_session,
         delete_session,
         create_document,
+        create_document_internal,
         list_documents,
         delete_all_documents,
         get_document,
@@ -313,7 +312,6 @@ impl Modify for SecurityAddon {
         create_key,
         revoke_key,
         me,
-        requeue,
     ),
     components(schemas(
         ApiErrorBody,
@@ -327,7 +325,6 @@ impl Modify for SecurityAddon {
         RelatedResponse,
         DeletedResponse,
         ResetReviewsResponse,
-        RequeueResponse,
         ConsolidationResponse,
         PutConsolidationRequest,
         CreateKeyRequest,
@@ -349,7 +346,7 @@ impl Modify for SecurityAddon {
 struct ApiDoc;
 
 /// The generated OpenAPI document as a JSON value, built once and cached.
-/// Used by `GET /openapi.json`, the `openapi` binary that regenerates
+/// Used by `GET /api/v1/openapi.json`, the `openapi` binary that regenerates
 /// `server/openapi.json`, and the drift test.
 pub fn openapi_spec() -> serde_json::Value {
     static SPEC: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
@@ -361,64 +358,108 @@ pub fn openapi_spec() -> serde_json::Value {
 }
 
 /// Build the router. Separate from `serve` so tests can call handlers directly.
+///
+/// Two route spaces share one auth middleware but not one contract:
+///
+/// - **Public** `/api/v1/*` — the only surface in the OpenAPI document.
+///   Bearer token / OIDC JWT / API key, explicit identity (idempotency key →
+///   `external_id` → body hash); the URL is provenance only.
+/// - **Internal** `/api/internal/*` — first-party clients only (same credentials
+///   today): session bootstrap, key management, the whole consolidation
+///   feature, web-search discovery, and the deriving create route. These are
+///   documented in the same OpenAPI document (versioned together with v1,
+///   per the `info.description` note) so first-party clients can generate
+///   from one spec, but they are not a public contract. The test for
+///   includability in the public surface is a standalone client (extension,
+///   collector, GUI, Android, or a script): routes only the bundled SPA
+///   calls stay here.
+///
+/// `/health` stays unversioned at the root; it is an ops probe, not API.
 pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
     // API keys are managed from a browser session only: a leaked collector key
     // must not be able to mint or revoke other keys.
     let keys = Router::new()
-        .route("/api/keys", get(list_keys::<E>).post(create_key::<E>))
-        .route("/api/keys/{id}", axum::routing::delete(revoke_key::<E>))
+        .route(
+            "/api/internal/keys",
+            get(list_keys::<E>).post(create_key::<E>),
+        )
+        .route(
+            "/api/internal/keys/{id}",
+            axum::routing::delete(revoke_key::<E>),
+        )
         .route_layer(axum::middleware::from_fn(require_session));
 
     // Rewriting the retention graph is a session-only capability, like key
     // management: a leaked collector key must not be able to reconfigure (or
-    // reset) how the corpus is forgotten. Reading the graph stays available
-    // to bearer clients in the general router below.
+    // reset) how the corpus is forgotten. The graph as a whole is an SPA
+    // feature — no standalone client reads it — so the read moved internal
+    // with the writes (auth-only, not session-only: a forward-auth SPA may
+    // read before it has bootstrapped a session).
     let consolidation_write = Router::new()
         .route(
-            "/consolidation",
+            "/api/internal/consolidation",
             axum::routing::put(put_consolidation::<E>).delete(reset_consolidation::<E>),
         )
         .route(
-            "/consolidation/reset-reviews",
+            "/api/internal/consolidation/reset-reviews",
             axum::routing::post(reset_deferred_reviews::<E>),
         )
         .route_layer(axum::middleware::from_fn(require_session));
 
+    // Internal: everything already session-only, the deriving create, and
+    // the SPA-only reads/writes no standalone client calls (consolidation
+    // read and `/api/internal/discover` — a bearer key should not spend the
+    // owner's upstream search quota). Reads the GUI/Android/extension/
+    // collector/scripts make stay on public v1 below.
+    let internal = Router::new()
+        .route(
+            "/api/internal/documents",
+            axum::routing::post(create_document_internal::<E>),
+        )
+        .route("/api/internal/consolidation", get(get_consolidation::<E>))
+        .route(
+            "/api/internal/discover",
+            axum::routing::post(discover_route::<E>),
+        )
+        .merge(consolidation_write)
+        .merge(keys);
+
     // axum 0.8 path syntax is `{param}`.
     let api = Router::new()
-        // `/documents` is the document store's create route.
-        .route("/search", get(search_get::<E>).post(search_post::<E>))
-        .route("/discover", axum::routing::post(discover_route::<E>))
-        .route("/decide", axum::routing::post(decide_route::<E>))
-        .route("/consolidation", get(get_consolidation::<E>))
-        .route("/categories", get(list_categories::<E>))
-        .merge(consolidation_write)
         .route(
-            "/documents",
+            "/api/v1/search",
+            get(search_get::<E>).post(search_post::<E>),
+        )
+        .route("/api/v1/decide", axum::routing::post(decide_route::<E>))
+        .route("/api/v1/categories", get(list_categories::<E>))
+        .route(
+            "/api/v1/documents",
             get(list_documents::<E>)
                 .post(create_document::<E>)
                 .delete(delete_all_documents::<E>),
         )
         .route(
-            "/documents/{id}",
+            "/api/v1/documents/{id}",
             get(get_document::<E>).delete(delete_document::<E>),
         )
-        .route("/documents/{id}/related", get(get_related_documents::<E>))
-        .merge(keys)
-        .route("/api/me", get(me::<E>))
-        .route("/admin/requeue", axum::routing::post(requeue::<E>));
+        .route(
+            "/api/v1/documents/{id}/related",
+            get(get_related_documents::<E>),
+        )
+        .route("/api/v1/me", get(me::<E>));
 
     let open = Router::new()
         .route("/health", get(health::<E>))
-        .route("/openapi.json", get(openapi_json))
+        .route("/api/v1/openapi.json", get(openapi_json))
         .route("/", get(index::<E>))
         // The session route authenticates by itself: it has to accept a bearer
         // token before a cookie exists, and it clears a cookie that may already be
-        // invalid. Everything else under `/api/` goes through `require_auth`.
-        // `POST` is the login/bootstrap step; `GET` refreshes the CSRF token for
-        // an existing session; `DELETE` is an idempotent sign-out.
+        // invalid. Everything else under `/api/v1/` and `/api/internal/` goes
+        // through `require_auth`. `POST` is the login/bootstrap step; `GET`
+        // refreshes the CSRF token for an existing session; `DELETE` is an
+        // idempotent sign-out.
         .route(
-            "/api/session",
+            "/api/internal/session",
             get(get_session::<E>)
                 .post(create_session::<E>)
                 .delete(delete_session::<E>),
@@ -427,6 +468,10 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
     let mut router = Router::new()
         .merge(open)
         .merge(api.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_auth::<E>,
+        )))
+        .merge(internal.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth::<E>,
         )))
@@ -568,7 +613,7 @@ async fn require_auth<E: EmbedSource>(
                 .as_deref()
                 .is_some_and(|hash| crate::auth::csrf_matches(hash, req.headers())),
             // Forward-auth has no session-bound token to echo. The SPA creates a
-            // session with `POST /api/session` first; scripts should use an API
+            // session with `POST /api/internal/session` first; scripts should use an API
             // key, which is exempt as a bearer credential.
             AuthKind::ForwardAuth => false,
         };
@@ -603,7 +648,7 @@ async fn require_auth<E: EmbedSource>(
 }
 
 /// Rejects every route that is not authenticated by a browser session. The
-/// `/api/keys` routes sit behind this so an API key cannot mint another key.
+/// `/api/internal/keys` routes sit behind this so an API key cannot mint another key.
 async fn require_session(req: Request, next: Next) -> Response {
     if req.extensions().get::<AuthKind>() == Some(&AuthKind::Session) {
         next.run(req).await
@@ -687,13 +732,13 @@ fn auth_failure(error: AuthError) -> Response {
     }
 }
 
-/// `POST /api/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT
+/// `POST /api/internal/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT
 /// or a forward-auth identity) into an opaque server-side session. API keys are
 /// deliberately not accepted here: they are for collectors, not for creating a
 /// browser session.
 #[utoipa::path(
     post,
-    path = "/api/session",
+    path = "/api/internal/session",
     tag = "session",
     security(("bearerAuth" = []), ("forwardAuth" = [])),
     responses(
@@ -766,11 +811,11 @@ async fn create_session<E: EmbedSource>(
     response
 }
 
-/// `GET /api/session` — refresh the CSRF token for an existing session. The
+/// `GET /api/internal/session` — refresh the CSRF token for an existing session. The
 /// plaintext token exists only in this response; the row keeps its hash.
 #[utoipa::path(
     get,
-    path = "/api/session",
+    path = "/api/internal/session",
     tag = "session",
     security(("sessionCookie" = [])),
     responses(
@@ -816,11 +861,11 @@ async fn get_session<E: EmbedSource>(
     }
 }
 
-/// `DELETE /api/session` — delete the server-side session and clear the cookie.
+/// `DELETE /api/internal/session` — delete the server-side session and clear the cookie.
 /// Idempotent: clearing an absent or expired session is not an error.
 #[utoipa::path(
     delete,
-    path = "/api/session",
+    path = "/api/internal/session",
     tag = "session",
     security(("sessionCookie" = [])),
     responses(
@@ -899,7 +944,7 @@ async fn health<E: EmbedSource>(State(state): State<AppState<E>>) -> Response {
 
 #[utoipa::path(
     get,
-    path = "/openapi.json",
+    path = "/api/v1/openapi.json",
     tag = "system",
     responses(
         (status = 200, description = "This OpenAPI 3 document, generated from the router and DTOs this binary serves"),
@@ -932,15 +977,19 @@ async fn spa_or_not_found<E: EmbedSource>(
         return ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
     }
     let api = [
+        // `/api/v1/…` (public) and `/api/internal/…` (first-party) both live
+        // under this one prefix.
         "/api/",
+        // Retired root routes (the pre-split flat space, plus the encounter
+        // redesign's `/tags` family). Kept here so stale clients get a JSON
+        // 404 instead of SPA HTML they cannot parse.
         "/admin/",
         "/search",
         "/discover",
         "/decide",
         "/documents",
         "/categories",
-        // Retired in the encounter redesign. Kept here so stale clients get
-        // a JSON 404 instead of SPA HTML they cannot parse.
+        "/consolidation",
         "/tags",
         "/taxonomy",
         "/topics",
@@ -960,10 +1009,10 @@ async fn spa_or_not_found<E: EmbedSource>(
     }
 }
 
-/// Stores one document: the create half of `/documents`.
+/// Stores one document: the create half of `/api/v1/documents`.
 #[utoipa::path(
     post,
-    path = "/documents",
+    path = "/api/v1/documents",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     params(
@@ -986,22 +1035,106 @@ async fn create_document<E: EmbedSource>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let input = parse_capture_input(&headers, &body)?;
+    store_capture(state, user.0, &input).await
+}
+
+/// `POST /api/internal/documents` — the first-party create route. Identical to
+/// the public create except for one step, done here in the handler wrapper
+/// (never in `capture::prepare`, so the public semantics stay unchanged):
+/// a prose capture carrying a URL but no `external_id` derives its identity
+/// from the canonical URL, via the shared `urlcanon` crate. First-party
+/// clients (`web`, collector GUI, Android) therefore send no key and keep
+/// no canonicaliser of their own.
+#[utoipa::path(
+    post,
+    path = "/api/internal/documents",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    params(
+        ("idempotency-key" = Option<String>, Header, description = "Retry key (at most 200 chars). Takes precedence over the body's `idempotency_key`; a replay answers with the original response and status code"),
+    ),
+    request_body(content = CaptureInput, description = "Like the public create, plus server-side derivation: a prose capture with a URL but no `external_id` is keyed by the canonical URL", content_type = "application/json"),
+    responses(
+        (status = 201, description = "A new document was created", body = crate::store::CaptureResult),
+        (status = 200, description = "Duplicate, in-place refresh under the same `external_id`, or idempotent replay; `matched_by` says which", body = crate::store::CaptureResult),
+        (status = 400, description = "Empty or invalid JSON body, unknown `processing`/`source_type`, verbatim without `external_id`, or `quality.link_density` outside 0–1", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 413, description = "Body over the configured `MEM2_MAX_BODY_BYTES` limit", body = ApiErrorBody),
+        (status = 500, description = "Capture failed", body = ApiErrorBody),
+    )
+)]
+async fn create_document_internal<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let mut input = parse_capture_input(&headers, &body)?;
+    derive_external_id(&mut input);
+    store_capture(state, user.0, &input).await
+}
+
+/// The internal route's one convenience, applied by
+/// [`create_document_internal`] only: no explicit key + a URL + prose →
+/// `external_id = canonicalize(url)`. An explicit key always wins; verbatim
+/// is never derived (it still requires an explicit key, enforced by
+/// `capture::prepare`); a URL that does not canonicalise, or whose canonical
+/// form exceeds the external-id ceiling, keeps no key and falls back to
+/// body-hash identity. The stored `url` is never rewritten.
+fn derive_external_id(input: &mut CaptureInput) {
+    use crate::store::Processing;
+
+    if input.processing == Some(Processing::Verbatim) {
+        return;
+    }
+    if input
+        .external_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return;
+    }
+    let Some(url) = input
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    if let Some(canonical) =
+        crate::url::canonicalize(url).filter(|c| c.len() <= capture::MAX_EXTERNAL_ID_BYTES)
+    {
+        input.external_id = Some(canonical);
+    }
+}
+
+/// Parse the capture body and fold in the `Idempotency-Key` header, which
+/// takes precedence over the body's key (if both are present the header is
+/// the authoritative retry signal).
+fn parse_capture_input(headers: &HeaderMap, body: &Bytes) -> Result<CaptureInput, ApiError> {
     if body.is_empty() {
         return Err(ApiError::bad_request("request body is empty"));
     }
-    let mut input: CaptureInput = serde_json::from_slice(&body)
+    let mut input: CaptureInput = serde_json::from_slice(body)
         .map_err(|e| ApiError::bad_request(format!("request body is not valid JSON: {e}")))?;
-    // The idempotency key from the header takes precedence over the body (if both
-    // are present the header is the authoritative retry signal).
-    if let Some(header_key) = idempotency_key(&headers)? {
+    if let Some(header_key) = idempotency_key(headers)? {
         input.idempotency_key = Some(header_key);
     }
+    Ok(input)
+}
 
+async fn store_capture<E: EmbedSource>(
+    state: AppState<E>,
+    user_id: i64,
+    input: &CaptureInput,
+) -> Result<Response, ApiError> {
     let cfg = state.cfg.clone();
-    let user_id = user.0;
     // Validation is pure CPU over bytes already in memory, so it stays off the
     // database path. The write itself is one backend transaction.
-    let prepared = capture::prepare(&cfg, &capture::Request::from_capture_input(&input))
+    let prepared = capture::prepare(&cfg, &capture::Request::from_capture_input(input))
         .map_err(capture_failure)?;
     let out = state
         .store
@@ -1060,11 +1193,11 @@ fn capture_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-/// `GET /search?q=...&mode=hybrid` is the everyday path; POST takes the same
+/// `GET /api/v1/search?q=...&mode=hybrid` is the everyday path; POST takes the same
 /// fields as JSON in the body (query string still fills in anything the body omits).
 #[utoipa::path(
     get,
-    path = "/search",
+    path = "/api/v1/search",
     tag = "search",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     params(
@@ -1099,7 +1232,7 @@ async fn search_get<E: EmbedSource>(
 
 #[utoipa::path(
     post,
-    path = "/search",
+    path = "/api/v1/search",
     tag = "search",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     params(
@@ -1197,7 +1330,7 @@ fn search_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-/// `POST /discover` body. `max_results` defaults to 5 and caps at 20.
+/// `POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 struct DiscoverRequest {
     #[serde(default)]
@@ -1207,14 +1340,14 @@ struct DiscoverRequest {
     max_results: Option<u32>,
 }
 
-/// `POST /discover` — proxy one web-search call, persist nothing.
+/// `POST /api/internal/discover` — proxy one web-search call, persist nothing.
 ///
 /// The upstream is not keyed by document, so there is no cache and no write. The
 /// query and the result text deliberately never reach `tracing`: the request line
 /// (POST body) is not logged, and the failure mapper only reports the status.
 #[utoipa::path(
     post,
-    path = "/discover",
+    path = "/api/internal/discover",
     tag = "discovery",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     request_body = DiscoverRequest,
@@ -1261,12 +1394,12 @@ async fn discover_route<E: EmbedSource>(
     Ok(Json(response).into_response())
 }
 
-/// `POST /decide` answers one capture question. It is intentionally not a
-/// general-purpose classifier: the request shape is the extension's candidate
-/// summary, and the response is a closed label set.
+/// `POST /api/v1/decide` answers one capture question. It is intentionally
+/// not a general-purpose classifier: the request shape is the extension's
+/// candidate summary, and the response is a closed label set.
 #[utoipa::path(
     post,
-    path = "/decide",
+    path = "/api/v1/decide",
     tag = "discovery",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     request_body = crate::decide::DecideRequest,
@@ -1330,7 +1463,7 @@ fn discover_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-/// `POST /api/keys` body. The name is required, at most 100 characters.
+/// `POST /api/internal/keys` body. The name is required, at most 100 characters.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 struct CreateKeyRequest {
     #[serde(default)]
@@ -1338,10 +1471,11 @@ struct CreateKeyRequest {
     name: String,
 }
 
-/// `GET /api/keys` — list the caller's keys, never their secrets.
+/// `GET /api/internal/keys` — list the caller's keys, never their secrets.
+/// Session-only: a leaked collector key cannot list keys.
 #[utoipa::path(
     get,
-    path = "/api/keys",
+    path = "/api/internal/keys",
     tag = "api-keys",
     security(("sessionCookie" = [])),
     responses(
@@ -1358,10 +1492,10 @@ async fn list_keys<E: EmbedSource>(
     Ok(Json(ListKeysResponse { keys }).into_response())
 }
 
-/// `POST /api/keys` — mint one key. The `secret` field is the only copy.
+/// `POST /api/internal/keys` — mint one key. The `secret` field is the only copy.
 #[utoipa::path(
     post,
-    path = "/api/keys",
+    path = "/api/internal/keys",
     tag = "api-keys",
     security(("sessionCookie" = [], "csrfToken" = [])),
     request_body(content = CreateKeyRequest, description = "An absent/empty body is treated as an empty name and rejected", content_type = "application/json"),
@@ -1399,10 +1533,10 @@ async fn create_key<E: EmbedSource>(
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
-/// `DELETE /api/keys/{id}` — revoke one of the caller's keys.
+/// `DELETE /api/internal/keys/{id}` — revoke one of the caller's keys.
 #[utoipa::path(
     delete,
-    path = "/api/keys/{id}",
+    path = "/api/internal/keys/{id}",
     tag = "api-keys",
     security(("sessionCookie" = [], "csrfToken" = [])),
     params(("id" = String, Path, description = "API key id")),
@@ -1425,11 +1559,11 @@ async fn revoke_key<E: EmbedSource>(
     }
 }
 
-/// `GET /api/me` — the identity behind the current bearer token, session cookie
-/// or proxy header.
+/// `GET /api/v1/me` — the identity behind the current bearer token, session
+/// cookie or proxy header.
 #[utoipa::path(
     get,
-    path = "/api/me",
+    path = "/api/v1/me",
     tag = "account",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     responses(
@@ -1457,11 +1591,11 @@ async fn me<E: EmbedSource>(
     .into_response()
 }
 
-/// `GET /consolidation` — the caller's retention graph. Every user has a
+/// `GET /api/internal/consolidation` — the caller's retention graph. Every user has a
 /// stored row, seeded with the built-in default at creation.
 #[utoipa::path(
     get,
-    path = "/consolidation",
+    path = "/api/internal/consolidation",
     tag = "consolidation",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     responses(
@@ -1478,18 +1612,18 @@ async fn get_consolidation<E: EmbedSource>(
     Ok(Json(consolidation_response(stored)).into_response())
 }
 
-/// `PUT /consolidation` body.
+/// `PUT /api/internal/consolidation` body.
 #[derive(Debug, Deserialize, ToSchema)]
 struct PutConsolidationRequest {
     pipeline: policy::Pipeline,
 }
 
-/// `PUT /consolidation` — replace the graph. The server is the authority on what
+/// `PUT /api/internal/consolidation` — replace the graph. The server is the authority on what
 /// the worker can evaluate, so validation happens here even though the editor
 /// mirrors it.
 #[utoipa::path(
     put,
-    path = "/consolidation",
+    path = "/api/internal/consolidation",
     tag = "consolidation",
     security(("sessionCookie" = [], "csrfToken" = [])),
     request_body = PutConsolidationRequest,
@@ -1525,11 +1659,11 @@ async fn put_consolidation<E: EmbedSource>(
     Ok(Json(ConsolidationResponse { pipeline }).into_response())
 }
 
-/// `DELETE /consolidation` — write the built-in default back over the stored
+/// `DELETE /api/internal/consolidation` — write the built-in default back over the stored
 /// graph and return it. The row always exists; reset replaces its contents.
 #[utoipa::path(
     delete,
-    path = "/consolidation",
+    path = "/api/internal/consolidation",
     tag = "consolidation",
     security(("sessionCookie" = [], "csrfToken" = [])),
     responses(
@@ -1552,13 +1686,13 @@ async fn reset_consolidation<E: EmbedSource>(
     Ok(Json(ConsolidationResponse { pipeline }).into_response())
 }
 
-/// `POST /consolidation/reset-reviews` — make every deferred review of the
+/// `POST /api/internal/consolidation/reset-reviews` — make every deferred review of the
 /// caller due now (`consolidate_after` in the future becomes now), so the
 /// worker picks them up on its next pass instead of waiting out the defer.
 /// Settled documents stay settled. Returns `{"reset": n}`.
 #[utoipa::path(
     post,
-    path = "/consolidation/reset-reviews",
+    path = "/api/internal/consolidation/reset-reviews",
     tag = "consolidation",
     security(("sessionCookie" = [], "csrfToken" = [])),
     responses(
@@ -1602,7 +1736,7 @@ fn consolidation_response(stored: Option<String>) -> ConsolidationResponse {
     }
 }
 
-/// The list takes the same filter fields as `/search`, so a filtered archive
+/// The list takes the same filter fields as `/api/v1/search`, so a filtered archive
 /// listing and a filtered search narrow the corpus identically.
 #[derive(Debug, Default, Deserialize)]
 struct ListParams {
@@ -1616,7 +1750,7 @@ struct ListParams {
 
 #[utoipa::path(
     get,
-    path = "/documents",
+    path = "/api/v1/documents",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     params(
@@ -1667,11 +1801,11 @@ fn list_filter_failure(err: search::SearchError) -> ApiError {
     }
 }
 
-/// `GET /categories` — the caller's used category labels with document
+/// `GET /api/v1/categories` — the caller's used category labels with document
 /// counts, for the search filter's pill row. Unused labels are absent.
 #[utoipa::path(
     get,
-    path = "/categories",
+    path = "/api/v1/categories",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     responses(
@@ -1690,7 +1824,7 @@ async fn list_categories<E: EmbedSource>(
 
 #[utoipa::path(
     get,
-    path = "/documents/{id}",
+    path = "/api/v1/documents/{id}",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     params(("id" = String, Path, description = "Document id (UUIDv7)")),
@@ -1717,16 +1851,16 @@ struct RelatedParams {
     limit: Option<u32>,
 }
 
-/// `GET /documents/{id}/related?limit=5` — the caller's documents closest to
+/// `GET /api/v1/documents/{id}/related?limit=5` — the caller's documents closest to
 /// this one by chunk embedding, closest first (see [`search::related`]).
 /// Hits carry the closest chunk's distance and preview, like a semantic
 /// search over the document itself. A document with no embedded chunks
 /// (verbatim, `stub`, still embedding) relates to nothing and answers with
 /// an empty list; a missing document is a 404, exactly as `GET
-/// /documents/{id}` answers.
+/// /api/v1/documents/{id}` answers.
 #[utoipa::path(
     get,
-    path = "/documents/{id}/related",
+    path = "/api/v1/documents/{id}/related",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = []), ("forwardAuth" = [])),
     params(
@@ -1766,7 +1900,7 @@ async fn get_related_documents<E: EmbedSource>(
 
 #[utoipa::path(
     delete,
-    path = "/documents/{id}",
+    path = "/api/v1/documents/{id}",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     params(("id" = String, Path, description = "Document id (UUIDv7)")),
@@ -1790,10 +1924,10 @@ async fn delete_document<E: EmbedSource>(
     }
 }
 
-/// `DELETE /documents` — the caller's whole archive. Other users are untouched.
+/// `DELETE /api/v1/documents` — the caller's whole archive. Other users are untouched.
 #[utoipa::path(
     delete,
-    path = "/documents",
+    path = "/api/v1/documents",
     tag = "documents",
     security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     responses(
@@ -1808,25 +1942,6 @@ async fn delete_all_documents<E: EmbedSource>(
 ) -> Result<Response, ApiError> {
     let deleted = state.store.delete_all_documents(user.0).await?;
     Ok(Json(DeletedResponse { deleted }).into_response())
-}
-
-#[utoipa::path(
-    post,
-    path = "/admin/requeue",
-    tag = "admin",
-    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
-    responses(
-        (status = 200, description = "Chunks that were not pending are queued for embedding again", body = RequeueResponse),
-        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
-        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
-    )
-)]
-async fn requeue<E: EmbedSource>(
-    State(state): State<AppState<E>>,
-    Extension(user): Extension<CurrentUser>,
-) -> Result<Response, ApiError> {
-    let n = state.store.requeue_user(user.0).await?;
-    Ok(Json(RequeueResponse { requeued_chunks: n }).into_response())
 }
 
 async fn not_found() -> Response {
@@ -2027,7 +2142,7 @@ mod tests {
             app,
             Request::builder()
                 .method("POST")
-                .uri("/api/session")
+                .uri("/api/internal/session")
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -2042,7 +2157,7 @@ mod tests {
     /// A forward-auth session: the proxy identity bootstraps it, then the
     /// browser uses the cookie exactly like a token login.
     async fn session_for_forward(app: &Router, user: &str) -> (String, String) {
-        let created = call(app, forward("POST", "/api/session", user, None)).await;
+        let created = call(app, forward("POST", "/api/internal/session", user, None)).await;
         assert_eq!(created.status(), StatusCode::OK);
         let cookie = set_cookies(&created).join("; ");
         let body = json_of(created).await;
@@ -2105,11 +2220,11 @@ mod tests {
     async fn protected_routes_reject_a_missing_token() {
         let app = router(state(config(&[]), Deterministic::ok()));
         for (method, path) in [
-            ("GET", "/search?q=anything"),
-            ("POST", "/discover"),
-            ("POST", "/decide"),
-            ("GET", "/documents"),
-            ("POST", "/admin/requeue"),
+            ("GET", "/api/v1/search?q=anything"),
+            ("POST", "/api/internal/discover"),
+            ("POST", "/api/v1/decide"),
+            ("GET", "/api/v1/documents"),
+            ("GET", "/api/v1/categories"),
         ] {
             let resp = call(
                 &app,
@@ -2133,7 +2248,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("POST")
-                .uri("/api/session")
+                .uri("/api/internal/session")
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -2167,7 +2282,7 @@ mod tests {
         let me = call(
             &app,
             Request::builder()
-                .uri("/api/me")
+                .uri("/api/v1/me")
                 .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -2182,7 +2297,7 @@ mod tests {
         let refreshed = call(
             &app,
             Request::builder()
-                .uri("/api/session")
+                .uri("/api/internal/session")
                 .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -2197,7 +2312,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("DELETE")
-                .uri("/api/session")
+                .uri("/api/internal/session")
                 .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -2218,7 +2333,7 @@ mod tests {
         let after = call(
             &app,
             Request::builder()
-                .uri("/api/me")
+                .uri("/api/v1/me")
                 .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -2233,7 +2348,11 @@ mod tests {
         let (cookie, csrf) = session_for_token(&app, TOKEN).await;
 
         // A safe request needs no CSRF token.
-        let me = call(&app, with_session("GET", "/api/me", &cookie, &csrf, None)).await;
+        let me = call(
+            &app,
+            with_session("GET", "/api/v1/me", &cookie, &csrf, None),
+        )
+        .await;
         assert_eq!(me.status(), StatusCode::OK);
 
         // A cross-site form cannot set this header, so its POST is rejected even
@@ -2242,7 +2361,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("POST")
-                .uri("/api/keys")
+                .uri("/api/internal/keys")
                 .header("cookie", &cookie)
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"name":"laptop"}"#))
@@ -2257,7 +2376,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("POST")
-                .uri("/api/keys")
+                .uri("/api/internal/keys")
                 .header("cookie", &cookie)
                 .header(crate::auth::CSRF_HEADER, "1")
                 .header("content-type", "application/json")
@@ -2272,7 +2391,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/api/keys",
+                "/api/internal/keys",
                 &cookie,
                 &csrf,
                 Some(r#"{"name":"laptop"}"#.to_string()),
@@ -2289,7 +2408,7 @@ mod tests {
 
         // An explicit but wrong Authorization header takes the bearer path and
         // fails, even though the cookie alone would have authenticated.
-        let mut req = with_session("GET", "/api/me", &cookie, &csrf, None);
+        let mut req = with_session("GET", "/api/v1/me", &cookie, &csrf, None);
         req.headers_mut().insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer wrong-token"),
@@ -2298,7 +2417,7 @@ mod tests {
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
         // The scheme is mandatory: a bare token is not a bearer credential.
-        let mut req = with_session("GET", "/api/me", &cookie, &csrf, None);
+        let mut req = with_session("GET", "/api/v1/me", &cookie, &csrf, None);
         req.headers_mut()
             .insert(header::AUTHORIZATION, HeaderValue::from_str(TOKEN).unwrap());
         let bare = call(&app, req).await;
@@ -2314,21 +2433,36 @@ mod tests {
         let app = router(state(cfg, Deterministic::ok()));
 
         // Safe requests still work with the proxy identity alone.
-        let safe = call(&app, forward("GET", "/documents", "alice", None)).await;
+        let safe = call(&app, forward("GET", "/api/v1/documents", "alice", None)).await;
         assert_eq!(safe.status(), StatusCode::OK);
 
         // Mutations need the session-bound CSRF token, which only exists after
         // the SPA bootstraps a session.
-        let refused = call(&app, forward("POST", "/admin/requeue", "alice", None)).await;
+        let refused = call(
+            &app,
+            forward(
+                "POST",
+                "/api/v1/documents",
+                "alice",
+                Some(capture_body("A forward-auth capture that must be refused.")),
+            ),
+        )
+        .await;
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 
         let (cookie, csrf) = session_for_forward(&app, "alice").await;
         let allowed = call(
             &app,
-            with_session("POST", "/admin/requeue", &cookie, &csrf, None),
+            with_session(
+                "POST",
+                "/api/v1/documents",
+                &cookie,
+                &csrf,
+                Some(capture_body("A forward-auth capture with a session.")),
+            ),
         )
         .await;
-        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(allowed.status(), StatusCode::CREATED);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2341,7 +2475,7 @@ mod tests {
 
         let request = |peer: SocketAddr| {
             let mut req = Request::builder()
-                .uri("/documents")
+                .uri("/api/v1/documents")
                 .header("remote-user", "alice")
                 .body(Body::empty())
                 .unwrap();
@@ -2378,11 +2512,11 @@ mod tests {
             jsonwebtoken::get_current_timestamp() + 600,
             "alice",
         );
-        let allowed = call(&app, with_token("GET", "/documents", &token)).await;
+        let allowed = call(&app, with_token("GET", "/api/v1/documents", &token)).await;
         assert_eq!(allowed.status(), StatusCode::OK);
 
         // A non-JWT never reaches a handler.
-        let refused = call(&app, with_token("GET", "/documents", "not-a-jwt")).await;
+        let refused = call(&app, with_token("GET", "/api/v1/documents", "not-a-jwt")).await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -2401,7 +2535,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/documents",
+                "/api/v1/documents",
                 &alice_cookie,
                 &alice_csrf,
                 Some(capture_body(text)),
@@ -2418,7 +2552,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/documents",
+                "/api/v1/documents",
                 &bob_cookie,
                 &bob_csrf,
                 Some(capture_body(text)),
@@ -2435,7 +2569,7 @@ mod tests {
         let listed = json_of(
             call(
                 &app,
-                with_session("GET", "/documents", &alice_cookie, &alice_csrf, None),
+                with_session("GET", "/api/v1/documents", &alice_cookie, &alice_csrf, None),
             )
             .await,
         )
@@ -2447,7 +2581,7 @@ mod tests {
                 &app,
                 with_session(
                     "GET",
-                    "/search?q=isolated&mode=text",
+                    "/api/v1/search?q=isolated&mode=text",
                     &bob_cookie,
                     &bob_csrf,
                     None,
@@ -2464,7 +2598,7 @@ mod tests {
             &app,
             with_session(
                 "GET",
-                &format!("/documents/{bob_id}"),
+                &format!("/api/v1/documents/{bob_id}"),
                 &alice_cookie,
                 &alice_csrf,
                 None,
@@ -2476,7 +2610,7 @@ mod tests {
             &app,
             with_session(
                 "DELETE",
-                &format!("/documents/{bob_id}"),
+                &format!("/api/v1/documents/{bob_id}"),
                 &alice_cookie,
                 &alice_csrf,
                 None,
@@ -2490,7 +2624,7 @@ mod tests {
             &app,
             with_session(
                 "GET",
-                &format!("/documents/{bob_id}"),
+                &format!("/api/v1/documents/{bob_id}"),
                 &bob_cookie,
                 &bob_csrf,
                 None,
@@ -2508,7 +2642,7 @@ mod tests {
 
         let first = call(
             &app,
-            keyed_json("/documents", &keyed_body(text, "page-1"), "key-1"),
+            keyed_json("/api/v1/documents", &keyed_body(text, "page-1"), "key-1"),
         )
         .await;
         assert_eq!(first.status(), StatusCode::CREATED);
@@ -2525,7 +2659,7 @@ mod tests {
         for _ in 0..2 {
             let replay = call(
                 &app,
-                keyed_json("/documents", &keyed_body(text, "page-1"), "key-1"),
+                keyed_json("/api/v1/documents", &keyed_body(text, "page-1"), "key-1"),
             )
             .await;
             assert_eq!(replay.status(), StatusCode::CREATED);
@@ -2538,8 +2672,14 @@ mod tests {
 
         // Same identity without an idempotency key: a duplicate matched by the
         // client key, which is 200 because storage created nothing.
-        let dup =
-            json_of(call(&app, post_json("/documents", &keyed_body(text, "page-1"))).await).await;
+        let dup = json_of(
+            call(
+                &app,
+                post_json("/api/v1/documents", &keyed_body(text, "page-1")),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(dup["status"], "duplicate");
         assert_eq!(dup["matched_by"], "external_id");
         assert_eq!(dup["duplicate"], true);
@@ -2550,14 +2690,14 @@ mod tests {
         // client knocked.
         let other = call(
             &app,
-            keyed_json("/documents", &keyed_body(text, "page-1"), "key-2"),
+            keyed_json("/api/v1/documents", &keyed_body(text, "page-1"), "key-2"),
         )
         .await;
         assert_eq!(other.status(), StatusCode::OK);
         assert_eq!(json_of(other).await["matched_by"], "external_id");
         let again = call(
             &app,
-            keyed_json("/documents", &keyed_body(text, "page-1"), "key-2"),
+            keyed_json("/api/v1/documents", &keyed_body(text, "page-1"), "key-2"),
         )
         .await;
         assert_eq!(again.status(), StatusCode::OK);
@@ -2570,7 +2710,7 @@ mod tests {
         let refresh = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 &keyed_body(
                     "A brushless motor with hall sensors needs esc timing calibration before it spins up.",
                     "page-1",
@@ -2588,7 +2728,8 @@ mod tests {
         // The refreshed document is still findable: the text leg resolves its FTS
         // rowid to `document.seq`, so if the two drifted apart the hit would be
         // dropped when the candidate list is joined back to `document`.
-        let found = json_of(call(&app, get_uri("/search?q=hall+sensors&mode=text")).await).await;
+        let found =
+            json_of(call(&app, get_uri("/api/v1/search?q=hall+sensors&mode=text")).await).await;
         assert_eq!(found["total"].as_i64().unwrap(), 1, "{found}");
         assert_eq!(
             found["results"][0]["document_id"].as_str(),
@@ -2596,22 +2737,203 @@ mod tests {
         );
         // And the replaced text is gone from the index.
         let stale =
-            json_of(call(&app, get_uri("/search?q=permanent+magnet&mode=text")).await).await;
+            json_of(call(&app, get_uri("/api/v1/search?q=permanent+magnet&mode=text")).await).await;
         assert_eq!(stale["total"].as_i64().unwrap(), 0, "{stale}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn internal_create_derives_identity_from_the_canonical_url() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+
+        // The internal handler canonicalises the URL itself (the shared
+        // `urlcanon` crate): equivalent spellings are one page, updated in
+        // place, even though neither request carried an `external_id`.
+        let first = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/internal/documents",
+                    &serde_json::json!({
+                        "body": "first version of the page",
+                        "url": "HTTPS://Example.COM:443/Docs/#frag",
+                        "source_type": "web",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(first["status"], "created");
+        let id = first["id"].as_str().unwrap().to_string();
+
+        let second = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/internal/documents",
+                    &serde_json::json!({
+                        "body": "second version of the page",
+                        "url": "https://example.com/Docs/",
+                        "source_type": "web",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(second["id"], id, "equivalent spellings collide: {second}");
+        assert_eq!(second["status"], "updated");
+        assert_eq!(second["matched_by"], "external_id");
+
+        // The derived key is what the document is stored under; the public
+        // read shows it, and the provenance URL is last-sent, verbatim.
+        let stored = json_of(call(&app, get_uri(&format!("/api/v1/documents/{id}"))).await).await;
+        assert_eq!(stored["external_id"], "https://example.com/Docs/");
+        assert_eq!(stored["url"], "https://example.com/Docs/");
+
+        // The public route does none of this: the same URL and body, without
+        // a key, is a content-addressed capture in the unkeyed namespace —
+        // a different document, not a refresh of the internal one.
+        let public = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/v1/documents",
+                    &serde_json::json!({
+                        "body": "second version of the page",
+                        "url": "https://example.com/Docs/",
+                        "source_type": "web",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(public["status"], "created");
+        assert_ne!(public["id"], id);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn internal_create_keeps_explicit_keys_and_falls_back_to_the_hash() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+
+        // An explicit key always wins over the derived one.
+        let explicit = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/internal/documents",
+                    &serde_json::json!({
+                        "body": "explicitly keyed text",
+                        "url": "https://example.org/page",
+                        "external_id": "notes/mine",
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        let explicit_id = explicit["id"].as_str().unwrap().to_string();
+        let stored =
+            json_of(call(&app, get_uri(&format!("/api/v1/documents/{explicit_id}"))).await).await;
+        assert_eq!(stored["external_id"], "notes/mine");
+
+        // Verbatim is never derived: it still requires an explicit key.
+        let verbatim = call(
+            &app,
+            post_json(
+                "/api/internal/documents",
+                &serde_json::json!({
+                    "body": "{\"a\":1}",
+                    "url": "https://example.org/config",
+                    "processing": "verbatim",
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(verbatim.status(), StatusCode::BAD_REQUEST);
+
+        // A URL that does not canonicalise falls back to body-hash identity:
+        // the same text again is a content duplicate, not an error.
+        let junk_body = serde_json::json!({
+            "body": "captured under a junk url",
+            "url": "not a url at all",
+        })
+        .to_string();
+        let first =
+            json_of(call(&app, post_json("/api/internal/documents", &junk_body)).await).await;
+        let again =
+            json_of(call(&app, post_json("/api/internal/documents", &junk_body)).await).await;
+        assert_eq!(again["id"], first["id"]);
+        assert_eq!(again["matched_by"], "content_hash");
+
+        // An over-long canonical form falls back the same way, rather than
+        // rejecting a capture whose URL merely happens to be very long.
+        let long_url = format!("https://example.org/{}", "a".repeat(3000));
+        let long_body = serde_json::json!({
+            "body": "captured under a very long url",
+            "url": long_url,
+        })
+        .to_string();
+        let first = call(&app, post_json("/api/internal/documents", &long_body)).await;
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first = json_of(first).await;
+        let again =
+            json_of(call(&app, post_json("/api/internal/documents", &long_body)).await).await;
+        assert_eq!(again["id"], first["id"]);
+        assert_eq!(again["matched_by"], "content_hash");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retired_root_routes_answer_a_json_404() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        // The pre-split flat space is gone: stale clients get JSON, not the
+        // SPA shell.
+        for (method, path) in [
+            ("GET", "/api/v1/nope"),
+            ("GET", "/documents"),
+            ("POST", "/documents"),
+            ("GET", "/openapi.json"),
+            ("POST", "/admin/requeue"),
+            ("GET", "/api/internal/nope"),
+        ] {
+            let resp = call(
+                &app,
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("authorization", format!("Bearer {TOKEN}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            assert_eq!(json_of(resp).await["error"], "not_found", "{method} {path}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn capture_validation_answers_bad_request_or_too_large() {
         let app = router(state(config(&[]), Deterministic::ok()));
 
-        let empty = call(&app, post_json("/documents", r#"{"body":"   \n  "}"#)).await;
+        let empty = call(
+            &app,
+            post_json("/api/v1/documents", r#"{"body":"   \n  "}"#),
+        )
+        .await;
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_of(empty).await["error"], "bad_request");
 
         let bad_type = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 r#"{"body":"long enough to be a real memory","source_type":"email"}"#,
             ),
         )
@@ -2628,7 +2950,7 @@ mod tests {
         let bad_processing = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 r#"{"body":"long enough to be a real memory","processing":"html"}"#,
             ),
         )
@@ -2639,7 +2961,7 @@ mod tests {
         let verbatim_without_key = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 r#"{"body":"{\"a\":1}","processing":"verbatim"}"#,
             ),
         )
@@ -2650,7 +2972,7 @@ mod tests {
         let extension_url = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 r#"{"body":"{\"a\":1}","external_id":"cfg","processing":"verbatim","url":"chrome-extension://abc/options.html"}"#,
             ),
         )
@@ -2669,7 +2991,7 @@ mod tests {
         let resp = call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 &format!(r#"{{"body":"{}"}}"#, "y".repeat(4096)),
             ),
         )
@@ -2690,10 +3012,11 @@ mod tests {
 
         let app = router(state(config(&[]), Deterministic::ok()));
         let captured =
-            json_of(call(&app, post_json("/documents", &capture_body(stored))).await).await;
+            json_of(call(&app, post_json("/api/v1/documents", &capture_body(stored))).await).await;
         let id = captured["id"].as_str().unwrap().to_string();
 
-        let hits = json_of(call(&app, get_uri("/search?q=hall%20sensor&mode=text")).await).await;
+        let hits =
+            json_of(call(&app, get_uri("/api/v1/search?q=hall%20sensor&mode=text")).await).await;
         assert_eq!(hits["mode"], "text");
         assert_eq!(hits["degraded"], false);
         assert_eq!(hits["total"], 1);
@@ -2712,7 +3035,8 @@ mod tests {
         // A working endpoint makes hybrid run both legs. The stored chunks have no
         // vectors in this test (no worker runs), so the document can only be found
         // by the text leg — but the semantic leg did run, so it is not degraded.
-        let hybrid = json_of(call(&app, get_uri("/search?q=commutation&mode=hybrid")).await).await;
+        let hybrid =
+            json_of(call(&app, get_uri("/api/v1/search?q=commutation&mode=hybrid")).await).await;
         assert_eq!(hybrid["mode"], "hybrid");
         assert_eq!(hybrid["degraded"], false);
         assert_eq!(hybrid["total"], 1);
@@ -2722,24 +3046,24 @@ mod tests {
         // With the endpoint down, hybrid degrades to text and says so; semantic
         // cannot run at all.
         let app = router(state(config(&[]), Deterministic::broken()));
-        call(&app, post_json("/documents", &capture_body(stored))).await;
+        call(&app, post_json("/api/v1/documents", &capture_body(stored))).await;
 
         let degraded =
-            json_of(call(&app, get_uri("/search?q=commutation&mode=hybrid")).await).await;
+            json_of(call(&app, get_uri("/api/v1/search?q=commutation&mode=hybrid")).await).await;
         assert_eq!(degraded["degraded"], true);
         assert_eq!(degraded["total"], 1);
         assert_eq!(degraded["results"][0]["matched"], "text");
         assert!(!degraded["notes"].as_array().unwrap().is_empty());
 
-        let semantic = call(&app, get_uri("/search?q=commutation&mode=semantic")).await;
+        let semantic = call(&app, get_uri("/api/v1/search?q=commutation&mode=semantic")).await;
         assert_eq!(semantic.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(json_of(semantic).await["error"], "service_unavailable");
 
         // A query made only of short words cannot be matched by a trigram index, and
         // the response has to explain why it is empty.
         let app = router(state(config(&[]), Deterministic::ok()));
-        call(&app, post_json("/documents", &capture_body(stored))).await;
-        let none = json_of(call(&app, get_uri("/search?q=ab+cd&mode=text")).await).await;
+        call(&app, post_json("/api/v1/documents", &capture_body(stored))).await;
+        let none = json_of(call(&app, get_uri("/api/v1/search?q=ab+cd&mode=text")).await).await;
         assert_eq!(none["total"], 0);
         assert_eq!(none["results"].as_array().unwrap().len(), 0);
         assert!(!none["notes"].as_array().unwrap().is_empty());
@@ -2751,7 +3075,7 @@ mod tests {
         call(
             &app,
             post_json(
-                "/documents",
+                "/api/v1/documents",
                 &capture_body("Sourdough starter hydration sits best near a hundred percent."),
             ),
         )
@@ -2759,7 +3083,10 @@ mod tests {
 
         let resp = call(
             &app,
-            post_json("/search", r#"{"q":"hydration","mode":"text","limit":5}"#),
+            post_json(
+                "/api/v1/search",
+                r#"{"q":"hydration","mode":"text","limit":5}"#,
+            ),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -2768,7 +3095,7 @@ mod tests {
         assert_eq!(body["limit"], 5);
         assert_eq!(body["total"], 1);
 
-        let bad = call(&app, post_json("/search", "not json")).await;
+        let bad = call(&app, post_json("/api/v1/search", "not json")).await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 
@@ -2779,7 +3106,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/documents",
+                    "/api/v1/documents",
                     &capture_body(
                         "Esc timing affects kv rating and back emf on a brushless motor.",
                     ),
@@ -2790,7 +3117,7 @@ mod tests {
         .await;
         let id = created["id"].as_str().unwrap().to_string();
 
-        let listed = json_of(call(&app, get_uri("/documents?limit=10")).await).await;
+        let listed = json_of(call(&app, get_uri("/api/v1/documents?limit=10")).await).await;
         assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
         assert_eq!(listed["documents"][0]["id"], id);
         assert_eq!(listed["documents"][0]["domain"], "example.org");
@@ -2798,24 +3125,27 @@ mod tests {
         assert!(listed["documents"][0].get("body").is_none());
 
         // The archive listing narrows by the same filters as search.
-        let by_domain = json_of(call(&app, get_uri("/documents?domain=example.org")).await).await;
+        let by_domain =
+            json_of(call(&app, get_uri("/api/v1/documents?domain=example.org")).await).await;
         assert_eq!(by_domain["documents"].as_array().unwrap().len(), 1);
         let other_domain =
-            json_of(call(&app, get_uri("/documents?domain=example.net")).await).await;
+            json_of(call(&app, get_uri("/api/v1/documents?domain=example.net")).await).await;
         assert_eq!(other_domain["documents"].as_array().unwrap().len(), 0);
-        let by_source = json_of(call(&app, get_uri("/documents?source_type=web")).await).await;
+        let by_source =
+            json_of(call(&app, get_uri("/api/v1/documents?source_type=web")).await).await;
         assert_eq!(by_source["documents"].as_array().unwrap().len(), 1);
-        let other_source = json_of(call(&app, get_uri("/documents?source_type=note")).await).await;
+        let other_source =
+            json_of(call(&app, get_uri("/api/v1/documents?source_type=note")).await).await;
         assert_eq!(other_source["documents"].as_array().unwrap().len(), 0);
         // A bare `since` date includes that day, which is well before this capture.
-        let since = json_of(call(&app, get_uri("/documents?since=2000-01-01")).await).await;
+        let since = json_of(call(&app, get_uri("/api/v1/documents?since=2000-01-01")).await).await;
         assert_eq!(since["documents"].as_array().unwrap().len(), 1);
-        let until = json_of(call(&app, get_uri("/documents?until=2000-01-01")).await).await;
+        let until = json_of(call(&app, get_uri("/api/v1/documents?until=2000-01-01")).await).await;
         assert_eq!(until["documents"].as_array().unwrap().len(), 0);
-        let bad_filter = call(&app, get_uri("/documents?since=nonsense")).await;
+        let bad_filter = call(&app, get_uri("/api/v1/documents?since=nonsense")).await;
         assert_eq!(bad_filter.status(), StatusCode::BAD_REQUEST);
 
-        let one = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        let one = json_of(call(&app, get_uri(&format!("/api/v1/documents/{id}"))).await).await;
         assert_eq!(one["id"], id);
         assert!(one["body"].as_str().unwrap().contains("kv rating"));
 
@@ -2823,7 +3153,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("DELETE")
-                .uri(format!("/documents/{id}"))
+                .uri(format!("/api/v1/documents/{id}"))
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -2831,7 +3161,7 @@ mod tests {
         .await;
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
 
-        let missing = call(&app, get_uri(&format!("/documents/{id}"))).await;
+        let missing = call(&app, get_uri(&format!("/api/v1/documents/{id}"))).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_of(missing).await["error"], "not_found");
 
@@ -2876,7 +3206,8 @@ mod tests {
             ),
         ] {
             let created =
-                json_of(call(&app, post_json("/documents", &keyed_body(text, key))).await).await;
+                json_of(call(&app, post_json("/api/v1/documents", &keyed_body(text, key))).await)
+                    .await;
             ids.push(created["id"].as_str().unwrap().to_string());
             let claimed = store.claim_chunks(100).await.unwrap();
             assert!(
@@ -2893,8 +3224,14 @@ mod tests {
             }
         }
 
-        let related =
-            json_of(call(&app, get_uri(&format!("/documents/{}/related", ids[0]))).await).await;
+        let related = json_of(
+            call(
+                &app,
+                get_uri(&format!("/api/v1/documents/{}/related", ids[0])),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(related["document_id"], ids[0]);
         assert_eq!(related["limit"], 5, "the default limit");
         let hits = related["related"].as_array().unwrap();
@@ -2915,22 +3252,28 @@ mod tests {
 
         // Orthogonal to both others: related to nothing, but the route is
         // still a 200 with an empty list.
-        let none =
-            json_of(call(&app, get_uri(&format!("/documents/{}/related", ids[2]))).await).await;
+        let none = json_of(
+            call(
+                &app,
+                get_uri(&format!("/api/v1/documents/{}/related", ids[2])),
+            )
+            .await,
+        )
+        .await;
         assert_eq!(none["related"].as_array().unwrap().len(), 0);
 
         // The limit clamps instead of erroring.
         let clamped = json_of(
             call(
                 &app,
-                get_uri(&format!("/documents/{}/related?limit=0", ids[0])),
+                get_uri(&format!("/api/v1/documents/{}/related?limit=0", ids[0])),
             )
             .await,
         )
         .await;
         assert_eq!(clamped["limit"], 1);
 
-        let missing = call(&app, get_uri("/documents/no-such-id/related")).await;
+        let missing = call(&app, get_uri("/api/v1/documents/no-such-id/related")).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_of(missing).await["error"], "not_found");
     }
@@ -2939,7 +3282,7 @@ mod tests {
     async fn consolidation_policy_round_trips_and_resets() {
         let app = router(state(config(&[]), Deterministic::ok()));
 
-        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        let default = json_of(call(&app, get_uri("/api/internal/consolidation")).await).await;
         assert!(default.get("custom").is_none(), "no custom flag: {default}");
         assert_eq!(default["pipeline"]["version"], 1);
         assert_eq!(default["pipeline"]["nodes"][0]["kind"], "entry");
@@ -2964,7 +3307,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("PUT")
-                .uri("/consolidation")
+                .uri("/api/internal/consolidation")
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(body.clone()))
@@ -2974,13 +3317,19 @@ mod tests {
         assert_eq!(bearer_put.status(), StatusCode::FORBIDDEN);
         let saved = call(
             &app,
-            with_session("PUT", "/consolidation", &cookie, &csrf, Some(body)),
+            with_session(
+                "PUT",
+                "/api/internal/consolidation",
+                &cookie,
+                &csrf,
+                Some(body),
+            ),
         )
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
         assert!(json_of(saved).await.get("custom").is_none());
 
-        let loaded = json_of(call(&app, get_uri("/consolidation")).await).await;
+        let loaded = json_of(call(&app, get_uri("/api/internal/consolidation")).await).await;
         assert_eq!(
             loaded["pipeline"]["nodes"].as_array().unwrap().len(),
             crate::policy::default_pipeline().nodes.len()
@@ -3015,21 +3364,37 @@ mod tests {
         .to_string();
         let rejected = call(
             &app,
-            with_session("PUT", "/consolidation", &cookie, &csrf, Some(invalid)),
+            with_session(
+                "PUT",
+                "/api/internal/consolidation",
+                &cookie,
+                &csrf,
+                Some(invalid),
+            ),
         )
         .await;
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
 
-        let bearer_delete = call(&app, with_token("DELETE", "/consolidation", TOKEN)).await;
+        let bearer_delete = call(
+            &app,
+            with_token("DELETE", "/api/internal/consolidation", TOKEN),
+        )
+        .await;
         assert_eq!(bearer_delete.status(), StatusCode::FORBIDDEN);
         let reset = call(
             &app,
-            with_session("DELETE", "/consolidation", &cookie, &csrf, None),
+            with_session(
+                "DELETE",
+                "/api/internal/consolidation",
+                &cookie,
+                &csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(reset.status(), StatusCode::OK);
         assert!(json_of(reset).await.get("custom").is_none());
-        let default = json_of(call(&app, get_uri("/consolidation")).await).await;
+        let default = json_of(call(&app, get_uri("/api/internal/consolidation")).await).await;
         assert_eq!(
             default["pipeline"],
             serde_json::to_value(crate::policy::default_pipeline()).unwrap(),
@@ -3045,7 +3410,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/documents",
+                    "/api/v1/documents",
                     &serde_json::json!({
                         "body": body,
                         "title": "mem2 extension settings",
@@ -3068,7 +3433,7 @@ mod tests {
         let listed = json_of(
             call(
                 &app,
-                get_uri("/documents?external_id=mem2-extension/settings"),
+                get_uri("/api/v1/documents?external_id=mem2-extension/settings"),
             )
             .await,
         )
@@ -3079,14 +3444,14 @@ mod tests {
         let other = json_of(
             call(
                 &app,
-                get_uri("/documents?external_id=mem2-extension/elsewhere"),
+                get_uri("/api/v1/documents?external_id=mem2-extension/elsewhere"),
             )
             .await,
         )
         .await;
         assert_eq!(other["documents"].as_array().unwrap().len(), 0);
 
-        let stored = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        let stored = json_of(call(&app, get_uri(&format!("/api/v1/documents/{id}"))).await).await;
         assert_eq!(stored["body"], body, "verbatim bytes must round-trip");
         assert_eq!(stored["external_id"], "mem2-extension/settings");
         assert_eq!(stored["domain"], serde_json::Value::Null);
@@ -3097,7 +3462,7 @@ mod tests {
             call(
                 &app,
                 post_json(
-                    "/documents",
+                    "/api/v1/documents",
                     &serde_json::json!({
                         "body": changed,
                         "url": "chrome-extension://abc/options.html",
@@ -3115,7 +3480,7 @@ mod tests {
         assert_eq!(second["status"], "updated");
         assert_eq!(second["matched_by"], "external_id");
 
-        let stored = json_of(call(&app, get_uri(&format!("/documents/{id}"))).await).await;
+        let stored = json_of(call(&app, get_uri(&format!("/api/v1/documents/{id}"))).await).await;
         assert_eq!(stored["body"], changed);
     }
 
@@ -3143,7 +3508,7 @@ mod tests {
             let resp = call(
                 &app,
                 post_json(
-                    "/documents",
+                    "/api/v1/documents",
                     &serde_json::json!({
                         "body": body,
                         "title": "Two memories",
@@ -3161,7 +3526,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("DELETE")
-                .uri("/documents")
+                .uri("/api/v1/documents")
                 .header("authorization", format!("Bearer {TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -3170,7 +3535,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(json_of(resp).await["deleted"], 2);
 
-        let listed = json_of(call(&app, get_uri("/documents?limit=10")).await).await;
+        let listed = json_of(call(&app, get_uri("/api/v1/documents?limit=10")).await).await;
         assert!(listed["documents"].as_array().unwrap().is_empty());
         let counts = json_of(
             call(
@@ -3184,34 +3549,6 @@ mod tests {
         )
         .await;
         assert_eq!(counts["counts"]["documents"], 0);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn requeue_reports_the_chunks_it_reset() {
-        let st = state(config(&[]), Deterministic::ok());
-        let app = router(st.clone());
-        call(
-            &app,
-            post_json(
-                "/documents",
-                &capture_body("Levain and autolyse decide the crumb of a sourdough loaf."),
-            ),
-        )
-        .await;
-
-        let resp = call(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/admin/requeue")
-                .header("authorization", format!("Bearer {TOKEN}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        // Nothing was embedded yet, so nothing was in a state worth requeuing.
-        assert_eq!(json_of(resp).await["requeued_chunks"], 0);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3271,7 +3608,7 @@ mod tests {
     }
 
     /// Search source that answers with one fixed result, or fails, so the
-    /// `/discover` route can be exercised without a network.
+    /// `/api/internal/discover` route can be exercised without a network.
     #[derive(Clone)]
     struct FakeSearch {
         fail: bool,
@@ -3308,7 +3645,7 @@ mod tests {
         state(cfg, Deterministic::ok()).with_discover(Arc::new(FakeSearch { fail }))
     }
 
-    /// Decision source that answers a fixed label set, or fails, so `/decide` can be
+    /// Decision source that answers a fixed label set, or fails, so `/api/v1/decide` can be
     /// exercised without a model.
     #[derive(Clone)]
     struct FakeDecision {
@@ -3363,7 +3700,7 @@ mod tests {
         let resp = call(
             &app,
             post_json(
-                "/discover",
+                "/api/internal/discover",
                 r#"{"query":"  brushless motors  ","max_results":3}"#,
             ),
         )
@@ -3375,7 +3712,7 @@ mod tests {
         assert_eq!(body["results"][0]["url"], "https://example.test/a");
 
         // The call is a proxy: a document listing afterwards is still empty.
-        let listed = call(&app, get_uri("/documents")).await;
+        let listed = call(&app, get_uri("/api/v1/documents")).await;
         assert_eq!(
             json_of(listed).await["documents"].as_array().unwrap().len(),
             0
@@ -3387,19 +3724,30 @@ mod tests {
         let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
         let app = router(discover_state(cfg.clone(), false));
 
-        let empty = call(&app, post_json("/discover", r#"{"query":"   "}"#)).await;
+        let empty = call(
+            &app,
+            post_json("/api/internal/discover", r#"{"query":"   "}"#),
+        )
+        .await;
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_of(empty).await["error"], "bad_request");
 
         let too_many = call(
             &app,
-            post_json("/discover", r#"{"query":"x","max_results":99}"#),
+            post_json(
+                "/api/internal/discover",
+                r#"{"query":"x","max_results":99}"#,
+            ),
         )
         .await;
         assert_eq!(too_many.status(), StatusCode::BAD_REQUEST);
 
         let broken = router(discover_state(cfg, true));
-        let failed = call(&broken, post_json("/discover", r#"{"query":"x"}"#)).await;
+        let failed = call(
+            &broken,
+            post_json("/api/internal/discover", r#"{"query":"x"}"#),
+        )
+        .await;
         assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(json_of(failed).await["error"], "upstream_error");
     }
@@ -3407,7 +3755,11 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn discover_without_a_key_is_503() {
         let app = router(discover_state(config(&[]), false));
-        let resp = call(&app, post_json("/discover", r#"{"query":"x"}"#)).await;
+        let resp = call(
+            &app,
+            post_json("/api/internal/discover", r#"{"query":"x"}"#),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -3422,7 +3774,7 @@ mod tests {
 
         let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
         let app = router(decide_state(cfg.clone(), &[("capture", "skip")], false));
-        let resp = call(&app, post_json("/decide", body)).await;
+        let resp = call(&app, post_json("/api/v1/decide", body)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let out = json_of(resp).await;
         assert_eq!(out["decision"], "skip");
@@ -3431,13 +3783,13 @@ mod tests {
         // A model failure is a degraded answer, not a 5xx: capture must keep
         // working when the proxy is down.
         let broken = router(decide_state(cfg, &[], true));
-        let out = json_of(call(&broken, post_json("/decide", body)).await).await;
+        let out = json_of(call(&broken, post_json("/api/v1/decide", body)).await).await;
         assert_eq!(out["decision"], "unsure");
         assert_eq!(out["degraded"], true);
 
         // Without a client, the route still answers and says why.
         let no_client = router(state(config(&[]), Deterministic::ok()));
-        let out = json_of(call(&no_client, post_json("/decide", body)).await).await;
+        let out = json_of(call(&no_client, post_json("/api/v1/decide", body)).await).await;
         assert_eq!(out["decision"], "unsure");
         assert_eq!(out["degraded"], true);
     }
@@ -3449,7 +3801,7 @@ mod tests {
             &[],
             false,
         ));
-        let resp = call(&app, post_json("/decide", r#"{"url":"   "}"#)).await;
+        let resp = call(&app, post_json("/api/v1/decide", r#"{"url":"   "}"#)).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_of(resp).await["error"], "bad_request");
     }
@@ -3463,7 +3815,7 @@ mod tests {
             &app,
             with_session(
                 "POST",
-                "/api/keys",
+                "/api/internal/keys",
                 &cookie,
                 &csrf,
                 Some(r#"{"name":"laptop"}"#.to_string()),
@@ -3478,8 +3830,14 @@ mod tests {
         assert_eq!(created["key"]["name"], "laptop");
 
         // The list never carries the secret, only the readable prefix.
-        let listed =
-            json_of(call(&app, with_session("GET", "/api/keys", &cookie, &csrf, None)).await).await;
+        let listed = json_of(
+            call(
+                &app,
+                with_session("GET", "/api/internal/keys", &cookie, &csrf, None),
+            )
+            .await,
+        )
+        .await;
         let keys = listed["keys"].as_array().unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0]["id"], id);
@@ -3489,9 +3847,9 @@ mod tests {
 
         // The key authenticates collectors by itself, even though static mode has
         // a different bearer token.
-        let documents = call(&app, with_token("GET", "/documents", &secret)).await;
+        let documents = call(&app, with_token("GET", "/api/v1/documents", &secret)).await;
         assert_eq!(documents.status(), StatusCode::OK);
-        let me = json_of(call(&app, with_token("GET", "/api/me", &secret)).await).await;
+        let me = json_of(call(&app, with_token("GET", "/api/v1/me", &secret)).await).await;
         assert_eq!(me["auth_mode"], "static");
         assert_eq!(me["auth"], "bearer");
         assert_eq!(me["user"]["subject"], crate::auth::DEFAULT_USER_ID);
@@ -3502,36 +3860,54 @@ mod tests {
             &app,
             Request::builder()
                 .method("POST")
-                .uri("/api/session")
+                .uri("/api/internal/session")
                 .header("authorization", format!("Bearer {secret}"))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await;
         assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
-        let keys = call(&app, with_token("GET", "/api/keys", &secret)).await;
+        let keys = call(&app, with_token("GET", "/api/internal/keys", &secret)).await;
         assert_eq!(keys.status(), StatusCode::FORBIDDEN);
 
         // Revocation is immediate: the same key is rejected on the next request.
         let revoked = call(
             &app,
-            with_session("DELETE", &format!("/api/keys/{id}"), &cookie, &csrf, None),
+            with_session(
+                "DELETE",
+                &format!("/api/internal/keys/{id}"),
+                &cookie,
+                &csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
-        let denied = call(&app, with_token("GET", "/documents", &secret)).await;
+        let denied = call(&app, with_token("GET", "/api/v1/documents", &secret)).await;
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 
         // Revoking an unknown id (or somebody else's) is a 404, not a 500.
         let missing = call(
             &app,
-            with_session("DELETE", "/api/keys/not-a-key", &cookie, &csrf, None),
+            with_session(
+                "DELETE",
+                "/api/internal/keys/not-a-key",
+                &cookie,
+                &csrf,
+                None,
+            ),
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-        let listed =
-            json_of(call(&app, with_session("GET", "/api/keys", &cookie, &csrf, None)).await).await;
+        let listed = json_of(
+            call(
+                &app,
+                with_session("GET", "/api/internal/keys", &cookie, &csrf, None),
+            )
+            .await,
+        )
+        .await;
         assert!(listed["keys"][0]["revoked_at"].is_string());
         assert!(listed["keys"][0]["last_used_at"].is_string());
     }
@@ -3568,10 +3944,14 @@ mod tests {
         let missing_asset = call(&app, get_uri("/_app/nope.js")).await;
         assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
 
-        let over = call(&app, get_uri("/search?q=motor&mode=text&limit=99999")).await;
+        let over = call(
+            &app,
+            get_uri("/api/v1/search?q=motor&mode=text&limit=99999"),
+        )
+        .await;
         assert_eq!(over.status(), StatusCode::BAD_REQUEST);
 
-        let bad_mode = call(&app, get_uri("/search?q=motor&mode=fuzzy")).await;
+        let bad_mode = call(&app, get_uri("/api/v1/search?q=motor&mode=fuzzy")).await;
         assert_eq!(bad_mode.status(), StatusCode::BAD_REQUEST);
     }
 
@@ -3634,7 +4014,7 @@ mod tests {
             &app,
             Request::builder()
                 .method("OPTIONS")
-                .uri("/documents")
+                .uri("/api/v1/documents")
                 .header("origin", "https://app.example.test")
                 .header("access-control-request-method", "POST")
                 .header(
@@ -3693,7 +4073,7 @@ mod tests {
         let resp = call(
             &app,
             Request::builder()
-                .uri("/openapi.json")
+                .uri("/api/v1/openapi.json")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -3701,17 +4081,40 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let spec = json_of(resp).await;
         assert_eq!(spec["info"]["title"], "mem2 API");
-        // Every authed route family is present; the SPA shell is not an operation.
+        // Public and internal surfaces, plus the unversioned health probe.
+        // The SPA shell is not an operation.
         for path in [
-            "/documents",
-            "/search",
-            "/consolidation",
-            "/api/keys",
+            "/api/v1/documents",
+            "/api/v1/search",
+            "/api/v1/decide",
+            "/api/v1/me",
+            "/api/internal/documents",
+            "/api/internal/session",
+            "/api/internal/consolidation",
+            "/api/internal/discover",
             "/health",
         ] {
             assert!(spec["paths"].get(path).is_some(), "missing {path}");
         }
         assert!(spec["paths"].get("/").is_none());
+        // Every documented path is versioned public, versioned-with-v1
+        // internal, or the health probe — nothing else leaks into the spec.
+        for path in spec["paths"].as_object().unwrap().keys() {
+            assert!(
+                path == "/health"
+                    || path.starts_with("/api/v1/")
+                    || path.starts_with("/api/internal/"),
+                "undocumented-surface path in the spec: {path}"
+            );
+        }
+        // The internal routes are documented as first-party, versioned with
+        // `info.version` — the note travels with the spec itself.
+        assert!(
+            spec["info"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("/api/internal/*")),
+            "internal-versioning note missing from the spec description"
+        );
         let schemes = spec["components"]["securitySchemes"].as_object().unwrap();
         for scheme in ["bearerAuth", "sessionCookie", "csrfToken", "forwardAuth"] {
             assert!(schemes.contains_key(scheme), "missing scheme {scheme}");
@@ -3726,8 +4129,8 @@ mod tests {
             .collect();
         assert_eq!(kinds.len(), 12, "{kinds:?}");
         assert!(kinds.contains(&"domain") && kinds.contains(&"settle"));
-        // Sessions: bearer is one alternative, never the only way in.
-        let create = &spec["paths"]["/api/session"]["post"]["security"];
+        // Public create: bearer is one alternative, never the only way in.
+        let create = &spec["paths"]["/api/v1/documents"]["post"]["security"];
         assert!(create.to_string().contains("bearerAuth"), "{create}");
     }
 }

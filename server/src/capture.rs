@@ -16,9 +16,11 @@
 //! 3. `body_hash` — with no key, the same text twice is one memory
 //!    (content-addressed). A changed body becomes a new document.
 //!
-//! `url` is provenance only. It never decides where a write lands; participating
-//! clients send their own canonical URL as `external_id` when they want page
-//! identity.
+//! `url` is provenance only. It never decides where a write lands; clients
+//! send their own canonical URL as `external_id` when they want page
+//! identity. The one exception lives in the HTTP layer, not here: the
+//! internal create handler derives that key from the canonical URL before
+//! calling [`prepare`], so first-party clients send no key of their own.
 
 use crate::chunk::{self, Chunk};
 use crate::config::Config;

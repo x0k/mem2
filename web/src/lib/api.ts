@@ -2,7 +2,7 @@ import { m } from "#lib/paraglide/messages.js";
 
 import type { Health } from "./types";
 
-const SESSION_PATH = "/api/session";
+const SESSION_PATH = "/api/internal/session";
 
 interface SessionResponse {
   csrf_token: string;

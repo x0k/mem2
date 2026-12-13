@@ -104,8 +104,8 @@ impl Mode {
     }
 }
 
-/// The wire form of the filter fields, shared by `/search` and `/documents` so
-/// both accept the same `?domain=`, `?since=`, … names.
+/// The wire form of the filter fields, shared by the search and
+/// document-list routes so both accept the same `?domain=`, `?since=`, … names.
 #[derive(ToSchema, Debug, Clone, Default, Serialize)]
 pub struct FilterQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,8 +131,7 @@ pub struct FilterQuery {
     pub category: Vec<String>,
 }
 
-/// The wire form: the same fields arrive as a query string (`GET /search`) or as a
-/// JSON body (`POST /search`).
+/// The wire form: the same fields arrive as a query string or as a JSON body.
 #[derive(ToSchema, Debug, Clone, Default, Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]

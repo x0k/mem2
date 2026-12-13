@@ -78,7 +78,7 @@ keys, backup, and troubleshooting. Preview it with
 `pnpm --filter mem2-docs run dev`.
 
 For building a client, your running instance serves its own API reference at
-`/openapi.json`.
+`/api/v1/openapi.json`.
 
 ## License
 

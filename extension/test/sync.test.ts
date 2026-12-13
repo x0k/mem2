@@ -116,7 +116,7 @@ describe("server sync", () => {
     await pushSettingsBackup();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://mem2.test/documents");
+    expect(calls[0].url).toBe("https://mem2.test/api/v1/documents");
     const body = JSON.parse(calls[0].bodyText);
     expect(body.external_id).toBe(SETTINGS_EXTERNAL_ID);
     expect(body.processing).toBe("verbatim");
@@ -143,7 +143,7 @@ describe("server sync", () => {
     const data = await pullSettingsBackup();
 
     expect(calls[0]).toContain(`external_id=${encodeURIComponent(SETTINGS_EXTERNAL_ID)}`);
-    expect(calls[1]).toBe("https://mem2.test/documents/doc-1");
+    expect(calls[1]).toBe("https://mem2.test/api/v1/documents/doc-1");
     expect(settingsBackupFrom(data).settings.serverUrl).toBe("https://mem2.test");
   });
 

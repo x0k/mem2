@@ -9,7 +9,7 @@ Anything that can send JSON can capture to mem2. You only need an API key
 ## Save a memory
 
 ```sh
-curl -X POST http://127.0.0.1:8799/documents \
+curl -X POST http://127.0.0.1:8799/api/v1/documents \
   -H "authorization: Bearer $MEM2_API_KEY" \
   -H 'content-type: application/json' \
   -d '{"title":"Brushless commutation",
@@ -28,7 +28,7 @@ about where the text came from; mem2 never fetches it.
 
 ```sh
 curl -H "authorization: Bearer $MEM2_API_KEY" \
-  'http://127.0.0.1:8799/search?q=how+does+the+controller+switch+windings'
+  'http://127.0.0.1:8799/api/v1/search?q=how+does+the+controller+switch+windings'
 ```
 
 The default search combines exact words and meaning. Add `&mode=text` or
@@ -38,7 +38,10 @@ The default search combines exact words and meaning. Add `&mode=text` or
 ## The full reference
 
 Your own mem2 serves a complete, always-up-to-date API reference at
-`/openapi.json` (for example, `http://127.0.0.1:8799/openapi.json`). If you
+`/api/v1/openapi.json` (for example, `http://127.0.0.1:8799/api/v1/openapi.json`).
+It also documents the first-party `/api/internal/*` routes, versioned together
+with v1 — those are for mem2's own apps, not a public contract, so build on
+`/api/v1/*` only. If you
 are building a client, start there rather than from these pages — it is
 generated from the running server, so it cannot drift from what your
 instance actually does.

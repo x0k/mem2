@@ -371,7 +371,7 @@
         "type": "object"
       },
       "CreateKeyRequest": {
-        "description": "`POST /api/keys` body. The name is required, at most 100 characters.",
+        "description": "`POST /api/internal/keys` body. The name is required, at most 100 characters.",
         "properties": {
           "name": {
             "maxLength": 100,
@@ -518,7 +518,7 @@
         "type": "object"
       },
       "DiscoverRequest": {
-        "description": "`POST /discover` body. `max_results` defaults to 5 and caps at 20.",
+        "description": "`POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.",
         "properties": {
           "max_results": {
             "format": "int32",
@@ -536,7 +536,7 @@
         "type": "object"
       },
       "DiscoverResponse": {
-        "description": "The response body of `POST /discover`.",
+        "description": "The response body of the discover route.",
         "properties": {
           "query": {
             "type": "string"
@@ -826,7 +826,7 @@
         "description": "The start of a review. No condition, no outputs beyond `out`."
       },
       "FilterQuery": {
-        "description": "The wire form of the filter fields, shared by `/search` and `/documents` so\nboth accept the same `?domain=`, `?since=`, … names.",
+        "description": "The wire form of the filter fields, shared by the search and\ndocument-list routes so both accept the same `?domain=`, `?since=`, … names.",
         "properties": {
           "category": {
             "description": "Assigned categories as `kind:label` entries (`topic:technology`,\n`durability:ephemeral`, …). Repeatable in a query string\n(`?category=…&category=…`), an array in JSON, or comma-separated in one\nentry. Faceted: OR within a kind, AND across kinds.",
@@ -1118,7 +1118,7 @@
         "type": "string"
       },
       "MeResponse": {
-        "description": "`GET /api/me` — the identity behind the current credential.",
+        "description": "`GET /api/v1/me` — the identity behind the current credential.",
         "properties": {
           "auth": {
             "description": "`bearer`, `session` or `forward-auth`.",
@@ -1552,7 +1552,7 @@
         "type": "string"
       },
       "PutConsolidationRequest": {
-        "description": "`PUT /consolidation` body.",
+        "description": "`PUT /api/internal/consolidation` body.",
         "properties": {
           "pipeline": {
             "$ref": "#/components/schemas/Pipeline"
@@ -1628,18 +1628,6 @@
         ],
         "description": "Terminal: delete the document entirely (row, chunks, vectors, gist)."
       },
-      "RequeueResponse": {
-        "properties": {
-          "requeued_chunks": {
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "requeued_chunks"
-        ],
-        "type": "object"
-      },
       "ResetReviewsResponse": {
         "properties": {
           "reset": {
@@ -1691,7 +1679,7 @@
             "type": "object"
           }
         ],
-        "description": "The wire form: the same fields arrive as a query string (`GET /search`) or as a\nJSON body (`POST /search`)."
+        "description": "The wire form: the same fields arrive as a query string or as a JSON body."
       },
       "SearchResponse": {
         "properties": {
@@ -1754,7 +1742,7 @@
         "type": "object"
       },
       "SessionResponse": {
-        "description": "`POST`/`GET /api/session` — a browser session's CSRF token and expiry. The\nsession id itself travels only in the `Set-Cookie` header.",
+        "description": "`POST`/`GET /api/internal/session` — a browser session's CSRF token and expiry.\nThe session id itself travels only in the `Set-Cookie` header.",
         "properties": {
           "csrf_token": {
             "type": "string"
@@ -1862,24 +1850,24 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "description": "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted at `POST /api/keys` (any mode, checked per request so revocation is immediate)",
+        "description": "`Authorization: Bearer …` — `MEM2_TOKEN` in static mode, an OIDC JWT in oidc mode, or a `mem2_…` API key minted from a browser session (any mode, checked per request so revocation is immediate)",
         "scheme": "bearer",
         "type": "http"
       },
       "csrfToken": {
-        "description": "CSRF token returned by `POST`/`GET /api/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
+        "description": "CSRF token returned by `POST`/`GET /api/internal/session`; its SHA-256 is stored in the session row. Required on every unsafe request authenticated by the session cookie",
         "in": "header",
         "name": "X-Mem2-CSRF",
         "type": "apiKey"
       },
       "forwardAuth": {
-        "description": "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/session`",
+        "description": "Identity asserted by a trusted reverse proxy (forward-auth mode, trusted peers only). Unsafe requests still need a session: bootstrap one via `POST /api/internal/session`",
         "in": "header",
         "name": "Remote-User",
         "type": "apiKey"
       },
       "sessionCookie": {
-        "description": "Server-side browser session from `POST /api/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
+        "description": "Server-side browser session from `POST /api/internal/session` (`HttpOnly; Secure; SameSite=Strict`). Unsafe requests must also send the `csrfToken` header; bearer requests are CSRF-exempt",
         "in": "cookie",
         "name": "__Host-mem2_session",
         "type": "apiKey"
@@ -1887,7 +1875,7 @@
     }
   },
   "info": {
-    "description": "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /documents`; the server never fetches URLs. Every route except `/health` and `/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status.",
+    "description": "A private, searchable second memory for the pages you read and the videos you watch. Capture is opt-in: clients extract text at the edge and `POST /api/v1/documents`; the server never fetches URLs. Document identity is explicit: an idempotency key, then `external_id`, then the body hash — `url` is provenance only and never merges documents. Every route except `/health` and `/api/v1/openapi.json` requires authentication (see the security schemes). Every failure answers the same shape: `{\"error\": \"<code>\", \"message\": \"<text>\"}` with a 4xx/5xx status. The `/api/internal/*` operations documented here are first-party only: they carry no version segment of their own, but they are versioned together with the version named in `info.version` and ship in lockstep with the bundled clients. They are not a public contract and may change in any release — build on `/api/v1/*` instead.",
     "license": {
       "identifier": "MIT",
       "name": "MIT"
@@ -1897,459 +1885,7 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/admin/requeue": {
-      "post": {
-        "operationId": "requeue",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RequeueResponse"
-                }
-              }
-            },
-            "description": "Chunks that were not pending are queued for embedding again"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Session request without a valid `X-Mem2-CSRF` header"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "csrfToken": [],
-            "sessionCookie": []
-          }
-        ],
-        "tags": [
-          "admin"
-        ]
-      }
-    },
-    "/api/keys": {
-      "get": {
-        "operationId": "list_keys",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ListKeysResponse"
-                }
-              }
-            },
-            "description": "The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Not a browser session"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`GET /api/keys` — list the caller's keys, never their secrets.",
-        "tags": [
-          "api-keys"
-        ]
-      },
-      "post": {
-        "operationId": "create_key",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateKeyRequest"
-              }
-            }
-          },
-          "description": "An absent/empty body is treated as an empty name and rejected",
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NewApiKey"
-                }
-              }
-            },
-            "description": "Minted key; `secret` is the only copy — the database stores its hash and a short prefix"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Name missing, over 100 characters, or containing control characters"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
-          }
-        },
-        "security": [
-          {
-            "csrfToken": [],
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`POST /api/keys` — mint one key. The `secret` field is the only copy.",
-        "tags": [
-          "api-keys"
-        ]
-      }
-    },
-    "/api/keys/{id}": {
-      "delete": {
-        "operationId": "revoke_key",
-        "parameters": [
-          {
-            "description": "API key id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Revoked; takes effect on the next request using it"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "No such key"
-          }
-        },
-        "security": [
-          {
-            "csrfToken": [],
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`DELETE /api/keys/{id}` — revoke one of the caller's keys.",
-        "tags": [
-          "api-keys"
-        ]
-      }
-    },
-    "/api/me": {
-      "get": {
-        "operationId": "me",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MeResponse"
-                }
-              }
-            },
-            "description": "The identity behind the current bearer token, session cookie or proxy header, and how it authenticated"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Forbidden"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "sessionCookie": []
-          },
-          {
-            "forwardAuth": []
-          }
-        ],
-        "summary": "`GET /api/me` — the identity behind the current bearer token, session cookie\nor proxy header.",
-        "tags": [
-          "account"
-        ]
-      }
-    },
-    "/api/session": {
-      "delete": {
-        "operationId": "delete_session",
-        "responses": {
-          "204": {
-            "description": "Session deleted and cookie cleared (idempotent)",
-            "headers": {
-              "set-cookie": {
-                "description": "`__Host-mem2_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`DELETE /api/session` — delete the server-side session and clear the cookie.\nIdempotent: clearing an absent or expired session is not an error.",
-        "tags": [
-          "session"
-        ]
-      },
-      "get": {
-        "operationId": "get_session",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionResponse"
-                }
-              }
-            },
-            "description": "Fresh CSRF token for the existing session (the previous token stops working)"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "No, invalid or expired session"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Could not refresh the session"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`GET /api/session` — refresh the CSRF token for an existing session. The\nplaintext token exists only in this response; the row keeps its hash.",
-        "tags": [
-          "session"
-        ]
-      },
-      "post": {
-        "operationId": "create_session",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionResponse"
-                }
-              }
-            },
-            "description": "Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here",
-            "headers": {
-              "set-cookie": {
-                "description": "`__Host-mem2_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/`",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Could not resolve the user or create the session"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "forwardAuth": []
-          }
-        ],
-        "summary": "`POST /api/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT\nor a forward-auth identity) into an opaque server-side session. API keys are\ndeliberately not accepted here: they are for collectors, not for creating a\nbrowser session.",
-        "tags": [
-          "session"
-        ]
-      }
-    },
-    "/categories": {
-      "get": {
-        "operationId": "list_categories",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CategoriesResponse"
-                }
-              }
-            },
-            "description": "Used category labels with document counts; unused labels are absent"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Forbidden"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "sessionCookie": []
-          },
-          {
-            "forwardAuth": []
-          }
-        ],
-        "summary": "`GET /categories` — the caller's used category labels with document\ncounts, for the search filter's pill row. Unused labels are absent.",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
-    "/consolidation": {
+    "/api/internal/consolidation": {
       "delete": {
         "operationId": "reset_consolidation",
         "responses": {
@@ -2390,7 +1926,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "`DELETE /consolidation` — write the built-in default back over the stored\ngraph and return it. The row always exists; reset replaces its contents.",
+        "summary": "`DELETE /api/internal/consolidation` — write the built-in default back over the stored\ngraph and return it. The row always exists; reset replaces its contents.",
         "tags": [
           "consolidation"
         ]
@@ -2440,7 +1976,7 @@
             "forwardAuth": []
           }
         ],
-        "summary": "`GET /consolidation` — the caller's retention graph. Every user has a\nstored row, seeded with the built-in default at creation.",
+        "summary": "`GET /api/internal/consolidation` — the caller's retention graph. Every user has a\nstored row, seeded with the built-in default at creation.",
         "tags": [
           "consolidation"
         ]
@@ -2505,13 +2041,13 @@
             "sessionCookie": []
           }
         ],
-        "summary": "`PUT /consolidation` — replace the graph. The server is the authority on what\nthe worker can evaluate, so validation happens here even though the editor\nmirrors it.",
+        "summary": "`PUT /api/internal/consolidation` — replace the graph. The server is the authority on what\nthe worker can evaluate, so validation happens here even though the editor\nmirrors it.",
         "tags": [
           "consolidation"
         ]
       }
     },
-    "/consolidation/reset-reviews": {
+    "/api/internal/consolidation/reset-reviews": {
       "post": {
         "operationId": "reset_deferred_reviews",
         "responses": {
@@ -2552,83 +2088,13 @@
             "sessionCookie": []
           }
         ],
-        "summary": "`POST /consolidation/reset-reviews` — make every deferred review of the\ncaller due now (`consolidate_after` in the future becomes now), so the\nworker picks them up on its next pass instead of waiting out the defer.\nSettled documents stay settled. Returns `{\"reset\": n}`.",
+        "summary": "`POST /api/internal/consolidation/reset-reviews` — make every deferred review of the\ncaller due now (`consolidate_after` in the future becomes now), so the\nworker picks them up on its next pass instead of waiting out the defer.\nSettled documents stay settled. Returns `{\"reset\": n}`.",
         "tags": [
           "consolidation"
         ]
       }
     },
-    "/decide": {
-      "post": {
-        "operationId": "decide_route",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DecideRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DecideResponse"
-                }
-              }
-            },
-            "description": "One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing/non-http(s) `url`, overlong fields, or invalid body"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Session request without a valid `X-Mem2-CSRF` header"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "csrfToken": [],
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`POST /decide` answers one capture question. It is intentionally not a\ngeneral-purpose classifier: the request shape is the extension's candidate\nsummary, and the response is a closed label set.",
-        "tags": [
-          "discovery"
-        ]
-      }
-    },
-    "/discover": {
+    "/api/internal/discover": {
       "post": {
         "description": "The upstream is not keyed by document, so there is no cache and no write. The\nquery and the result text deliberately never reach `tracing`: the request line\n(POST body) is not logged, and the failure mapper only reports the status.",
         "operationId": "discover_route",
@@ -2723,13 +2189,549 @@
             "sessionCookie": []
           }
         ],
-        "summary": "`POST /discover` — proxy one web-search call, persist nothing.",
+        "summary": "`POST /api/internal/discover` — proxy one web-search call, persist nothing.",
         "tags": [
           "discovery"
         ]
       }
     },
-    "/documents": {
+    "/api/internal/documents": {
+      "post": {
+        "operationId": "create_document_internal",
+        "parameters": [
+          {
+            "description": "Retry key (at most 200 chars). Takes precedence over the body's `idempotency_key`; a replay answers with the original response and status code",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureInput"
+              }
+            }
+          },
+          "description": "Like the public create, plus server-side derivation: a prose capture with a URL but no `external_id` is keyed by the canonical URL",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResult"
+                }
+              }
+            },
+            "description": "Duplicate, in-place refresh under the same `external_id`, or idempotent replay; `matched_by` says which"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResult"
+                }
+              }
+            },
+            "description": "A new document was created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Empty or invalid JSON body, unknown `processing`/`source_type`, verbatim without `external_id`, or `quality.link_density` outside 0–1"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Body over the configured `MEM2_MAX_BODY_BYTES` limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Capture failed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/internal/documents` — the first-party create route. Identical to\nthe public create except for one step, done here in the handler wrapper\n(never in `capture::prepare`, so the public semantics stay unchanged):\na prose capture carrying a URL but no `external_id` derives its identity\nfrom the canonical URL, via the shared `urlcanon` crate. First-party\nclients (`web`, collector GUI, Android) therefore send no key and keep\nno canonicaliser of their own.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/internal/keys": {
+      "get": {
+        "operationId": "list_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListKeysResponse"
+                }
+              }
+            },
+            "description": "The caller's keys, never their secrets. Session-only: a leaked collector key cannot list keys"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`GET /api/internal/keys` — list the caller's keys, never their secrets.\nSession-only: a leaked collector key cannot list keys.",
+        "tags": [
+          "api-keys"
+        ]
+      },
+      "post": {
+        "operationId": "create_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKeyRequest"
+              }
+            }
+          },
+          "description": "An absent/empty body is treated as an empty name and rejected",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewApiKey"
+                }
+              }
+            },
+            "description": "Minted key; `secret` is the only copy — the database stores its hash and a short prefix"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Name missing, over 100 characters, or containing control characters"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/internal/keys` — mint one key. The `secret` field is the only copy.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/api/internal/keys/{id}": {
+      "delete": {
+        "operationId": "revoke_key",
+        "parameters": [
+          {
+            "description": "API key id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked; takes effect on the next request using it"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not a browser session, or session without a valid `X-Mem2-CSRF` header"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No such key"
+          }
+        },
+        "security": [
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /api/internal/keys/{id}` — revoke one of the caller's keys.",
+        "tags": [
+          "api-keys"
+        ]
+      }
+    },
+    "/api/internal/session": {
+      "delete": {
+        "operationId": "delete_session",
+        "responses": {
+          "204": {
+            "description": "Session deleted and cookie cleared (idempotent)",
+            "headers": {
+              "set-cookie": {
+                "description": "`__Host-mem2_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`DELETE /api/internal/session` — delete the server-side session and clear the cookie.\nIdempotent: clearing an absent or expired session is not an error.",
+        "tags": [
+          "session"
+        ]
+      },
+      "get": {
+        "operationId": "get_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Fresh CSRF token for the existing session (the previous token stops working)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No, invalid or expired session"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Could not refresh the session"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`GET /api/internal/session` — refresh the CSRF token for an existing session. The\nplaintext token exists only in this response; the row keeps its hash.",
+        "tags": [
+          "session"
+        ]
+      },
+      "post": {
+        "operationId": "create_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Session created; the session id is set as an HttpOnly `__Host-mem2_session` cookie and the CSRF token returned in the body. An existing session is rotated. API keys are rejected here",
+            "headers": {
+              "set-cookie": {
+                "description": "`__Host-mem2_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Could not resolve the user or create the session"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`POST /api/internal/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT\nor a forward-auth identity) into an opaque server-side session. API keys are\ndeliberately not accepted here: they are for collectors, not for creating a\nbrowser session.",
+        "tags": [
+          "session"
+        ]
+      }
+    },
+    "/api/v1/categories": {
+      "get": {
+        "operationId": "list_categories",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesResponse"
+                }
+              }
+            },
+            "description": "Used category labels with document counts; unused labels are absent"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /api/v1/categories` — the caller's used category labels with document\ncounts, for the search filter's pill row. Unused labels are absent.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/decide": {
+      "post": {
+        "operationId": "decide_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecideResponse"
+                }
+              }
+            },
+            "description": "One closed label (`keep`, `skip` or `unsure`); `degraded` means no model answer was available and the local policy wins"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing/non-http(s) `url`, overlong fields, or invalid body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/v1/decide` answers one capture question. It is intentionally\nnot a general-purpose classifier: the request shape is the extension's\ncandidate summary, and the response is a closed label set.",
+        "tags": [
+          "discovery"
+        ]
+      }
+    },
+    "/api/v1/documents": {
       "delete": {
         "operationId": "delete_all_documents",
         "responses": {
@@ -2773,7 +2775,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "`DELETE /documents` — the caller's whole archive. Other users are untouched.",
+        "summary": "`DELETE /api/v1/documents` — the caller's whole archive. Other users are untouched.",
         "tags": [
           "documents"
         ]
@@ -3037,13 +3039,13 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Stores one document: the create half of `/documents`.",
+        "summary": "Stores one document: the create half of `/api/v1/documents`.",
         "tags": [
           "documents"
         ]
       }
     },
-    "/documents/{id}": {
+    "/api/v1/documents/{id}": {
       "delete": {
         "operationId": "delete_document",
         "parameters": [
@@ -3176,7 +3178,7 @@
         ]
       }
     },
-    "/documents/{id}/related": {
+    "/api/v1/documents/{id}/related": {
       "get": {
         "operationId": "get_related_documents",
         "parameters": [
@@ -3254,33 +3256,65 @@
             "forwardAuth": []
           }
         ],
-        "summary": "`GET /documents/{id}/related?limit=5` — the caller's documents closest to\nthis one by chunk embedding, closest first (see [`search::related`]).\nHits carry the closest chunk's distance and preview, like a semantic\nsearch over the document itself. A document with no embedded chunks\n(verbatim, `stub`, still embedding) relates to nothing and answers with\nan empty list; a missing document is a 404, exactly as `GET\n/documents/{id}` answers.",
+        "summary": "`GET /api/v1/documents/{id}/related?limit=5` — the caller's documents closest to\nthis one by chunk embedding, closest first (see [`search::related`]).\nHits carry the closest chunk's distance and preview, like a semantic\nsearch over the document itself. A document with no embedded chunks\n(verbatim, `stub`, still embedding) relates to nothing and answers with\nan empty list; a missing document is a 404, exactly as `GET\n/api/v1/documents/{id}` answers.",
         "tags": [
           "documents"
         ]
       }
     },
-    "/health": {
+    "/api/v1/me": {
       "get": {
-        "operationId": "health",
+        "operationId": "me",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthResponse"
+                  "$ref": "#/components/schemas/MeResponse"
                 }
               }
             },
-            "description": "Service status, version, auth mode and document/chunk counts"
+            "description": "The identity behind the current bearer token, session cookie or proxy header, and how it authenticated"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "forwardAuth": []
+          }
+        ],
+        "summary": "`GET /api/v1/me` — the identity behind the current bearer token, session\ncookie or proxy header.",
         "tags": [
-          "system"
+          "account"
         ]
       }
     },
-    "/openapi.json": {
+    "/api/v1/openapi.json": {
       "get": {
         "operationId": "openapi_json",
         "responses": {
@@ -3293,7 +3327,7 @@
         ]
       }
     },
-    "/search": {
+    "/api/v1/search": {
       "get": {
         "operationId": "search_get",
         "parameters": [
@@ -3480,7 +3514,7 @@
             "forwardAuth": []
           }
         ],
-        "summary": "`GET /search?q=...&mode=hybrid` is the everyday path; POST takes the same\nfields as JSON in the body (query string still fills in anything the body omits).",
+        "summary": "`GET /api/v1/search?q=...&mode=hybrid` is the everyday path; POST takes the same\nfields as JSON in the body (query string still fills in anything the body omits).",
         "tags": [
           "search"
         ]
@@ -3683,6 +3717,26 @@
           "search"
         ]
       }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Service status, version, auth mode and document/chunk counts"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
     }
   },
   "tags": [
@@ -3717,10 +3771,6 @@
     {
       "description": "The identity behind the current credential",
       "name": "account"
-    },
-    {
-      "description": "Operator actions on the caller's own chunks",
-      "name": "admin"
     }
   ]
 }

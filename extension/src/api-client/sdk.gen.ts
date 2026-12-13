@@ -5,6 +5,9 @@ import { client } from "./client.gen";
 import type {
   CreateDocumentData,
   CreateDocumentErrors,
+  CreateDocumentInternalData,
+  CreateDocumentInternalErrors,
+  CreateDocumentInternalResponses,
   CreateDocumentResponses,
   CreateKeyData,
   CreateKeyErrors,
@@ -57,9 +60,6 @@ import type {
   PutConsolidationData,
   PutConsolidationErrors,
   PutConsolidationResponses,
-  RequeueData,
-  RequeueErrors,
-  RequeueResponses,
   ResetConsolidationData,
   ResetConsolidationErrors,
   ResetConsolidationResponses,
@@ -95,183 +95,8 @@ export type Options<
   meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
 
-export const requeue = <ThrowOnError extends boolean = false>(
-  options?: Options<RequeueData, ThrowOnError>,
-): RequestResult<RequeueResponses, RequeueErrors, ThrowOnError> =>
-  (options?.client ?? client).post<RequeueResponses, RequeueErrors, ThrowOnError>({
-    security: [
-      { scheme: "bearer", type: "http" },
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/admin/requeue",
-    ...options,
-  });
-
 /**
- * `GET /api/keys` — list the caller's keys, never their secrets.
- */
-export const listKeys = <ThrowOnError extends boolean = false>(
-  options?: Options<ListKeysData, ThrowOnError>,
-): RequestResult<ListKeysResponses, ListKeysErrors, ThrowOnError> =>
-  (options?.client ?? client).get<ListKeysResponses, ListKeysErrors, ThrowOnError>({
-    security: [
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/keys",
-    ...options,
-  });
-
-/**
- * `POST /api/keys` — mint one key. The `secret` field is the only copy.
- */
-export const createKey = <ThrowOnError extends boolean = false>(
-  options: Options<CreateKeyData, ThrowOnError>,
-): RequestResult<CreateKeyResponses, CreateKeyErrors, ThrowOnError> =>
-  (options.client ?? client).post<CreateKeyResponses, CreateKeyErrors, ThrowOnError>({
-    security: [
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/keys",
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...options.headers,
-    },
-  });
-
-/**
- * `DELETE /api/keys/{id}` — revoke one of the caller's keys.
- */
-export const revokeKey = <ThrowOnError extends boolean = false>(
-  options: Options<RevokeKeyData, ThrowOnError>,
-): RequestResult<RevokeKeyResponses, RevokeKeyErrors, ThrowOnError> =>
-  (options.client ?? client).delete<RevokeKeyResponses, RevokeKeyErrors, ThrowOnError>({
-    security: [
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/keys/{id}",
-    ...options,
-  });
-
-/**
- * `GET /api/me` — the identity behind the current bearer token, session cookie
- * or proxy header.
- */
-export const me = <ThrowOnError extends boolean = false>(
-  options?: Options<MeData, ThrowOnError>,
-): RequestResult<MeResponses, MeErrors, ThrowOnError> =>
-  (options?.client ?? client).get<MeResponses, MeErrors, ThrowOnError>({
-    security: [
-      { scheme: "bearer", type: "http" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-      { name: "Remote-User", type: "apiKey" },
-    ],
-    url: "/api/me",
-    ...options,
-  });
-
-/**
- * `DELETE /api/session` — delete the server-side session and clear the cookie.
- * Idempotent: clearing an absent or expired session is not an error.
- */
-export const deleteSession = <ThrowOnError extends boolean = false>(
-  options?: Options<DeleteSessionData, ThrowOnError>,
-): RequestResult<DeleteSessionResponses, unknown, ThrowOnError> =>
-  (options?.client ?? client).delete<DeleteSessionResponses, unknown, ThrowOnError>({
-    security: [
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/session",
-    ...options,
-  });
-
-/**
- * `GET /api/session` — refresh the CSRF token for an existing session. The
- * plaintext token exists only in this response; the row keeps its hash.
- */
-export const getSession = <ThrowOnError extends boolean = false>(
-  options?: Options<GetSessionData, ThrowOnError>,
-): RequestResult<GetSessionResponses, GetSessionErrors, ThrowOnError> =>
-  (options?.client ?? client).get<GetSessionResponses, GetSessionErrors, ThrowOnError>({
-    security: [
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/session",
-    ...options,
-  });
-
-/**
- * `POST /api/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT
- * or a forward-auth identity) into an opaque server-side session. API keys are
- * deliberately not accepted here: they are for collectors, not for creating a
- * browser session.
- */
-export const createSession = <ThrowOnError extends boolean = false>(
-  options?: Options<CreateSessionData, ThrowOnError>,
-): RequestResult<CreateSessionResponses, CreateSessionErrors, ThrowOnError> =>
-  (options?.client ?? client).post<CreateSessionResponses, CreateSessionErrors, ThrowOnError>({
-    security: [
-      { scheme: "bearer", type: "http" },
-      { name: "Remote-User", type: "apiKey" },
-    ],
-    url: "/api/session",
-    ...options,
-  });
-
-/**
- * `GET /categories` — the caller's used category labels with document
- * counts, for the search filter's pill row. Unused labels are absent.
- */
-export const listCategories = <ThrowOnError extends boolean = false>(
-  options?: Options<ListCategoriesData, ThrowOnError>,
-): RequestResult<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError> =>
-  (options?.client ?? client).get<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError>({
-    security: [
-      { scheme: "bearer", type: "http" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-      { name: "Remote-User", type: "apiKey" },
-    ],
-    url: "/categories",
-    ...options,
-  });
-
-/**
- * `DELETE /consolidation` — write the built-in default back over the stored
+ * `DELETE /api/internal/consolidation` — write the built-in default back over the stored
  * graph and return it. The row always exists; reset replaces its contents.
  */
 export const resetConsolidation = <ThrowOnError extends boolean = false>(
@@ -290,12 +115,12 @@ export const resetConsolidation = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/consolidation",
+    url: "/api/internal/consolidation",
     ...options,
   });
 
 /**
- * `GET /consolidation` — the caller's retention graph. Every user has a
+ * `GET /api/internal/consolidation` — the caller's retention graph. Every user has a
  * stored row, seeded with the built-in default at creation.
  */
 export const getConsolidation = <ThrowOnError extends boolean = false>(
@@ -311,12 +136,12 @@ export const getConsolidation = <ThrowOnError extends boolean = false>(
       },
       { name: "Remote-User", type: "apiKey" },
     ],
-    url: "/consolidation",
+    url: "/api/internal/consolidation",
     ...options,
   });
 
 /**
- * `PUT /consolidation` — replace the graph. The server is the authority on what
+ * `PUT /api/internal/consolidation` — replace the graph. The server is the authority on what
  * the worker can evaluate, so validation happens here even though the editor
  * mirrors it.
  */
@@ -332,7 +157,7 @@ export const putConsolidation = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/consolidation",
+    url: "/api/internal/consolidation",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -341,7 +166,7 @@ export const putConsolidation = <ThrowOnError extends boolean = false>(
   });
 
 /**
- * `POST /consolidation/reset-reviews` — make every deferred review of the
+ * `POST /api/internal/consolidation/reset-reviews` — make every deferred review of the
  * caller due now (`consolidate_after` in the future becomes now), so the
  * worker picks them up on its next pass instead of waiting out the defer.
  * Settled documents stay settled. Returns `{"reset": n}`.
@@ -362,38 +187,12 @@ export const resetDeferredReviews = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/consolidation/reset-reviews",
+    url: "/api/internal/consolidation/reset-reviews",
     ...options,
   });
 
 /**
- * `POST /decide` answers one capture question. It is intentionally not a
- * general-purpose classifier: the request shape is the extension's candidate
- * summary, and the response is a closed label set.
- */
-export const decideRoute = <ThrowOnError extends boolean = false>(
-  options: Options<DecideRouteData, ThrowOnError>,
-): RequestResult<DecideRouteResponses, DecideRouteErrors, ThrowOnError> =>
-  (options.client ?? client).post<DecideRouteResponses, DecideRouteErrors, ThrowOnError>({
-    security: [
-      { scheme: "bearer", type: "http" },
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/decide",
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...options.headers,
-    },
-  });
-
-/**
- * `POST /discover` — proxy one web-search call, persist nothing.
+ * `POST /api/internal/discover` — proxy one web-search call, persist nothing.
  *
  * The upstream is not keyed by document, so there is no cache and no write. The
  * query and the result text deliberately never reach `tracing`: the request line
@@ -412,7 +211,7 @@ export const discoverRoute = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/discover",
+    url: "/api/internal/discover",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -421,7 +220,205 @@ export const discoverRoute = <ThrowOnError extends boolean = false>(
   });
 
 /**
- * `DELETE /documents` — the caller's whole archive. Other users are untouched.
+ * `POST /api/internal/documents` — the first-party create route. Identical to
+ * the public create except for one step, done here in the handler wrapper
+ * (never in `capture::prepare`, so the public semantics stay unchanged):
+ * a prose capture carrying a URL but no `external_id` derives its identity
+ * from the canonical URL, via the shared `urlcanon` crate. First-party
+ * clients (`web`, collector GUI, Android) therefore send no key and keep
+ * no canonicaliser of their own.
+ */
+export const createDocumentInternal = <ThrowOnError extends boolean = false>(
+  options: Options<CreateDocumentInternalData, ThrowOnError>,
+): RequestResult<CreateDocumentInternalResponses, CreateDocumentInternalErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateDocumentInternalResponses,
+    CreateDocumentInternalErrors,
+    ThrowOnError
+  >({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/documents",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `GET /api/internal/keys` — list the caller's keys, never their secrets.
+ * Session-only: a leaked collector key cannot list keys.
+ */
+export const listKeys = <ThrowOnError extends boolean = false>(
+  options?: Options<ListKeysData, ThrowOnError>,
+): RequestResult<ListKeysResponses, ListKeysErrors, ThrowOnError> =>
+  (options?.client ?? client).get<ListKeysResponses, ListKeysErrors, ThrowOnError>({
+    security: [
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/keys",
+    ...options,
+  });
+
+/**
+ * `POST /api/internal/keys` — mint one key. The `secret` field is the only copy.
+ */
+export const createKey = <ThrowOnError extends boolean = false>(
+  options: Options<CreateKeyData, ThrowOnError>,
+): RequestResult<CreateKeyResponses, CreateKeyErrors, ThrowOnError> =>
+  (options.client ?? client).post<CreateKeyResponses, CreateKeyErrors, ThrowOnError>({
+    security: [
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/keys",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `DELETE /api/internal/keys/{id}` — revoke one of the caller's keys.
+ */
+export const revokeKey = <ThrowOnError extends boolean = false>(
+  options: Options<RevokeKeyData, ThrowOnError>,
+): RequestResult<RevokeKeyResponses, RevokeKeyErrors, ThrowOnError> =>
+  (options.client ?? client).delete<RevokeKeyResponses, RevokeKeyErrors, ThrowOnError>({
+    security: [
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/keys/{id}",
+    ...options,
+  });
+
+/**
+ * `DELETE /api/internal/session` — delete the server-side session and clear the cookie.
+ * Idempotent: clearing an absent or expired session is not an error.
+ */
+export const deleteSession = <ThrowOnError extends boolean = false>(
+  options?: Options<DeleteSessionData, ThrowOnError>,
+): RequestResult<DeleteSessionResponses, unknown, ThrowOnError> =>
+  (options?.client ?? client).delete<DeleteSessionResponses, unknown, ThrowOnError>({
+    security: [
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/session",
+    ...options,
+  });
+
+/**
+ * `GET /api/internal/session` — refresh the CSRF token for an existing session. The
+ * plaintext token exists only in this response; the row keeps its hash.
+ */
+export const getSession = <ThrowOnError extends boolean = false>(
+  options?: Options<GetSessionData, ThrowOnError>,
+): RequestResult<GetSessionResponses, GetSessionErrors, ThrowOnError> =>
+  (options?.client ?? client).get<GetSessionResponses, GetSessionErrors, ThrowOnError>({
+    security: [
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/internal/session",
+    ...options,
+  });
+
+/**
+ * `POST /api/internal/session` — turn a configured credential (`MEM2_TOKEN`, an OIDC JWT
+ * or a forward-auth identity) into an opaque server-side session. API keys are
+ * deliberately not accepted here: they are for collectors, not for creating a
+ * browser session.
+ */
+export const createSession = <ThrowOnError extends boolean = false>(
+  options?: Options<CreateSessionData, ThrowOnError>,
+): RequestResult<CreateSessionResponses, CreateSessionErrors, ThrowOnError> =>
+  (options?.client ?? client).post<CreateSessionResponses, CreateSessionErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "Remote-User", type: "apiKey" },
+    ],
+    url: "/api/internal/session",
+    ...options,
+  });
+
+/**
+ * `GET /api/v1/categories` — the caller's used category labels with document
+ * counts, for the search filter's pill row. Unused labels are absent.
+ */
+export const listCategories = <ThrowOnError extends boolean = false>(
+  options?: Options<ListCategoriesData, ThrowOnError>,
+): RequestResult<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError> =>
+  (options?.client ?? client).get<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+      { name: "Remote-User", type: "apiKey" },
+    ],
+    url: "/api/v1/categories",
+    ...options,
+  });
+
+/**
+ * `POST /api/v1/decide` answers one capture question. It is intentionally
+ * not a general-purpose classifier: the request shape is the extension's
+ * candidate summary, and the response is a closed label set.
+ */
+export const decideRoute = <ThrowOnError extends boolean = false>(
+  options: Options<DecideRouteData, ThrowOnError>,
+): RequestResult<DecideRouteResponses, DecideRouteErrors, ThrowOnError> =>
+  (options.client ?? client).post<DecideRouteResponses, DecideRouteErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/v1/decide",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `DELETE /api/v1/documents` — the caller's whole archive. Other users are untouched.
  */
 export const deleteAllDocuments = <ThrowOnError extends boolean = false>(
   options?: Options<DeleteAllDocumentsData, ThrowOnError>,
@@ -440,7 +437,7 @@ export const deleteAllDocuments = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/documents",
+    url: "/api/v1/documents",
     ...options,
   });
 
@@ -457,12 +454,12 @@ export const listDocuments = <ThrowOnError extends boolean = false>(
       },
       { name: "Remote-User", type: "apiKey" },
     ],
-    url: "/documents",
+    url: "/api/v1/documents",
     ...options,
   });
 
 /**
- * Stores one document: the create half of `/documents`.
+ * Stores one document: the create half of `/api/v1/documents`.
  */
 export const createDocument = <ThrowOnError extends boolean = false>(
   options: Options<CreateDocumentData, ThrowOnError>,
@@ -477,7 +474,7 @@ export const createDocument = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/documents",
+    url: "/api/v1/documents",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -498,7 +495,7 @@ export const deleteDocument = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/documents/{id}",
+    url: "/api/v1/documents/{id}",
     ...options,
   });
 
@@ -515,18 +512,18 @@ export const getDocument = <ThrowOnError extends boolean = false>(
       },
       { name: "Remote-User", type: "apiKey" },
     ],
-    url: "/documents/{id}",
+    url: "/api/v1/documents/{id}",
     ...options,
   });
 
 /**
- * `GET /documents/{id}/related?limit=5` — the caller's documents closest to
+ * `GET /api/v1/documents/{id}/related?limit=5` — the caller's documents closest to
  * this one by chunk embedding, closest first (see [`search::related`]).
  * Hits carry the closest chunk's distance and preview, like a semantic
  * search over the document itself. A document with no embedded chunks
  * (verbatim, `stub`, still embedding) relates to nothing and answers with
  * an empty list; a missing document is a 404, exactly as `GET
- * /documents/{id}` answers.
+ * /api/v1/documents/{id}` answers.
  */
 export const getRelatedDocuments = <ThrowOnError extends boolean = false>(
   options: Options<GetRelatedDocumentsData, ThrowOnError>,
@@ -545,15 +542,28 @@ export const getRelatedDocuments = <ThrowOnError extends boolean = false>(
       },
       { name: "Remote-User", type: "apiKey" },
     ],
-    url: "/documents/{id}/related",
+    url: "/api/v1/documents/{id}/related",
     ...options,
   });
 
-export const health = <ThrowOnError extends boolean = false>(
-  options?: Options<HealthData, ThrowOnError>,
-): RequestResult<HealthResponses, unknown, ThrowOnError> =>
-  (options?.client ?? client).get<HealthResponses, unknown, ThrowOnError>({
-    url: "/health",
+/**
+ * `GET /api/v1/me` — the identity behind the current bearer token, session
+ * cookie or proxy header.
+ */
+export const me = <ThrowOnError extends boolean = false>(
+  options?: Options<MeData, ThrowOnError>,
+): RequestResult<MeResponses, MeErrors, ThrowOnError> =>
+  (options?.client ?? client).get<MeResponses, MeErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+      { name: "Remote-User", type: "apiKey" },
+    ],
+    url: "/api/v1/me",
     ...options,
   });
 
@@ -561,12 +571,12 @@ export const openapiJson = <ThrowOnError extends boolean = false>(
   options?: Options<OpenapiJsonData, ThrowOnError>,
 ): RequestResult<OpenapiJsonResponses, unknown, ThrowOnError> =>
   (options?.client ?? client).get<OpenapiJsonResponses, unknown, ThrowOnError>({
-    url: "/openapi.json",
+    url: "/api/v1/openapi.json",
     ...options,
   });
 
 /**
- * `GET /search?q=...&mode=hybrid` is the everyday path; POST takes the same
+ * `GET /api/v1/search?q=...&mode=hybrid` is the everyday path; POST takes the same
  * fields as JSON in the body (query string still fills in anything the body omits).
  */
 export const searchGet = <ThrowOnError extends boolean = false>(
@@ -582,7 +592,7 @@ export const searchGet = <ThrowOnError extends boolean = false>(
       },
       { name: "Remote-User", type: "apiKey" },
     ],
-    url: "/search",
+    url: "/api/v1/search",
     ...options,
   });
 
@@ -599,10 +609,18 @@ export const searchPost = <ThrowOnError extends boolean = false>(
         type: "apiKey",
       },
     ],
-    url: "/search",
+    url: "/api/v1/search",
     ...options,
     headers: {
       "Content-Type": "application/json",
       ...options.headers,
     },
+  });
+
+export const health = <ThrowOnError extends boolean = false>(
+  options?: Options<HealthData, ThrowOnError>,
+): RequestResult<HealthResponses, unknown, ThrowOnError> =>
+  (options?.client ?? client).get<HealthResponses, unknown, ThrowOnError>({
+    url: "/health",
+    ...options,
   });

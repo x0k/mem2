@@ -1,5 +1,5 @@
 import {
-  createDocument as createDocumentOp,
+  createDocumentInternal as createDocumentInternalOp,
   createKey as createKeyOp,
   deleteAllDocuments as deleteAllDocumentsOp,
   deleteDocument as deleteDocumentOp,
@@ -20,7 +20,7 @@ import {
 } from "./api-client/sdk.gen";
 import type {
   CaptureResult,
-  CreateDocumentData,
+  CreateDocumentInternalData,
   DiscoverRouteData,
   ListDocumentsData,
   SearchPostData,
@@ -98,11 +98,16 @@ export async function listCategories(signal?: AbortSignal): Promise<CategoriesRe
   return data;
 }
 
+/**
+ * Capture through the internal create route: the server derives
+ * `external_id` from the canonical URL when the body carries none, so
+ * callers never canonicalise (and a pasted URL updates its own memory).
+ */
 export async function createDocument(
-  body: CreateDocumentData["body"],
+  body: CreateDocumentInternalData["body"],
   options: { signal?: AbortSignal; idempotencyKey?: string } = {},
 ): Promise<CaptureResult> {
-  const { data } = await createDocumentOp({
+  const { data } = await createDocumentInternalOp({
     body,
     signal: options.signal,
     throwOnError: true,
