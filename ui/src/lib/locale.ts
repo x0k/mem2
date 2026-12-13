@@ -3,8 +3,9 @@
 // The locale itself is what the user picked ("en" | "ru"); each host app
 // owns translating its own strings (Paraglide messages in both apps). This
 // module only carries the state and the few strings the shared ui
-// components render themselves (theme names, the language control, the
-// toast dismiss label), plus stamping <html lang> so assistive tech and
+// components (and toast callers, for the dismiss label) render
+// themselves (theme names, the language control), plus stamping
+// <html lang> so assistive tech and
 // CSS see the active language. Where the preference is persisted
 // (Paraglide's localStorage strategy in the web app, chrome.storage in the
 // extension) is each app's adapter, because the two platforms store

@@ -3,12 +3,16 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { Button, Toast } from "mem2-ui";
+  import { uiString } from "mem2-ui/locale.js";
   import { localeManager } from "mem2-ui/locale.svelte.js";
   import { themeManager } from "mem2-ui/theme.svelte.js";
+  import CircleCheckIcon from "~icons/lucide/circle-check";
+  import CircleXIcon from "~icons/lucide/circle-x";
   import FolderOpenIcon from "~icons/lucide/folder-open";
   import PlusIcon from "~icons/lucide/plus";
   import SearchIcon from "~icons/lucide/search";
   import Settings from "~icons/lucide/settings";
+  import CloseIcon from "~icons/lucide/x";
 
   import "../app.css";
   import ConnectionSetupDialog from "#lib/ConnectionSetupDialog.svelte";
@@ -167,9 +171,36 @@
 
 <ConnectionSetupDialog />
 <SettingsDialog />
+{#snippet toastDismiss()}
+  <button
+    type="button"
+    class="text-muted hover:bg-err/15 hover:text-err grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-transparent transition-colors"
+    aria-label={uiString(localeManager.locale, "dismiss")}
+    onclick={() => app.dismissSettlement()}
+  >
+    <CloseIcon class="size-4" aria-hidden="true" />
+  </button>
+{/snippet}
+
 {#if app.error}
-  <Toast text={app.error} kind="err" ondismiss={() => app.dismissSettlement()} />
+  <Toast variant="error">
+    {#snippet icon()}
+      <CircleXIcon class="text-err size-4 shrink-0" aria-hidden="true" />
+    {/snippet}
+    {#snippet action()}
+      {@render toastDismiss()}
+    {/snippet}
+    {app.error}
+  </Toast>
 {/if}
 {#if app.notice}
-  <Toast text={app.notice} kind="ok" ondismiss={() => app.dismissSettlement()} />
+  <Toast variant="success">
+    {#snippet icon()}
+      <CircleCheckIcon class="text-ok size-4 shrink-0" aria-hidden="true" />
+    {/snippet}
+    {#snippet action()}
+      {@render toastDismiss()}
+    {/snippet}
+    {app.notice}
+  </Toast>
 {/if}
