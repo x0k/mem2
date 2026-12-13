@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button, PanelHead, Spinner, Switch } from "mem2-ui";
 
+  import { fileFromEvent } from "../fileInput";
   import { icons } from "../icons";
   import { m } from "../paraglide/messages.js";
 
@@ -33,9 +34,7 @@
   }
 
   function onImportFile(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files && input.files[0];
-    input.value = "";
+    const file = fileFromEvent(event);
     if (file) onimport(file);
   }
 </script>

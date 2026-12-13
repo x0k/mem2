@@ -15,6 +15,21 @@ use tokio::process::Command;
 
 use crate::config::ToolsConfig;
 
+/// Spawn a configured tool without a console window flashing on Windows
+/// (a GUI-subsystem host has no console; spawned console tools would
+/// otherwise allocate one per call). No-op on other platforms.
+fn tool_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: the tool still inherits stdio pipes, it just
+        // gets no window of its own.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// Upload ceiling of common STT APIs (OpenAI-compatible endpoints: 25 MiB).
 pub const STT_MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
@@ -146,7 +161,7 @@ impl Tools {
                 out
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -239,7 +254,7 @@ impl Tools {
                     .replace("{stem}", &stem)
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -548,10 +563,23 @@ impl Tools {
             .to_string();
         if let Some(pages_template) = self.command("render_pdf_pages") {
             let dir = temp_dir(format!("mem2-ocr-{}", std::process::id()))?;
+            // {dir} is the temp folder the rendered pages are collected
+            // from — run_template would substitute the PDF's own folder.
+            let stem = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let result = async {
-                self.run_template(pages_template, file)
-                    .await
-                    .context("render PDF pages for OCR")?;
+                self.run_template_map(
+                    pages_template,
+                    &[
+                        ("file", &file.to_string_lossy()),
+                        ("dir", &dir.to_string_lossy()),
+                        ("stem", &stem),
+                    ],
+                )
+                .await
+                .context("render PDF pages for OCR")?;
                 let mut pages: Vec<PathBuf> = Vec::new();
                 collect_pngs(&dir, &mut pages);
                 pages.sort();
@@ -661,7 +689,7 @@ impl Tools {
                     .replace("{stem}", stem)
             })
             .collect();
-        let out = Command::new(&argv[0])
+        let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -706,7 +734,12 @@ fn find_audio_file(dir: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn temp_dir(name: String) -> Result<PathBuf> {
-    let dir = std::env::temp_dir().join(name);
+    // Unique per call, not just per process: a GUI host may poll sources
+    // concurrently, and pid-named dirs would collide (and leak when an
+    // AV scanner holds a just-written file open on Windows).
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).context("create OCR temp directory")?;
     Ok(dir)
 }
@@ -737,8 +770,12 @@ fn collect_pngs(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Split a command template into argv, honouring single/double quotes and
-/// backslash escapes. Placeholders survive untouched.
+/// backslash escapes. Placeholders survive untouched. On Windows a
+/// backslash is a path separator, not an escape (CommandLineToArgvW
+/// semantics): it stays literal except `\"` inside double quotes, so
+/// `C:\tools\ffmpeg.exe "{dir}\page"` survives intact.
 pub fn split_template(template: &str) -> Vec<String> {
+    const WINDOWS: bool = cfg!(windows);
     let mut argv = Vec::new();
     let mut cur = String::new();
     let mut chars = template.chars().peekable();
@@ -749,6 +786,13 @@ pub fn split_template(template: &str) -> Vec<String> {
             Some(q) => {
                 if c == q {
                     quote = None;
+                } else if c == '\\' && q == '"' && WINDOWS {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        cur.push('"');
+                    } else {
+                        cur.push('\\');
+                    }
                 } else if c == '\\' && q == '"' {
                     if let Some(next) = chars.next() {
                         cur.push(next);
@@ -760,6 +804,10 @@ pub fn split_template(template: &str) -> Vec<String> {
             None => match c {
                 '\'' | '"' => {
                     quote = Some(c);
+                    has_arg = true;
+                }
+                '\\' if WINDOWS => {
+                    cur.push('\\');
                     has_arg = true;
                 }
                 '\\' => {
@@ -809,9 +857,34 @@ mod tests {
             split_template(r#"whisper "{file}" --model "base model""#),
             vec!["whisper", "{file}", "--model", "base model"]
         );
+    }
+
+    // Outside quotes a backslash escapes the next char on unix; on Windows
+    // it is a literal path separator (see the windows test below).
+    #[cfg(unix)]
+    #[test]
+    fn template_splitting_escapes_spaces_outside_quotes() {
         assert_eq!(
             split_template(r"tool a\ b {dir}/x"),
             vec!["tool", "a b", "{dir}/x"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn template_splitting_keeps_windows_backslashes() {
+        assert_eq!(
+            split_template(r"C:\tools\pdftotext.exe -layout {file} -"),
+            vec![r"C:\tools\pdftotext.exe", "-layout", "{file}", "-"]
+        );
+        assert_eq!(
+            split_template(r#"ffmpeg -i "{dir}\in.wav" "{dir}\out.wav""#),
+            vec!["ffmpeg", "-i", r"{dir}\in.wav", r"{dir}\out.wav"]
+        );
+        // No escaping outside quotes either: `\` stays attached to `a`.
+        assert_eq!(
+            split_template(r"tool a\ b {dir}/x"),
+            vec!["tool", r"a\", "b", "{dir}/x"]
         );
     }
 
@@ -938,6 +1011,9 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    // The fake segmenter is a POSIX shell script; on Windows the STT
+    // chunking path is exercised by the API-level test above instead.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stt_api_chunks_oversized_files() {
         use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -1024,5 +1100,40 @@ mod tests {
         let text = tools.transcribe(&file).await.unwrap();
         assert_eq!(text.trim(), "local transcript bytes");
         let _ = std::fs::remove_file(&file);
+    }
+
+    // The fake renderer is a POSIX shell script; the {dir} substitution it
+    // relies on is platform-independent logic.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ocr_pdf_renders_pages_into_the_temp_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Renderer script: writes two "page images" into its {dir} argument.
+        let script = std::env::temp_dir().join(format!("mem2-ocr-render-{}", std::process::id()));
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'page one text' > \"$2/page-001.png\"\nprintf 'page two text' > \"$2/page-002.png\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools::resolve(&crate::config::ToolsConfig {
+            commands: [
+                (
+                    "render_pdf_pages".to_string(),
+                    format!("{} {{file}} {{dir}}", script.to_string_lossy()),
+                ),
+                ("ocr_image".to_string(), "cat {file}".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        let file = audio_file("doc.pdf", b"%PDF fake");
+        let text = tools.ocr_pdf(&file).await.unwrap();
+        assert_eq!(text, "page one text\npage two text");
+        // Pages went to the collector's temp dir, not beside the PDF.
+        assert!(!file.parent().unwrap().join("page-001.png").exists());
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&script);
     }
 }

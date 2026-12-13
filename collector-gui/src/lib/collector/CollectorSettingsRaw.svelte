@@ -1,0 +1,353 @@
+<script lang="ts">
+  import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+  import { yaml } from "@codemirror/lang-yaml";
+  import { syntaxTree } from "@codemirror/language";
+  import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
+  import { Compartment, EditorState } from "@codemirror/state";
+  import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+  import { Button, Panel, Spinner } from "mem2-ui";
+  import { createQuery } from "mem2-ui/task.svelte.js";
+  import { themeManager } from "mem2-ui/theme.svelte.js";
+  import { untrack } from "svelte";
+  import type { Attachment } from "svelte/attachments";
+  import Check from "~icons/lucide/check";
+  import Copy from "~icons/lucide/copy";
+  import Download from "~icons/lucide/download";
+
+  import { flattenSchema, isSchemaNode, type SchemaEntry } from "#lib/collector/schemaReference";
+  import { m } from "#lib/paraglide/messages.js";
+  import { getApp } from "#lib/store.svelte";
+  import { configSchema } from "#lib/tauri";
+
+  const app = getApp();
+
+  // --- Schema reference -------------------------------------------------
+  // Static per binary, so load unconditionally once on mount (no config
+  // needed).
+
+  let schemaAttempt = $state(0);
+  const schemaQuery = createQuery({
+    timeoutMs: 30_000,
+    execute: async (_signal: AbortSignal, _attempt: number) => configSchema(),
+    deps: (): [number] => [schemaAttempt],
+  });
+  const schemaLoading = $derived(schemaQuery.isProcessing);
+  const schemaFailed = $derived(schemaQuery.isFailed);
+  const schemaRoot = $derived(isSchemaNode(schemaQuery.current) ? schemaQuery.current : null);
+
+  function retrySchema(): void {
+    schemaAttempt++;
+  }
+
+  const schemaEntries = $derived.by<SchemaEntry[]>(() =>
+    schemaRoot ? flattenSchema(schemaRoot) : [],
+  );
+
+  let schemaFilter = $state("");
+  const filteredSchemaEntries = $derived.by(() => {
+    const needle = schemaFilter.trim().toLowerCase();
+    if (!needle) return schemaEntries;
+    return schemaEntries.filter(
+      (entry) =>
+        entry.path.toLowerCase().includes(needle) ||
+        entry.name.toLowerCase().includes(needle) ||
+        (entry.description ?? "").toLowerCase().includes(needle),
+    );
+  });
+
+  let copiedPath = $state<string | null>(null);
+  let copiedPathTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyEntryPath(path: string): Promise<void> {
+    if (!(await copyText(path))) return;
+    copiedPath = path;
+    if (copiedPathTimer) clearTimeout(copiedPathTimer);
+    copiedPathTimer = setTimeout(() => {
+      copiedPath = null;
+    }, 1500);
+  }
+
+  // Dirtiness lives in the store (app.yamlDirty: editor text vs the
+  // last-saved snapshot it refreshes on every load/reload/save path),
+  // so the host toolbar's Save/Discard buttons gate on it like the
+  // Form view's.
+  let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => {
+    return () => {
+      if (copiedTimer) clearTimeout(copiedTimer);
+      if (copiedPathTimer) clearTimeout(copiedPathTimer);
+    };
+  });
+
+  async function copyYaml(): Promise<void> {
+    if (!(await copyText(app.yamlText))) return;
+    copied = true;
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copied = false;
+    }, 2000);
+  }
+
+  function downloadYaml(): void {
+    const blob = new Blob([app.yamlText], { type: "text/yaml" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mem2-collect.yaml";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // --- CodeMirror editor --------------------------------------------------
+  // app.yamlText stays the source of truth; the editor is a view onto it.
+  // lastSyncedFromStore tracks the last doc text known to originate from
+  // the store (initial doc or a store→editor replace-all), so neither
+  // direction mistakes the other's writes for user edits (no sync loops).
+  let editorView: EditorView | null = null;
+  let lastSyncedFromStore = "";
+  const editorThemeCompartment = new Compartment();
+
+  function editorTheme(dark: boolean) {
+    return EditorView.theme(
+      {
+        "&": {
+          height: "100%",
+          backgroundColor: "transparent",
+          color: "var(--mem2-ink)",
+          fontSize: "12px",
+        },
+        ".cm-scroller": { height: "100%", overflowY: "auto" },
+        // Two-class selectors beat the base theme's light gutter styling.
+        ".cm-lineNumbers .cm-gutter": {
+          backgroundColor: "transparent",
+          color: "var(--mem2-muted)",
+          borderRight: "1px solid var(--mem2-line)",
+        },
+        ".cm-lineNumbers .cm-activeLineGutter": {
+          backgroundColor: "var(--mem2-panel-2)",
+        },
+        ".cm-gutter": {
+          backgroundColor: "transparent",
+          color: "var(--mem2-muted)",
+        },
+        ".cm-activeLineGutter": { backgroundColor: "var(--mem2-panel-2)" },
+        ".cm-activeLine": { backgroundColor: "var(--mem2-panel-2)" },
+        ".cm-selectionBackground": { backgroundColor: "var(--mem2-accent-soft)" },
+        "&.cm-focused .cm-selectionBackground": {
+          backgroundColor: "var(--mem2-accent-soft)",
+        },
+        ".cm-cursor": { borderLeftColor: "var(--mem2-accent)" },
+      },
+      { dark },
+    );
+  }
+
+  const editorAttachment: Attachment<HTMLDivElement> = (element) => {
+    // untracked: reading app.yamlText to seed the doc must not subscribe
+    // the attachment effect, or every store sync would recreate the view.
+    const initialText = untrack(() => app.yamlText);
+    lastSyncedFromStore = initialText;
+    const view = new EditorView({
+      parent: element,
+      state: EditorState.create({
+        doc: initialText,
+        extensions: [
+          yaml(),
+          lineNumbers(),
+          highlightActiveLine(),
+          history(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          lintGutter(),
+          linter((editorViewState) => {
+            const diagnostics: Diagnostic[] = [];
+            syntaxTree(editorViewState.state).iterate({
+              enter(node) {
+                if (node.type.isError) {
+                  diagnostics.push({
+                    from: node.from,
+                    to: node.to,
+                    severity: "error",
+                    message: m.yaml_syntax_error(),
+                  });
+                }
+              },
+            });
+            return diagnostics;
+          }),
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged) return;
+            const doc = update.state.doc.toString();
+            if (doc === lastSyncedFromStore) return;
+            lastSyncedFromStore = doc;
+            app.yamlText = doc;
+          }),
+          EditorView.contentAttributes.of({ "aria-label": "mem2-collect.yaml" }),
+          // Untracked like the seed text above: a theme change reconfigures
+          // the compartment via the effect below instead of recreating the view.
+          editorThemeCompartment.of(editorTheme(untrack(() => themeManager.isDark))),
+        ],
+      }),
+    });
+    editorView = view;
+    return () => {
+      view.destroy();
+      if (editorView === view) editorView = null;
+    };
+  };
+
+  // Store → editor: external yamlText changes (reload, save-settle
+  // refetch) replace the whole doc. lastSyncedFromStore is set before
+  // dispatching so the update listener treats it as store-originated.
+  $effect(() => {
+    const text = app.yamlText;
+    const view = editorView;
+    if (!view || text === lastSyncedFromStore) return;
+    if (text === view.state.doc.toString()) {
+      lastSyncedFromStore = text;
+      return;
+    }
+    lastSyncedFromStore = text;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  });
+
+  // Theme → editor: editorView is plain (non-reactive), so this keys off
+  // themeManager.isDark only. Before the view exists the attachment above
+  // reads the current value on creation.
+  $effect(() => {
+    const dark = themeManager.isDark;
+    if (!editorView) return;
+    editorView.dispatch({ effects: editorThemeCompartment.reconfigure(editorTheme(dark)) });
+  });
+</script>
+
+{#if !app.config}
+  <Panel>
+    {#if app.loadFailed}
+      <p class="text-err text-sm">{m.yaml_config_load_failed()}</p>
+      <Button class="mt-2" onclick={() => app.retryLoad()}>{m.yaml_retry()}</Button>
+    {:else}
+      <p class="text-muted flex items-center gap-2 text-sm">
+        <Spinner />
+        {m.yaml_loading_configuration()}
+      </p>
+    {/if}
+  </Panel>
+{:else}
+  <div class="flex min-h-0 flex-1 gap-4">
+    <Panel title="mem2-collect.yaml" class="flex min-h-0 min-w-[380px] flex-1 flex-col">
+      {#snippet actions()}
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={app.busy !== null}
+          onclick={() => void copyYaml()}
+        >
+          {#if copied}
+            <Check class="size-4 shrink-0" aria-hidden="true" />{m.yaml_copied()}{:else}<Copy
+              class="size-4 shrink-0"
+              aria-hidden="true"
+            />{m.yaml_copy()}{/if}
+        </Button>
+        <Button variant="ghost" size="sm" disabled={app.busy !== null} onclick={downloadYaml}>
+          <Download class="size-4 shrink-0" aria-hidden="true" />{m.yaml_download()}
+        </Button>
+      {/snippet}
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+        <p class="text-muted text-xs">
+          {m.yaml_hint()}
+        </p>
+        <div
+          {@attach editorAttachment}
+          aria-label="mem2-collect.yaml"
+          class="field min-h-0 flex-1 overflow-hidden p-0 font-mono text-xs"
+        ></div>
+      </div>
+    </Panel>
+
+    <Panel
+      title={m.yaml_schema_reference_title()}
+      description={m.yaml_schema_reference_description()}
+      class="flex min-h-0 min-w-72 flex-1 flex-col"
+    >
+      {#if schemaLoading}
+        <p class="text-muted flex items-center gap-2 text-sm">
+          <Spinner />
+          {m.yaml_loading()}
+        </p>
+      {:else if schemaFailed || !schemaRoot}
+        <p class="text-muted text-sm">{m.yaml_schema_load_failed()}</p>
+        <Button variant="secondary" size="sm" class="mt-2" onclick={retrySchema}
+          >{m.yaml_retry()}</Button
+        >
+      {:else}
+        <div class="flex min-h-0 flex-1 flex-col">
+          <input
+            type="search"
+            class="field mb-2 w-full shrink-0"
+            placeholder={m.yaml_schema_search_placeholder()}
+            aria-label={m.yaml_schema_search_aria_label()}
+            bind:value={schemaFilter}
+          />
+          <div class="min-h-0 flex-1 overflow-y-auto">
+            {#if filteredSchemaEntries.length === 0}
+              <p class="text-muted text-sm">{m.yaml_schema_no_matches()}</p>
+            {:else}
+              {#each filteredSchemaEntries as entry (entry.path)}
+                <button
+                  type="button"
+                  class="group hover:bg-panel-2/60 w-full rounded px-1.5 py-1 text-left"
+                  title={m.yaml_schema_copy_path_title({ path: entry.path })}
+                  onclick={() => void copyEntryPath(entry.path)}
+                >
+                  <span class="block" style={`padding-left: ${entry.depth * 12}px`}>
+                    <span class="flex flex-wrap items-baseline gap-x-2">
+                      <span class="text-ink font-mono text-xs font-medium">{entry.path}</span>
+                      <span
+                        class="text-muted ml-auto flex items-center gap-1 text-xs"
+                        aria-live="polite"
+                      >
+                        {#if copiedPath === entry.path}
+                          <Check class="size-3.5" aria-hidden="true" />{m.yaml_copied()}
+                        {:else}
+                          <Copy
+                            class="size-3.5 opacity-0 transition-opacity group-focus-within:opacity-70 group-hover:opacity-70"
+                            aria-hidden="true"
+                          />
+                        {/if}
+                      </span>
+                      {#if entry.typeLabel}
+                        <span class="text-muted text-xs">{entry.typeLabel}</span>
+                      {/if}
+                      {#if entry.required}
+                        <span class="text-muted text-[10px]">{m.yaml_schema_required()}</span>
+                      {/if}
+                      {#if copiedPath === entry.path}
+                        <Check class="text-accent size-3.5 shrink-0" aria-hidden="true" />
+                      {/if}
+                    </span>
+                    {#if entry.description}
+                      <span class="text-muted mt-0.5 block text-xs leading-5"
+                        >{entry.description}</span
+                      >
+                    {/if}
+                  </span>
+                </button>
+              {/each}
+            {/if}
+          </div>
+        </div>
+      {/if}
+    </Panel>
+  </div>
+{/if}

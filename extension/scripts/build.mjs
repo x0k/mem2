@@ -78,13 +78,14 @@ const buildDir = outDirFor(targets[0]);
 const watchUrlcanonWasm = {
   name: "mem2-watch-urlcanon",
   buildStart() {
-    this.addWatchFile(resolve(root, "src/urlcanon.wasm"));
+    this.addWatchFile(resolve(root, "../ui/src/lib/urlcanon.wasm"));
   },
 };
 
-// `src/urlcanon.wasm` is generated from the `urlcanon` crate and ignored by git,
-// so every bundle that inlines it must compile it first. Cargo is incremental,
-// so a rebuild with no crate changes is cheap.
+// `ui/src/lib/urlcanon.wasm` is generated from the `urlcanon` crate (and
+// committed there for the web app), so every bundle that inlines it must
+// compile it first. Cargo is incremental, so a rebuild with no crate
+// changes is cheap.
 buildUrlcanon();
 
 await rm(buildDir, { recursive: true, force: true });
@@ -242,7 +243,7 @@ function watchUrlcanon() {
     timer = setTimeout(() => {
       try {
         buildUrlcanon();
-        console.log("rebuilt extension/src/urlcanon.wasm");
+        console.log("rebuilt ui/src/lib/urlcanon.wasm");
       } catch (error) {
         console.error(
           `could not rebuild urlcanon.wasm: ${error instanceof Error ? error.message : error}`,

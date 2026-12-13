@@ -22,7 +22,14 @@ interval_secs: 300
 
 # External extraction tools. Nothing is auto-detected: a capability exists
 # only when configured in the `commands` map below. Each value is a command
-# template run without a shell; {file} {dir} {stem} are substituted.
+# template run without a shell. Placeholders substituted per run: {file}
+# {dir} {stem} for most commands; {url} plus {stem} as the video ID for
+# fetch_subtitles/download_audio; {secs} for segment_audio; {password} for
+# prepare_pdf; {external_id} for post_capture. {dir} is the file's own folder
+# for stdout tools (extract_pdf_text, ocr_image, transcribe,
+# extract_subtitles, post_capture) and a fresh temp folder for tools that
+# write files (ocr_pdf, render_pdf_pages, fetch_subtitles, download_audio,
+# extract_audio, segment_audio, prepare_pdf, pre_extract).
 # tools:
 #   commands:
 #     extract_pdf_text: "pdftotext -layout {file} -"

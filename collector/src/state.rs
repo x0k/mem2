@@ -18,6 +18,11 @@ pub struct State {
     pub version: u32,
     #[serde(default)]
     pub sources: BTreeMap<String, SourceState>,
+    /// Dry runs must never record files as captured: a simulated
+    /// success would otherwise poison later real runs into skipping
+    /// items that were never sent. Runtime-only, never persisted.
+    #[serde(skip)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -25,6 +30,9 @@ pub struct SourceState {
     /// external_id -> what was captured for it.
     #[serde(default)]
     pub files: BTreeMap<String, FileState>,
+    /// See `State::dry_run`: dry runs record nothing.
+    #[serde(skip)]
+    pub dry_run: bool,
     /// Opaque per-source cursors: feed `etag`/`last_modified`, IMAP
     /// `uidvalidity`/`last_uid`.
     #[serde(default)]
@@ -87,13 +95,34 @@ impl State {
         let json = serde_json::to_string_pretty(self).context("serialize collector state")?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, path)
-            .with_context(|| format!("replace state file {}", path.display()))?;
-        Ok(())
+        // On Windows the destination is momentarily unreplaceable while
+        // an antivirus scanner or indexer holds it open (sharing
+        // violation); retry briefly instead of losing the whole poll's
+        // progress. The tmp file is rewritten by the next save anyway.
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < 5 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(std::time::Duration::from_millis(100 * attempt as u64));
+                }
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("replace state file {}", path.display()));
+                }
+            }
+        }
     }
 
     pub fn source(&mut self, name: &str) -> &mut SourceState {
-        self.sources.entry(name.to_string()).or_default()
+        let dry_run = self.dry_run;
+        self.sources
+            .entry(name.to_string())
+            .or_insert_with(|| SourceState {
+                dry_run,
+                ..Default::default()
+            })
     }
 }
 
@@ -109,6 +138,9 @@ impl SourceState {
     }
 
     pub fn record_file(&mut self, external_id: &str, size: u64, mtime_ns: i128, hash: String) {
+        if self.dry_run {
+            return;
+        }
         self.files.insert(
             external_id.to_string(),
             FileState {
@@ -120,6 +152,9 @@ impl SourceState {
     }
 
     pub fn touch_file(&mut self, external_id: &str, size: u64, mtime_ns: i128) {
+        if self.dry_run {
+            return;
+        }
         if let Some(f) = self.files.get_mut(external_id) {
             f.size = size;
             f.mtime_ns = mtime_ns;

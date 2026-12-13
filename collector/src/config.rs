@@ -14,10 +14,10 @@ use anyhow::{Context as _, Result, bail};
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The whole collector configuration.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Where captures go. Defaults: `http://127.0.0.1:8799`, token from
@@ -45,7 +45,7 @@ pub struct Config {
     pub sources: Vec<SourceConfig>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct ServerConfig {
     pub token_env: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolsConfig {
     /// Below this many extracted characters a PDF is treated as a scan and
@@ -94,7 +94,7 @@ pub struct ToolsConfig {
     pub commands: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SttConfig {
     /// Endpoint URL, e.g. `https://api.openai.com/v1/audio/transcriptions`.
@@ -196,7 +196,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     /// Any mix of PDFs, EPUBs, DOCX, Markdown, text, HTML, chat exports,
@@ -230,7 +230,7 @@ impl SourceKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     /// Label used in logs and as the `external_id` namespace. Defaults to
@@ -349,6 +349,47 @@ impl SourceConfig {
         self.recursive.unwrap_or(true)
     }
 
+    /// The local-path problem validation would reject this source for —
+    /// a missing required `path`, or one that does not exist / is not a
+    /// directory or file as the kind requires — or `None` when its local
+    /// paths are fine. Remote kinds (IMAP, YouTube API) have no local
+    /// path to check. Shared by full validation (`validate_inner`, which
+    /// also rewrites the path absolute on success) and tolerant previews
+    /// (the GUI Sources cards, which report the error without failing).
+    pub fn local_path_error(&self, base_dir: &Path) -> Option<String> {
+        let resolve = |p: &Path| resolve_under(base_dir, &expand_home(p));
+        match self.kind {
+            SourceKind::Folder | SourceKind::Maildir => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.is_dir())
+                        .then(|| format!("`path` {} is not a directory", resolved.display()))
+                }
+                None => Some("`path` is required".to_string()),
+            },
+            SourceKind::Rss => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.is_file())
+                        .then(|| format!("`path` {} is not a file", resolved.display()))
+                }
+                None if self.url.is_none() => {
+                    Some("one of `url` or `path` (a local feed file) is required".to_string())
+                }
+                None => None,
+            },
+            SourceKind::YoutubeTakeout => match &self.path {
+                Some(p) => {
+                    let resolved = resolve(p);
+                    (!resolved.exists())
+                        .then(|| format!("`path` {} does not exist", resolved.display()))
+                }
+                None => Some("`path` is required (a watch-history file or its folder)".to_string()),
+            },
+            SourceKind::YoutubeApi | SourceKind::Imap => None,
+        }
+    }
+
     /// Passwords whose glob matches `path`, in key order.
     pub fn pdf_passwords_for(&self, path: &str) -> Vec<String> {
         self.pdf_passwords
@@ -413,51 +454,149 @@ impl Config {
     pub fn load(path: &Path) -> Result<Loaded> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read collector config {}", path.display()))?;
-        let mut config: Config = serde_yaml_ng::from_str(&text)
+        Self::load_from_str(&text, path)
+    }
+
+    /// Parse YAML without resolving secrets or validating paths: the raw
+    /// `*_env` names and `${VAR}` references stay as written. For editors
+    /// (a GUI form) that need the config structure before any secret env
+    /// var exists on the machine.
+    pub fn parse_unresolved(text: &str) -> Result<Config> {
+        serde_yaml_ng::from_str(text).context("parse collector config as YAML")
+    }
+
+    /// Validate like [`Config::load`] but without requiring secret env
+    /// vars to be set: structural errors (unknown fields are already
+    /// rejected at parse, missing paths, duplicate names, bad regexes,
+    /// folder sources without rules) still fail; `*_env` references are
+    /// only checked for presence. Paths are rewritten absolute, as in
+    /// `load`. Relative paths resolve against `base_dir`.
+    pub fn validate_for_edit(&mut self, base_dir: &Path) -> Result<()> {
+        validate_inner(self, base_dir, false)
+    }
+
+    /// A copy safe to write back to disk: resolved secret values that
+    /// `load`/`validate` injected (`server.token`, IMAP `password`,
+    /// YouTube `api_key`) are stripped to their `*_env` reference, or to
+    /// a literal `${VAR}` reference when that is what the file held.
+    /// Literal secrets a user wrote into the YAML themselves
+    /// (`pdf_passwords`, a literal `token`/`password` with no env
+    /// spelling) are the user's own file content and are preserved —
+    /// except a resolved token/password, which is indistinguishable
+    /// from a literal after load and is therefore dropped (the config
+    /// stays committable via `token_env`/`password_env`).
+    pub fn saveable(&self) -> Config {
+        let mut out = self.clone();
+        out.server.token = strip_resolved_secret(&out.server.token, &out.server.token_env);
+        for src in &mut out.sources {
+            src.password = strip_resolved_secret(&src.password, &src.password_env);
+            src.api_key = None;
+        }
+        out
+    }
+
+    /// Serialize the [`Config::saveable`] view as YAML, omitting nulls
+    /// and empty collections so the output resembles a hand-written
+    /// config. Comments and key order of an existing file are *not*
+    /// preserved (serde round-trip) — a GUI must keep a raw-text editor
+    /// for users who care.
+    pub fn to_yaml(&self) -> Result<String> {
+        let mut value = serde_json::to_value(self.saveable()).context("serialize config")?;
+        strip_nulls_and_empty(&mut value);
+        serde_yaml_ng::to_string(&value).context("render config as YAML")
+    }
+
+    /// Load and fully resolve (secrets included) from config text;
+    /// `path` is used only to resolve relative paths and name errors.
+    pub fn load_from_str(text: &str, path: &Path) -> Result<Loaded> {
+        let config: Config = serde_yaml_ng::from_str(text)
             .with_context(|| format!("parse {} as YAML", path.display()))?;
         let base_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
+        config.resolve(&base_dir)
+    }
 
+    /// Resolve only the server connection (URL + bearer token: env name,
+    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), without
+    /// validating sources. For read-only clients of the server (the GUI
+    /// search/document proxy) that must keep working when a collector
+    /// source is temporarily invalid — e.g. its folder was moved. The
+    /// resolved token is also stored back into `server.token`, as
+    /// [`Config::resolve`] has always done.
+    pub fn resolve_server_connection(&mut self) -> Result<(String, String)> {
         let server_url = env_nonempty("MEM2_URL")
-            .or_else(|| config.server.url.clone().filter(|u| !u.trim().is_empty()))
+            .or_else(|| self.server.url.clone().filter(|u| !u.trim().is_empty()))
             .unwrap_or_else(|| "http://127.0.0.1:8799".to_string())
             .trim_end_matches('/')
             .to_string();
 
-        let raw_token = match &config.server.token_env {
-            Some(var) => Some(read_env_secret(var, "server.token_env")?),
-            None => config.server.token.clone(),
+        let raw_token = match &self.server.token_env {
+            Some(var) => match read_env_secret(var, "server.token_env") {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    // A keyring key or the standard env fallback wins over
+                    // a stale env-var name in the config (e.g. the GUI
+                    // stored a keyring key but the token_env-clearing save
+                    // was discarded). Only surface the missing-variable
+                    // error when no fallback exists.
+                    let has_fallback = keyring_token().is_some()
+                        || env_nonempty("MEM2_API_KEY").is_some()
+                        || env_nonempty("MEM2_TOKEN").is_some();
+                    if has_fallback {
+                        None
+                    } else {
+                        return Err(e);
+                    }
+                }
+            },
+            None => self.server.token.clone(),
         };
         let token = match raw_token {
             Some(t) => expand_env(&t)
                 .with_context(|| "expand server.token (${VAR} from the environment)")?,
-            None => env_nonempty("MEM2_API_KEY")
+            // Keyring before the env fallbacks: a key stored at runtime
+            // (GUI Settings) applies to the next load — every check/run
+            // re-loads — with no restart and no exported variable.
+            None => keyring_token()
+                .or_else(|| env_nonempty("MEM2_API_KEY"))
                 .or_else(|| env_nonempty("MEM2_TOKEN"))
                 .context(
                     "no mem2 API key: set server.token / server.token_env in the config, \
-                     or MEM2_API_KEY in the environment",
+                     store one in the OS keyring (GUI Settings), or set MEM2_API_KEY \
+                     in the environment",
                 )?,
         };
         if token.trim().is_empty() {
             bail!("mem2 API key is empty (server.token / token_env resolved to nothing)");
         }
-        config.server.token = Some(token.clone());
+        self.server.token = Some(token.clone());
+        Ok((server_url, token))
+    }
 
-        validate(&mut config, &base_dir)?;
+    /// Fully resolve a parsed config: server URL + API token (env name,
+    /// literal, keyring, then `MEM2_API_KEY`/`MEM2_TOKEN`), then validate
+    /// with secrets required. `load_from_str` is parse + this; the GUI
+    /// draft check calls this directly on the already-parsed draft so
+    /// restored literal secrets survive (a saveable-YAML round-trip
+    /// would strip them).
+    pub fn resolve(mut self, base_dir: &Path) -> Result<Loaded> {
+        let (server_url, token) = self.resolve_server_connection()?;
 
-        let state_path = match &config.state_file {
-            Some(p) => resolve_under(&base_dir, p),
+        validate_inner(&mut self, base_dir, true)?;
+
+        let state_path = match &self.state_file {
+            Some(p) => resolve_under(base_dir, p),
             None => base_dir.join("mem2-collect.state.json"),
         };
 
         Ok(Loaded {
-            config,
+            config: self,
             server_url,
             token,
-            base_dir,
+            base_dir: base_dir.to_path_buf(),
             state_path,
         })
     }
@@ -596,7 +735,39 @@ fn close_objects(value: &mut serde_json::Value) {
     }
 }
 
-fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
+/// A resolved secret collapses to its env reference: nothing when an
+/// `*_env` spelling exists, the literal `${VAR}` text when the file
+/// itself held only a reference, otherwise nothing (a post-load literal
+/// is a resolved secret value and must not be written back).
+fn strip_resolved_secret(value: &Option<String>, env_name: &Option<String>) -> Option<String> {
+    if env_name.is_some() {
+        return None;
+    }
+    value.as_ref().filter(|v| v.contains("${")).cloned()
+}
+
+fn strip_nulls_and_empty(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.retain(|_, v| {
+                !v.is_null()
+                    && !(v.as_array().is_some_and(|a| a.is_empty()))
+                    && !(v.as_object().is_some_and(|o| o.is_empty()))
+            });
+            for child in map.values_mut() {
+                strip_nulls_and_empty(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_nulls_and_empty(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_inner(config: &mut Config, base_dir: &Path, resolve_secrets: bool) -> Result<()> {
     if let Some(mb) = config.tools.stt.chunk_mb
         && (mb == 0 || mb > 25)
     {
@@ -656,55 +827,40 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
         }
         match src.kind {
             SourceKind::Folder | SourceKind::Maildir => {
-                let path = src.path.as_ref().ok_or_else(|| bad("`path` is required"))?;
-                let resolved = resolve_under(base_dir, &expand_home(path));
-                if !resolved.is_dir() {
-                    return Err(bad(&format!(
-                        "`path` {} is not a directory",
-                        resolved.display()
-                    )));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
-                src.path = Some(resolved);
+                let path = src.path.as_ref().expect("checked by local_path_error");
+                src.path = Some(resolve_under(base_dir, &expand_home(path)));
             }
             SourceKind::Rss => {
-                if src.url.is_none() && src.path.is_none() {
-                    return Err(bad(
-                        "one of `url` or `path` (a local feed file) is required",
-                    ));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
                 if let Some(p) = &src.path {
-                    let resolved = resolve_under(base_dir, &expand_home(p));
-                    if !resolved.is_file() {
-                        return Err(bad(&format!("`path` {} is not a file", resolved.display())));
-                    }
-                    src.path = Some(resolved);
+                    src.path = Some(resolve_under(base_dir, &expand_home(p)));
                 }
             }
             SourceKind::YoutubeTakeout => {
-                let path = src.path.as_ref().ok_or_else(|| {
-                    bad("`path` is required (a watch-history file or its folder)")
-                })?;
-                let resolved = resolve_under(base_dir, &expand_home(path));
-                if !resolved.exists() {
-                    return Err(bad(&format!(
-                        "`path` {} does not exist",
-                        resolved.display()
-                    )));
+                if let Some(err) = src.local_path_error(base_dir) {
+                    return Err(bad(&err));
                 }
-                src.path = Some(resolved);
+                let path = src.path.as_ref().expect("checked by local_path_error");
+                src.path = Some(resolve_under(base_dir, &expand_home(path)));
             }
             SourceKind::YoutubeApi => {
                 if src.channel_id.is_none() {
                     return Err(bad("`channel_id` is required"));
                 }
-                let key = match &src.api_key_env {
-                    Some(var) => read_env_secret(var, "api_key_env")
-                        .with_context(|| format!("source {name:?}"))?,
-                    None => {
-                        return Err(bad("`api_key_env` is required (a YouTube Data API v3 key)"));
-                    }
-                };
-                src.api_key = Some(key);
+                if src.api_key_env.is_none() {
+                    return Err(bad("`api_key_env` is required (a YouTube Data API v3 key)"));
+                }
+                if resolve_secrets {
+                    let var = src.api_key_env.as_deref().expect("checked above");
+                    let key = read_env_secret(var, "api_key_env")
+                        .with_context(|| format!("source {name:?}"))?;
+                    src.api_key = Some(key);
+                }
             }
             SourceKind::Imap => {
                 if src.host.is_none() || src.username.is_none() {
@@ -718,15 +874,17 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
                 if src.port.is_none() {
                     src.port = Some(if src.tls.unwrap_or(true) { 993 } else { 143 });
                 }
-                if let Some(pw) = &src.password {
-                    let expanded = expand_env(pw)
-                        .with_context(|| format!("source {name:?}: expand password"))?;
-                    src.password = Some(expanded);
-                }
-                if let Some(var) = &src.password_env {
-                    let pw = read_env_secret(var, "password_env")
-                        .with_context(|| format!("source {name:?}"))?;
-                    src.password = Some(pw);
+                if resolve_secrets {
+                    if let Some(pw) = &src.password {
+                        let expanded = expand_env(pw)
+                            .with_context(|| format!("source {name:?}: expand password"))?;
+                        src.password = Some(expanded);
+                    }
+                    if let Some(var) = &src.password_env {
+                        let pw = read_env_secret(var, "password_env")
+                            .with_context(|| format!("source {name:?}"))?;
+                        src.password = Some(pw);
+                    }
                 }
             }
         }
@@ -743,22 +901,80 @@ fn validate(config: &mut Config, base_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolve `p` against `base` when relative; `~/` expands against `$HOME`.
+/// This machine's name as the first `external_id` segment for collected
+/// files (`{machine}:{prefix}:{source}:{relpath}`), so two machines
+/// collecting same-named sources never collide on the server. Sanitized
+/// to `[a-z0-9-]` (lowercase, other runs collapsed to `-`, trimmed);
+/// "unknown" when the hostname cannot be read.
+pub fn local_machine_name() -> String {
+    sanitize_machine_name(
+        &hostname::get()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+fn sanitize_machine_name(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    for c in lowered.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "unknown".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Resolve `p` against `base` when relative; `~/` (`~\` on Windows)
+/// expands against the user's home directory.
 fn resolve_under(base: &Path, p: &Path) -> PathBuf {
     let p = expand_home(p);
     if p.is_absolute() { p } else { base.join(p) }
 }
 
+/// The user's home directory: `$HOME` on Unix; on Windows the logon
+/// session carries `USERPROFILE` (and `HOMEDRIVE`+`HOMEPATH` as a
+/// fallback), not `HOME`, unless Git Bash/MSYS2 set it.
+pub fn home_dir() -> Option<PathBuf> {
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(v) = std::env::var_os(var)
+            && !v.is_empty()
+        {
+            return Some(PathBuf::from(v));
+        }
+    }
+    let drive = std::env::var_os("HOMEDRIVE")?;
+    let path = std::env::var_os("HOMEPATH")?;
+    if drive.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(format!(
+        "{}{}",
+        drive.to_string_lossy(),
+        path.to_string_lossy()
+    )))
+}
+
 pub fn expand_home(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+    for prefix in ["~/", "~\\"] {
+        if let Some(rest) = s.strip_prefix(prefix)
+            && let Some(home) = home_dir()
+        {
+            return home.join(rest);
         }
-    } else if s == "~"
-        && let Some(home) = std::env::var_os("HOME")
+    }
+    if s == "~"
+        && let Some(home) = home_dir()
     {
-        return PathBuf::from(home);
+        return home;
     }
     p.to_path_buf()
 }
@@ -775,6 +991,39 @@ fn read_env_secret(var: &str, field: &str) -> Result<String> {
         bail!("{field} names ${var}, which is set but empty");
     }
     Ok(v)
+}
+
+/// OS-keyring location of the GUI-stored server API key. One entry per
+/// machine: the GUI and the standalone daemon share a single server
+/// config per installation, so a fixed account is enough.
+pub const KEYRING_SERVICE: &str = "mem2-collect";
+pub const KEYRING_ACCOUNT: &str = "server-api-key";
+
+/// The keyring-stored API key, if any. Best-effort: `None` when no entry
+/// exists or no secret service is reachable (headless/CI), so loads keep
+/// working via `token_env`/literal/env exactly as before.
+pub fn keyring_token() -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).ok()?;
+    entry.get_password().ok().filter(|v| !v.trim().is_empty())
+}
+
+pub fn keyring_has_token() -> bool {
+    keyring_token().is_some()
+}
+
+pub fn keyring_set_token(value: &str) -> Result<()> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
+    entry.set_password(value)?;
+    Ok(())
+}
+
+pub fn keyring_delete_token() -> Result<()> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Expand `${VAR}` references. An unset variable is an error rather than an
@@ -823,7 +1072,9 @@ mod tests {
 
     #[test]
     fn committed_schema_matches_generated() {
-        let committed = include_str!("../collector.schema.json");
+        // Windows checkouts may carry CRLF (autocrlf); the generated schema
+        // always uses LF, so normalize before comparing.
+        let committed = include_str!("../collector.schema.json").replace("\r\n", "\n");
         assert_eq!(committed, json_schema().unwrap());
     }
 
@@ -837,6 +1088,26 @@ mod tests {
         );
         assert_eq!(expand_env("no refs $here").unwrap(), "no refs $here");
         assert!(expand_env("${MEM2_COLLECT_UNSET_VAR_XYZ}").is_err());
+    }
+
+    #[test]
+    fn token_env_unset_errors_without_fallback_and_falls_back_with_one() {
+        let text = "server:\n  url: http://127.0.0.1:8799\n  token_env: MEM2_COLLECT_UNSET_VAR_XYZ\nsources: []\n";
+        // SAFETY: tests run in one process and no other test reads
+        // MEM2_API_KEY; both phases run here sequentially.
+        unsafe { std::env::remove_var("MEM2_API_KEY") };
+        unsafe { std::env::remove_var("MEM2_TOKEN") };
+        if keyring_token().is_none() {
+            let err = Config::load_from_str(text, Path::new("collect.yaml")).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("MEM2_COLLECT_UNSET_VAR_XYZ"),
+                "{err:#}"
+            );
+        }
+        unsafe { std::env::set_var("MEM2_API_KEY", "fallback-secret") };
+        let loaded = Config::load_from_str(text, Path::new("collect.yaml")).unwrap();
+        assert_eq!(loaded.token, "fallback-secret");
+        unsafe { std::env::remove_var("MEM2_API_KEY") };
     }
 
     fn write_config(dir: &Path, extra: &str) -> PathBuf {
@@ -1074,6 +1345,145 @@ mod tests {
         let err = Config::load(&p).unwrap_err();
         assert!(format!("{err:#}").contains("ocr_mode"), "{err:#}");
         cleanup(&dir);
+    }
+
+    #[test]
+    fn server_connection_resolves_despite_missing_source_folder() {
+        let dir = tempfile_dir();
+        let missing = dir.join("moved-away");
+        let text = format!(
+            "server:\n  url: http://127.0.0.1:8799\n  token: test-token-123456\nsources:\n  - type: folder\n    path: {}\n    rules: [{{path_glob: \"*\"}}]\n",
+            missing.display()
+        );
+        // Connection-only resolution (the GUI client proxy) ignores the
+        // missing source folder…
+        let mut config = Config::parse_unresolved(&text).unwrap();
+        let (url, token) = config.resolve_server_connection().unwrap();
+        assert_eq!(url, "http://127.0.0.1:8799");
+        assert_eq!(token, "test-token-123456");
+        assert_eq!(config.server.token.as_deref(), Some("test-token-123456"));
+        // …while a full load (the collector) still rejects it.
+        let err = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap_err();
+        assert!(format!("{err:#}").contains("is not a directory"), "{err:#}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn local_path_error_flags_missing_local_paths() {
+        let dir = tempfile_dir();
+        let existing = dir.join("here");
+        std::fs::create_dir_all(&existing).unwrap();
+        let missing = dir.join("moved-away");
+        let yaml = format!(
+            "sources:\n  - type: folder\n    path: {0}\n  - type: folder\n    path: {1}\n  - type: rss\n    path: {0}\n  - type: youtube_takeout\n    path: {0}\n  - type: imap\n    host: imap.example.org\n",
+            missing.display(),
+            existing.display()
+        );
+        let config = Config::parse_unresolved(&yaml).unwrap();
+        let folder_err = config.sources[0].local_path_error(&dir).unwrap();
+        assert!(folder_err.contains("is not a directory"), "{folder_err}");
+        assert!(folder_err.contains("moved-away"), "{folder_err}");
+        assert_eq!(config.sources[1].local_path_error(&dir), None);
+        let rss_err = config.sources[2].local_path_error(&dir).unwrap();
+        assert!(rss_err.contains("is not a file"), "{rss_err}");
+        let takeout_err = config.sources[3].local_path_error(&dir).unwrap();
+        assert!(takeout_err.contains("does not exist"), "{takeout_err}");
+        // Remote sources have no local path to check.
+        assert_eq!(config.sources[4].local_path_error(&dir), None);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn sanitize_machine_name_cases() {
+        assert_eq!(
+            sanitize_machine_name("ThinkPad_X1.local"),
+            "thinkpad-x1-local"
+        );
+        assert_eq!(sanitize_machine_name("  My PC!! "), "my-pc");
+        assert_eq!(sanitize_machine_name("--a--b--"), "a--b");
+        assert_eq!(sanitize_machine_name(""), "unknown");
+        assert_eq!(sanitize_machine_name("!!!"), "unknown");
+        assert!(!local_machine_name().is_empty());
+    }
+
+    #[test]
+    fn saveable_strips_resolved_secrets() {
+        // SAFETY: tests run in one process; no other thread reads this var.
+        unsafe { std::env::set_var("MEM2_COLLECT_TEST_KEY", "s3cret") }
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let text = format!(
+            "server:\n  url: http://127.0.0.1:8799\n  token_env: MEM2_COLLECT_TEST_KEY\nsources:\n  - type: folder\n    path: {}\n    rules: [{{filename_glob: \"*.md\"}}]\n",
+            dir.join("vault").display()
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        assert_eq!(loaded.config.server.token.as_deref(), Some("s3cret"));
+
+        let yaml = loaded.config.to_yaml().unwrap();
+        assert!(!yaml.contains("s3cret"), "resolved token leaked:\n{yaml}");
+        assert!(yaml.contains("token_env"), "{yaml}");
+        // Round-trip: the saved form parses and edit-validates.
+        let mut reparsed = Config::parse_unresolved(&yaml).unwrap();
+        reparsed.validate_for_edit(&dir).unwrap();
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn saveable_keeps_var_reference_literal() {
+        let mut config = Config::parse_unresolved(
+            "server:\n  token: \"${MEM2_COLLECT_TEST_KEY}\"\nsources: []\n",
+        )
+        .unwrap();
+        config.server.token = Some("resolved-value".into());
+        // A post-load literal is indistinguishable from a resolved
+        // secret, so it is dropped rather than written back.
+        assert_eq!(config.saveable().server.token, None);
+
+        let fresh =
+            Config::parse_unresolved("server:\n  token: \"${MEM2_COLLECT_TEST_KEY}\"\n").unwrap();
+        assert_eq!(
+            fresh.saveable().server.token.as_deref(),
+            Some("${MEM2_COLLECT_TEST_KEY}")
+        );
+    }
+
+    #[test]
+    fn validate_for_edit_does_not_require_secret_envs() {
+        let dir = tempfile_dir();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let text = format!(
+            "server:\n  token_env: MEM2_COLLECT_UNSET_VAR_XYZ\nsources:\n  - type: folder\n    path: {}\n    rules: [{{filename_glob: \"*.md\"}}]\n  - type: youtube_api\n    channel_id: UCx\n    api_key_env: MEM2_COLLECT_UNSET_VAR_XYZ\n  - type: imap\n    host: imap.example.org\n    username: u\n    password_env: MEM2_COLLECT_UNSET_VAR_XYZ\n",
+            dir.join("vault").display()
+        );
+        let mut config = Config::parse_unresolved(&text).unwrap();
+        config.validate_for_edit(&dir).unwrap();
+        // Resolution (load) still requires the env vars.
+        assert!(Config::load_from_str(&text, &dir.join("collect.yaml")).is_err());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn expand_home_prefers_home_then_userprofile() {
+        let old_home = std::env::var_os("HOME");
+        let old_profile = std::env::var_os("USERPROFILE");
+        // SAFETY: tests run in one process; restored below before asserts
+        // that could panic are avoided by checking first.
+        unsafe {
+            std::env::remove_var("HOME");
+            std::env::set_var("USERPROFILE", r"C:\Users\test");
+            let expanded = expand_home(Path::new("~/vault"));
+            let backslash = expand_home(Path::new("~\\vault"));
+            match old_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match old_profile {
+                Some(v) => std::env::set_var("USERPROFILE", v),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+            assert_eq!(expanded, PathBuf::from(r"C:\Users\test").join("vault"));
+            assert_eq!(backslash, PathBuf::from(r"C:\Users\test").join(r"vault"));
+        }
     }
 
     fn tempfile_dir() -> PathBuf {

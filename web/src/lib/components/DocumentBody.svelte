@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { Highlight } from "mem2-ui";
+
   import { parseDocumentBody, type BodyRow, type Segment } from "../documentBody";
-  import Highlight from "./Highlight.svelte";
 
   interface Props {
     body: string;

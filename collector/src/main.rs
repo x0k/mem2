@@ -12,13 +12,10 @@
 //! directory walk, not a re-extraction.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use mem2_collect::client::Client;
 use mem2_collect::config::{Config, RuleConfig, SourceConfig, SourceKind};
-use mem2_collect::sources::{Ctx, run_source};
-use mem2_collect::state::State;
+use mem2_collect::service::{CheckResult, CollectorService};
 use mem2_collect::tools::Tools;
 
 struct Args {
@@ -104,9 +101,8 @@ async fn main() -> Result<()> {
     let args = parse_args()?;
     init_tracing();
 
-    let loaded =
+    let mut loaded =
         Config::load(&args.config).with_context(|| format!("load {}", args.config.display()))?;
-    let mut config = loaded.config;
     if let Some(import_path) = &args.import {
         let path = if import_path.is_dir() || import_path.is_file() {
             import_path.clone()
@@ -114,7 +110,7 @@ async fn main() -> Result<()> {
             anyhow::bail!("--import path {} does not exist", import_path.display());
         };
         let import_is_file = path.is_file();
-        config.sources = vec![SourceConfig {
+        loaded.config.sources = vec![SourceConfig {
             name: Some("import".into()),
             kind: SourceKind::Folder,
             path: Some(path.clone()),
@@ -146,10 +142,10 @@ async fn main() -> Result<()> {
         let _ = import_is_file;
     }
 
-    let tools = Tools::resolve(&config.tools);
+    let tools = Tools::resolve(&loaded.config.tools);
     tracing::info!(
         server = %loaded.server_url,
-        sources = config.sources.len(),
+        sources = loaded.config.sources.len(),
         state = %loaded.state_path.display(),
         pdf_text = tools.command("extract_pdf_text").is_some(),
         ocr = tools.has_ocr(),
@@ -161,231 +157,49 @@ async fn main() -> Result<()> {
     );
 
     if args.check {
-        let code = run_checks(&loaded.server_url, &loaded.token, &config).await;
-        std::process::exit(code);
+        let results = CollectorService::run_checks(&loaded).await;
+        std::process::exit(format_check(&results));
     }
 
-    if config.sources.is_empty() && args.import.is_none() {
+    if loaded.config.sources.is_empty() && args.import.is_none() {
         tracing::warn!(
             "no sources configured under `sources:`; nothing to poll (try --import <path> for a one-shot import)"
         );
     }
-    let client = if args.dry_run {
-        Client::DryRun
-    } else {
-        Client::new(&loaded.server_url, &loaded.token)?
-    };
-    let feed_http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("mem2-collect")
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .context("build feed HTTP client")?;
-
-    let ctx = Ctx {
-        client: &client,
-        tools: &tools,
-        http: &feed_http,
-        config: &config,
-    };
-    let mut state = State::load(&loaded.state_path)?;
+    let mut service = CollectorService::new(loaded, args.dry_run)?;
 
     if args.once {
-        let mut failed_sources = 0usize;
-        for (i, src) in config.sources.iter().enumerate() {
-            let stats = run_source(src, i, &ctx, &mut state).await;
-            if stats.failed > 0 {
-                failed_sources += 1;
-            }
-            state
-                .save(&loaded.state_path)
-                .context("save collector state")?;
-        }
+        let outcomes = service.run_once(&mut |_| {}).await?;
+        let failed_sources = outcomes.iter().filter(|o| o.stats.failed > 0).count();
         if failed_sources > 0 {
             tracing::warn!(failed_sources, "finished with failures (see log)");
         }
         return Ok(());
     }
 
-    let mut next_due: Vec<std::time::Instant> = config
-        .sources
-        .iter()
-        .map(|_| std::time::Instant::now())
-        .collect();
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            sig = wait_for_signal() => {
-                tracing::info!(signal = sig, "shutdown signal received");
-                break;
-            }
-        }
-        let now = std::time::Instant::now();
-        for (i, src) in config.sources.iter().enumerate() {
-            if now >= next_due[i] {
-                run_source(src, i, &ctx, &mut state).await;
-                if let Err(e) = state.save(&loaded.state_path) {
-                    tracing::error!(error = %e, "save collector state failed");
-                }
-                next_due[i] = std::time::Instant::now() + src.interval(config.interval_secs);
-            }
-        }
-    }
-    state
-        .save(&loaded.state_path)
-        .context("save collector state")?;
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let _signal_task = tokio::spawn(async move {
+        let sig = wait_for_signal().await;
+        tracing::info!(signal = sig, "shutdown signal received");
+        let _ = shutdown_tx.send(true);
+    });
+    service.run_daemon(&mut shutdown_rx, &mut |_| {}).await?;
     tracing::info!("stopped");
     Ok(())
 }
 
-/// `--check`: config already parsed and validated by `Config::load`;
-/// probe every configured connection and report per-check results.
-async fn run_checks(server_url: &str, token: &str, config: &Config) -> i32 {
+/// Print structured `--check` results in the CLI's line format and
+/// return the process exit code (0 = all probes passed).
+fn format_check(results: &[CheckResult]) -> i32 {
     let mut failures = 0usize;
-    let mut report = |label: String, result: Result<String>| match result {
-        Ok(msg) => println!("ok   {label}: {msg}"),
-        Err(e) => {
+    for result in results {
+        if result.ok {
+            println!("ok   {}: {}", result.label, result.message);
+        } else {
             failures += 1;
-            println!("FAIL {label}: {e:#}");
-        }
-    };
-
-    let names: Vec<String> = config
-        .sources
-        .iter()
-        .enumerate()
-        .map(|(i, s)| s.name(i))
-        .collect();
-    println!(
-        "ok   config: {} source(s) [{}]",
-        config.sources.len(),
-        names.join(", ")
-    );
-
-    report(
-        format!("mem2 server {server_url}"),
-        mem2_collect::client::check_server(server_url, token).await,
-    );
-
-    let http = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("mem2-collect")
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("FAIL build HTTP client: {e:#}");
-            return 1;
-        }
-    };
-
-    if let Some(url) = &config.tools.stt.url {
-        let result = async {
-            let resp = http.get(url).send().await.context("GET stt endpoint")?;
-            Ok(format!("reachable (HTTP {})", resp.status()))
-        };
-        report(
-            "stt api".to_string(),
-            tokio::time::timeout(Duration::from_secs(15), result)
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
-        );
-    }
-
-    for (i, src) in config.sources.iter().enumerate() {
-        let name = src.name(i);
-        match src.kind {
-            SourceKind::Rss => {
-                let Some(url) = &src.url else { continue };
-                let result = async {
-                    let resp = http.get(url).send().await.context("GET feed")?;
-                    if resp.status().is_success() {
-                        Ok(format!("HTTP {}", resp.status()))
-                    } else {
-                        anyhow::bail!("HTTP {}", resp.status())
-                    }
-                };
-                report(
-                    format!("feed {name:?} {url}"),
-                    tokio::time::timeout(Duration::from_secs(15), result)
-                        .await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
-                );
-            }
-            SourceKind::Imap => {
-                let result = async {
-                    let host = src.host.clone().unwrap_or_default();
-                    let port = src.port.unwrap_or(993);
-                    let mut client = mem2_collect::imap::ImapClient::connect(
-                        &host,
-                        port,
-                        src.tls.unwrap_or(true),
-                    )
-                    .await
-                    .context("IMAP connect")?;
-                    client
-                        .login(
-                            src.username.as_deref().unwrap_or(""),
-                            src.password.as_deref().unwrap_or(""),
-                        )
-                        .await
-                        .context("IMAP login")?;
-                    let mailbox = src.mailbox.clone().unwrap_or_else(|| "INBOX".to_string());
-                    client.select(&mailbox).await.context("IMAP select")?;
-                    client.logout().await;
-                    Ok(format!("login + select {mailbox} OK"))
-                };
-                report(
-                    format!("imap {name:?}"),
-                    tokio::time::timeout(Duration::from_secs(20), result)
-                        .await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 20s"))),
-                );
-            }
-            SourceKind::YoutubeApi => {
-                let (Some(channel), Some(key)) = (&src.channel_id, &src.api_key) else {
-                    continue;
-                };
-                let result = async {
-                    let resp = http
-                        .get("https://www.googleapis.com/youtube/v3/channels")
-                        .query(&[
-                            ("part", "snippet"),
-                            ("id", channel.as_str()),
-                            ("key", key.as_str()),
-                        ])
-                        .send()
-                        .await
-                        .context("GET YouTube Data API")?;
-                    let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
-                    if status.is_success() {
-                        Ok(format!("HTTP {status}"))
-                    } else {
-                        let detail = serde_json::from_str::<serde_json::Value>(&text)
-                            .ok()
-                            .and_then(|v| {
-                                v.get("error")
-                                    .and_then(|e| e.get("message"))
-                                    .and_then(|m| m.as_str())
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_else(|| text.chars().take(200).collect());
-                        anyhow::bail!("HTTP {status}: {detail}")
-                    }
-                };
-                report(
-                    format!("youtube api {name:?}"),
-                    tokio::time::timeout(Duration::from_secs(15), result)
-                        .await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out after 15s"))),
-                );
-            }
-            _ => {}
+            println!("FAIL {}: {}", result.label, result.message);
         }
     }
-
     if failures == 0 {
         println!("check: PASS");
         0
@@ -395,6 +209,7 @@ async fn run_checks(server_url: &str, token: &str, config: &Config) -> i32 {
     }
 }
 
+#[cfg(unix)]
 async fn wait_for_signal() -> &'static str {
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .expect("install SIGINT handler");
@@ -404,6 +219,16 @@ async fn wait_for_signal() -> &'static str {
         _ = sigint.recv() => "SIGINT",
         _ = sigterm.recv() => "SIGTERM",
     }
+}
+
+/// Windows has no SIGTERM; Ctrl+C in the console is the shutdown signal
+/// a foreground daemon can receive.
+#[cfg(not(unix))]
+async fn wait_for_signal() -> &'static str {
+    tokio::signal::ctrl_c()
+        .await
+        .expect("install Ctrl+C handler");
+    "Ctrl+C"
 }
 
 fn init_tracing() {

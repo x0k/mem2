@@ -14,6 +14,7 @@ import { readDocument, readSelection } from "./adapters";
 import type { SelectionInfo } from "./adapters/generic";
 import { runInTab } from "./adapters/run";
 import { decideCapture } from "./decision";
+import { errorText } from "./errors";
 import { startHighlighter, type HighlighterStrings } from "./highlighter";
 import { mem2CreateDocument } from "./mem2-client";
 import { applySiteRule, matchingSiteRule, runPipeline } from "./pipeline";
@@ -32,6 +33,7 @@ import {
   removeQueued,
   scheduleAlarm,
 } from "./queue";
+import { siteHostFor } from "./serverUrl";
 import {
   authBlocked,
   blockAuth,
@@ -488,10 +490,7 @@ async function captureAndFlash(
     });
     return result;
   } catch (error) {
-    await applyActionState(
-      tabId,
-      errorStatus(String((error && (error as Error).message) || error)),
-    );
+    await applyActionState(tabId, errorStatus(errorText(error)));
     throw error;
   }
 }
@@ -635,7 +634,7 @@ async function autoCapture(tabId: number, rawUrl: string, extraDelayMs?: number)
   } catch (error) {
     // A page can disappear mid-capture, and the server may be down. Neither is
     // worth a notification; the popup shows the last failure.
-    const message = String((error && (error as Error).message) || error);
+    const message = errorText(error);
     await applyActionState(tabId, errorStatus(message));
     await recordLast({
       mode: "auto",
@@ -712,7 +711,7 @@ async function drainQueue(): Promise<QueueDrainResponse> {
         await recordLast({
           mode: "retry",
           url: item.url || "",
-          error: `dropped from outbox: ${String((error && (error as Error).message) || error)}`,
+          error: `dropped from outbox: ${errorText(error)}`,
         });
       }
     }
@@ -726,14 +725,6 @@ async function drainQueue(): Promise<QueueDrainResponse> {
   }
 
   return { ...(await queueInfo()), drained, dropped };
-}
-
-/// A bare host for the user's own site rules. Stripping `www.` makes the rule
-/// cover the common alternate form too.
-function siteHostFor(rawUrl: string): string {
-  const url = parseUrl(rawUrl);
-  if (!url) return "";
-  return url.hostname.toLowerCase().replace(/^www\./, "");
 }
 
 /// The two URLPatterns a quick rule writes: the host itself and its subdomains.
@@ -1058,7 +1049,7 @@ browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (error) =>
       sendResponse({
         ok: false,
-        error: String((error && (error as Error).message) || error),
+        error: errorText(error),
       }),
   );
   return true;

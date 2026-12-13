@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "svelte": true,
+  "sortImports": true,
+  "sortTailwindcss": true,
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/dist-firefox/**",
+    "**/.svelte-kit/**",
+    "**/node_modules/**",
+    "**/src/lib/paraglide/**",
+    "**/src/paraglide/**",
+    "**/project.inlang/**",
+    "server/**",
+    "collector/**",
+    "docs/**",
+    "registries/**",
+    "android/**",
+    "data/**",
+    "target/**"
+  ]
+}

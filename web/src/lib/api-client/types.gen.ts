@@ -418,6 +418,7 @@ export type Hit = {
   distance?: number | null;
   document_id: string;
   domain?: string | null;
+  external_id?: string | null;
   /**
    * Which legs found it.
    */

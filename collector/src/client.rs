@@ -43,7 +43,7 @@ struct CaptureBody<'a> {
 }
 
 /// Outcome counters for one source poll, for the log line.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct Stats {
     pub created: usize,
     pub updated: usize,

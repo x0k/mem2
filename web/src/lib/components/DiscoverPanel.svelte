@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { Alert, Badge, Button, PanelHead } from "mem2-ui";
+  import { Alert, Badge, Button, Highlight, PanelHead } from "mem2-ui";
+  import { sourceIcon } from "mem2-ui/source-icons.js";
+  import { createQuery, debounce } from "mem2-ui/task.svelte.js";
 
   import { m } from "#lib/paraglide/messages.js";
 
   import { errorText, failureText } from "../api";
   import { createDocument, discover as discoverWeb } from "../api-client";
   import { ExternalLink } from "../icons";
-  import { sourceIcon } from "../source-icons";
-  import { createQuery, debounce } from "../task.svelte";
   import type { CaptureInput, DiscoverResponse, DiscoverResult } from "../types";
-  import Highlight from "./Highlight.svelte";
 
   interface Props {
     /// The search box's query: discover runs for the same words as memory search.
@@ -29,7 +28,7 @@
   let capturing = $state<Record<string, boolean>>({});
   // Debounced like the memory search's first page, but longer: this is a remote
   // web-search call, so every pause in typing should not fire one. Aborting the
-  // previous run cancels the pending call (see `debounce` in task.svelte.ts).
+  // previous run cancels the pending call (see `debounce` from mem2-ui).
   const fetchDiscover = debounce(
     (signal: AbortSignal, q: string) => discoverWeb({ query: q, max_results: 5 }, signal),
     () => 600,

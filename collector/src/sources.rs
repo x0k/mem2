@@ -138,6 +138,7 @@ async fn run_folder(
 ) -> Result<Stats> {
     let root = src.path.clone().context("folder source without path")?;
     let mut stats = Stats::default();
+    let machine = crate::config::local_machine_name();
     let prefix = folder_prefix(src);
     tracing::debug!(
         source = %name,
@@ -151,7 +152,7 @@ async fn run_folder(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let external_id = format!("{prefix}:{name}:{rel}");
+        let external_id = format!("{machine}:{prefix}:{name}:{rel}");
         pass_single_file(src, &fake_src, &external_id, name, ctx, state, &mut stats).await;
         return Ok(stats);
     }
@@ -193,7 +194,7 @@ async fn run_folder(
 
     for path in files {
         let rel = rel_slashes(&root, &path);
-        let external_id = format!("{prefix}:{name}:{rel}");
+        let external_id = format!("{machine}:{prefix}:{name}:{rel}");
         process_file(src, &path, &rel, &external_id, name, ctx, state, &mut stats).await;
     }
     Ok(stats)
@@ -443,25 +444,6 @@ async fn import_file(
     }
     if ext == "html" || ext == "htm" {
         let text = String::from_utf8_lossy(bytes);
-        if text.contains("youtube.com/watch?v=") && text.contains("mdl-typography--body-1") {
-            let entries = crate::youtube::parse_watch_history_html(&text);
-            if !entries.is_empty() {
-                for entry in &entries {
-                    rctx.subject = Some(entry.title.clone());
-                    note!(
-                        send_ruled(
-                            ctx,
-                            src,
-                            &rctx,
-                            crate::youtube::entry_doc(entry, None),
-                            stats
-                        )
-                        .await
-                    );
-                }
-                return Ok((record_ok, captured));
-            }
-        }
         if text.contains("NETSCAPE-Bookmark-file-1") {
             let docs = parse_netscape_bookmarks(&text);
             for doc in docs {
@@ -829,7 +811,9 @@ async fn run_maildir(
             }
         };
         let rctx = RuleContext {
-            relpath: path.to_string_lossy().into_owned(),
+            // Slash-normalized like folder relpaths, so `path_glob`
+            // rules behave the same on Windows.
+            relpath: path.to_string_lossy().replace('\\', "/"),
             filename: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1347,14 +1331,21 @@ async fn run_youtube_takeout(
                 continue;
             }
         };
-        let entries = crate::youtube::parse_watch_history_json(&bytes).unwrap_or_else(|| {
-            crate::youtube::parse_watch_history_html(&String::from_utf8_lossy(&bytes))
-        });
-        if entries.is_empty() {
-            tracing::warn!(path = %path.display(), "no watch-history entries parsed from Takeout file");
+        let Some(entries) = crate::youtube::parse_watch_history_json(&bytes) else {
+            let is_html = path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+            });
+            if is_html {
+                tracing::warn!(
+                    path = %path.display(),
+                    "watch-history.html is no longer supported; re-export from Google Takeout in JSON format (watch-history.json)"
+                );
+            } else {
+                tracing::warn!(path = %path.display(), "no watch-history entries parsed from Takeout file");
+            }
             stats.failed += 1;
             continue;
-        }
+        };
         for entry in &entries {
             let external_id = format!("youtube:{}", entry.video_id);
             let hash = combine_fingerprint(

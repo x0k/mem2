@@ -99,6 +99,9 @@ export default defineConfig(({ mode }) => {
       Icons({ compiler: "svelte" }),
       ...(authMode === "static" && token ? [devSignIn(token)] : []),
     ],
+    // mem2-ui's urlcanon module inlines its .wasm as a data URL (?inline);
+    // without this Vite tries to parse the asset as JS.
+    assetsInclude: ["**/*.wasm"],
     server: {
       proxy: {
         ...Object.fromEntries(

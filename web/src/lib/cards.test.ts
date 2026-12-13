@@ -9,6 +9,7 @@ function hit(overrides: Partial<Hit> = {}): Hit {
     seq: 1,
     title: "A title",
     url: null,
+    external_id: null,
     domain: null,
     source_type: "note",
     captured_at: "2026-01-01T00:00:00Z",

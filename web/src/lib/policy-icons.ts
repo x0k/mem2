@@ -30,3 +30,19 @@ export const policyIcons: Record<PolicyNodeKind, typeof Entry> = {
   remove: Remove,
   defer: Defer,
 };
+
+// Accent per node kind; the shared FlowNode owns the card layout, handles
+// and typography. Mid-tones (and tokens for entry/settle) read on both themes.
+export const nodeAccents: Record<string, string> = {
+  entry: "var(--mem2-accent)",
+  domain: "#ec4899",
+  url: "#3b82f6",
+  source: "#f59e0b",
+  readability: "#14b8a6",
+  visits: "#0ea5e9",
+  age: "#f97316",
+  model: "#a855f7",
+  settle: "var(--mem2-warn)",
+  remove: "#ef4444",
+  defer: "#0d9488",
+};

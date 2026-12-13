@@ -4,8 +4,10 @@
 // be self-contained. Keeping the error translation here means every adapter fails
 // with the same readable message when a page cannot be scripted.
 
+import { errorText } from "../errors";
+
 export function friendlyError(error: unknown): Error {
-  const message = String((error && (error as Error).message) || error);
+  const message = errorText(error);
   if (
     /cannot access|the extensions gallery cannot be scripted|cannot be scripted|missing host permission/i.test(
       message,

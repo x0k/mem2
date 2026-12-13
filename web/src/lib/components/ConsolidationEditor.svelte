@@ -1,13 +1,7 @@
 <script lang="ts">
-  import {
-    Background,
-    ConnectionMode,
-    Controls,
-    SvelteFlow,
-    type Connection,
-    type Edge,
-  } from "@xyflow/svelte";
+  import { Background, ConnectionMode, Controls, SvelteFlow, type Edge } from "@xyflow/svelte";
   import { Button, IconButton } from "mem2-ui";
+  import { createFlowEditor } from "mem2-ui/flow.js";
 
   import "@xyflow/svelte/style.css";
 
@@ -46,20 +40,20 @@
   const selectedNode = $derived(selected ? selected.data.node : null);
   const pipeline = $derived(normalisePolicy(policyFromFlow(nodes, edges)));
   const errors = $derived(validatePolicy(pipeline));
-  function selectNode(id: string | null): void {
-    nodes = nodes.map((node) =>
-      Boolean(node.selected) === (node.id === id) ? node : { ...node, selected: node.id === id },
-    );
-  }
-  function updateNode(patch: Partial<PolicyNode>): void {
-    if (!selected || !selectedNode) return;
-    const id = selected.id;
-    // A patch never changes the node's kind; the cast keeps the union member.
-    const updated = { ...selectedNode, ...patch } as PolicyNode;
-    nodes = nodes.map((node) =>
-      node.id === id ? { ...node, data: { ...node.data, node: updated } } : node,
-    );
-  }
+  const { selectNode, updateNode, removeSelected, isValidConnection, beforeConnect } =
+    createFlowEditor<PolicyNode, FlowNode>({
+      getNodes: () => nodes,
+      setNodes: (next) => {
+        nodes = next;
+      },
+      getEdges: () => edges,
+      setEdges: (next) => {
+        edges = next;
+      },
+      outputsFor,
+      flowEdgeFor,
+      isPinned: isPinnedNode,
+    });
   // Number fields delay write-back while empty/invalid: writing 0 on clear
   // would snap the input back and flash validation errors. The previous
   // value stays in the graph until a non-empty number parses, and the input
@@ -114,39 +108,6 @@
   }
   function isPinnedNode(node: PolicyNode): boolean {
     return node.kind === "entry";
-  }
-  function removeSelected(): void {
-    const node = selected;
-    if (!node || isPinnedNode(node.data.node)) return;
-    nodes = nodes.filter((entry) => entry.id !== node.id);
-    edges = edges.filter((edge) => edge.source !== node.id && edge.target !== node.id);
-  }
-  function isValidConnection(connection: Connection | Edge): boolean {
-    if (!connection.source || !connection.target) return false;
-    if (connection.source === connection.target) return false;
-    const source = nodes.find((node) => node.id === connection.source);
-    const target = nodes.find((node) => node.id === connection.target);
-    if (!source || !target) return false;
-    if (target.data.node.kind === "entry") return false;
-    if (!connection.sourceHandle) return false;
-    if (!outputsFor(source.data.node).some((output) => output.id === connection.sourceHandle)) {
-      return false;
-    }
-    return !edges.some(
-      (edge) =>
-        edge.source === connection.source && (edge.sourceHandle || "") === connection.sourceHandle,
-    );
-  }
-  function beforeConnect(connection: Connection): Edge | null {
-    if (!isValidConnection(connection)) return null;
-    const { source, target, sourceHandle } = connection;
-    if (!source || !target || !sourceHandle) return null;
-    const sourceNode = nodes.find((node) => node.id === source);
-    if (!sourceNode) return null;
-    return flowEdgeFor(
-      { id: `${source}-${sourceHandle}-${target}`, source, target, sourceHandle },
-      sourceNode.data.node,
-    );
   }
 </script>
 

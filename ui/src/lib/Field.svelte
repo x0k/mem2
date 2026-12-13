@@ -28,12 +28,12 @@
   ];
 </script>
 
-<label class={["flex flex-col gap-1.5 text-muted", controlClasses, extra]} for={forId}>
-  {#if label}<span class="text-[13px] text-muted">{label}</span>{/if}
+<label class={["text-muted flex flex-col gap-1.5", controlClasses, extra]} for={forId}>
+  {#if label}<span class="text-muted text-[13px]">{label}</span>{/if}
   {@render children()}
   {#if error}
-    <span class="text-xs leading-5 text-err">{error}</span>
+    <span class="text-err text-xs leading-5">{error}</span>
   {:else if hint}
-    <span class="text-xs leading-5 text-muted">{hint}</span>
+    <span class="text-muted text-xs leading-5">{hint}</span>
   {/if}
 </label>

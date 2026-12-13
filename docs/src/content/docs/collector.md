@@ -10,6 +10,10 @@ anything itself; the collector is the only part that reads your disk or
 polls the network, and it only posts to `POST /documents` with your API
 key.
 
+Prefer a window? The [desktop app](/desktop/) embeds the same collector
+and shares this config file — add and edit sources in forms there
+instead of editing YAML here.
+
 ## Quick start
 
 Copy [`collector/mem2-collect.example.yaml`](https://github.com/x0k/mem2/blob/main/collector/mem2-collect.example.yaml)
@@ -82,7 +86,11 @@ transcripts concatenated. Chunking caps are `tools.stt.chunk_mb`
 set, and the effective segment length is whichever cap hits first.
 Nothing is auto-detected: a capability exists only when configured in
 the `tools.commands` map with a command template using `{file}`,
-`{dir}`, `{stem}` (and `{url}` for yt-dlp, `{password}` for decryption).
+`{dir}`, `{stem}` (and `{url}` for the yt-dlp commands, `{secs}` for
+`segment_audio`, `{password}` for `prepare_pdf`, `{external_id}` for
+`post_capture`). For tools that print their result to stdout `{dir}` is
+the file's own folder; for tools that write files it is a fresh temp
+folder created for that run.
 Every integration goes through this one registry, named by task
 (`extract_pdf_text`, `ocr_image`, `transcribe`, `ocr_pdf`,
 `fetch_subtitles`, `extract_audio`, `prepare_pdf`, …) — the binary choice

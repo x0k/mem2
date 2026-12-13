@@ -53,6 +53,17 @@ export const nodeIcons: Record<PipelineNodeKind, UiIcon> = {
   skip: Ban,
 };
 
+// Accent per node kind. Mid-tone and token accents read on both themes.
+export const nodeAccents: Record<string, string> = {
+  entry: "var(--mem2-accent)",
+  url: "#ec4899",
+  seen: "#64748b",
+  quality: "#f59e0b",
+  decision: "#a855f7",
+  capture: "var(--mem2-ok)",
+  skip: "#f59e0b",
+};
+
 export const icons = {
   connection: Plug,
   capture: ScanEye,

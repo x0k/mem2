@@ -3,7 +3,7 @@
 # to WebAssembly). The SPA, docs and extension are separate pnpm workspace
 # packages.
 [workspace]
-members = ["server", "urlcanon", "collector"]
+members = ["server", "urlcanon", "collector", "collector-gui/src-tauri"]
 resolver = "3"
 
 [profile.release]

@@ -148,12 +148,140 @@
           license = licenses.mit;
         };
       };
+
+      # The collector GUI frontend: same sandboxed pnpm build as `web`,
+      # copied into collector-gui/dist where the Tauri crate embeds it.
+      guiSrc = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./package.json
+          ./pnpm-lock.yaml
+          ./pnpm-workspace.yaml
+          ./collector-gui/package.json
+          ./collector-gui/vite.config.ts
+          ./collector-gui/tsconfig.json
+          ./collector-gui/src
+          ./collector-gui/static
+          ./ui/package.json
+          ./ui/svelte.config.js
+          ./ui/tsconfig.json
+          ./ui/src
+        ];
+      };
+
+      guiWeb = pkgs.stdenv.mkDerivation (finalAttrs: {
+        pname = "mem2-collector-gui-web";
+        version = "0.1.1";
+        src = guiSrc;
+
+        pnpmDeps = pkgs.fetchPnpmDeps {
+          inherit (finalAttrs) pname version src;
+          pnpm = pkgs.pnpm_12;
+          fetcherVersion = 5;
+          hash = "sha256-6jp+gN9AP2RK3ll/RHqznVPhkw4VhxVmnQ/vdcN91S4=";
+        };
+
+        nativeBuildInputs = [
+          pkgs.nodejs_26
+          pkgs.pnpmConfigHook
+          pkgs.pnpm_12
+        ];
+
+        buildPhase = ''
+          runHook preBuild
+          pnpm --filter mem2-collector-gui run build
+          runHook postBuild
+        '';
+
+        installPhase = ''
+          runHook preInstall
+          cp -r collector-gui/dist $out
+          runHook postInstall
+        '';
+      });
+
+      # Rust workspace source for the GUI build (the whole workspace is
+      # present because Cargo resolves every member, but only
+      # mem2-collect-gui is installed below).
+      guiSource = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./server
+          ./urlcanon
+          ./collector
+          ./collector-gui/src-tauri
+        ];
+      };
+
+      collectorGui = pkgs.rustPlatform.buildRustPackage {
+        pname = "mem2-collect-gui";
+        version = "0.1.1";
+        src = guiSource;
+        postPatch = ''
+          mkdir -p collector-gui
+          cp -r ${guiWeb} collector-gui/dist
+        '';
+        cargoLock.lockFile = ./Cargo.lock;
+        # Same sandbox library fixups as the `mem2` derivation (see there).
+        preBuild = ''
+          unset AWS_LC_SYS_USE_SYSTEM
+          unset ZSTD_SYS_USE_PKG_CONFIG
+          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
+        '';
+        doCheck = false;
+        nativeBuildInputs = [
+          pkgs.pkg-config
+          pkgs.wrapGAppsHook3
+          pkgs.makeWrapper
+        ];
+        buildInputs = [
+          pkgs.gtk3
+          pkgs.webkitgtk_4_1
+          pkgs.libsoup_3
+          pkgs.libayatana-appindicator
+        ];
+        # The default cargo install hook copies every workspace binary;
+        # keep only the GUI and add the desktop entry + icon.
+        postInstall = ''
+          find $out/bin -type f ! -name mem2-collect-gui -delete
+          # Runtime environment the GApps hook does not provide here:
+          # libayatana-appindicator3 is dlopen'd for the tray icon, and
+          # WebKitGTK's sandbox does not work store-side.
+          mv $out/bin/mem2-collect-gui $out/bin/.mem2-collect-gui-real
+          makeWrapper $out/bin/.mem2-collect-gui-real $out/bin/mem2-collect-gui \
+            --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.libayatana-appindicator ]} \
+            --set WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS 1 \
+            --prefix GI_TYPELIB_PATH : "${lib.getLib pkgs.gtk3}/lib/girepository-1.0:${lib.getLib pkgs.webkitgtk_4_1}/lib/girepository-1.0" \
+            --set GSETTINGS_SCHEMA_DIR "${lib.getLib pkgs.glib}/share/glib-2.0/schemas:${lib.getLib pkgs.gtk3}/share/glib-2.0/schemas:${lib.getLib pkgs.webkitgtk_4_1}/share/glib-2.0/schemas"
+          mkdir -p $out/share/applications $out/share/icons/hicolor/256x256/apps
+          cp collector-gui/src-tauri/icons/128x128@2x.png $out/share/icons/hicolor/256x256/apps/io.github.x0k.mem2-collect.png
+          cat > $out/share/applications/io.github.x0k.mem2-collect.desktop <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=mem2 collect
+          Comment=Configure and run the mem2 collector
+          Exec=mem2-collect-gui
+          Icon=io.github.x0k.mem2-collect
+          Terminal=false
+          Categories=Utility;Network;
+          StartupWMClass=io.github.x0k.mem2-collect
+          EOF
+        '';
+        meta = with lib; {
+          description = "mem2-collect desktop GUI (Tauri shell around the collector library)";
+          mainProgram = "mem2-collect-gui";
+          license = licenses.mit;
+        };
+      };
     in
     {
       packages.${system} = {
         default = mem2;
         mem2 = mem2;
         web = web;
+        mem2-collect-gui = collectorGui;
       };
 
       # `meta.mainProgram` already makes `nix run path:.` work; the explicit app is
@@ -164,6 +292,14 @@
         program = "${mem2}/bin/mem2";
         meta = {
           description = "Run the mem2 HTTP service";
+        };
+      };
+
+      apps.${system}.mem2-collect-gui = {
+        type = "app";
+        program = "${collectorGui}/bin/mem2-collect-gui";
+        meta = {
+          description = "Run the mem2 collector GUI";
         };
       };
 
@@ -184,6 +320,12 @@
           pkgs.lld # wasm-ld for the extension's generated `urlcanon.wasm`
           pkgs.gcc
           pkgs.pkg-config
+          pkgs.webkitgtk_4_1 # collector-gui: Tauri's Linux webview (WebKitGTK)
+          pkgs.gtk3 # collector-gui: Tauri Linux windowing
+          pkgs.libsoup_3 # collector-gui: WebKitGTK HTTP stack
+          pkgs.libayatana-appindicator # collector-gui: tray icon (dlopen'd by Tauri on Linux)
+          pkgs.xz # collector-gui: liblzma.so.5 for the Tauri CLI's native addon
+          pkgs.xvfb-run # collector-gui: headless smoke runs of the GUI binary
           pkgs.sqlite # sqlite3 CLI: .backup, ad-hoc queries against data/mem2.db
 
           pkgs.curl # the capture/search smoke test
@@ -212,6 +354,10 @@
           if [ -n "''${BASH_VERSION:-}" ]; then
             source <(COMPLETE=bash mk) 2>/dev/null || true
           fi
+          # collector-gui: Tauri dlopens libayatana-appindicator3 at
+          # runtime for the tray icon, and the Tauri CLI's native addon
+          # dlopens liblzma.so.5; make the shell's copies findable.
+          export LD_LIBRARY_PATH="${pkgs.libayatana-appindicator}/lib:${lib.getLib pkgs.xz}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         '';
       };
 

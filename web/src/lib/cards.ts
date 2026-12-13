@@ -1,3 +1,7 @@
+import type { DocumentCardData, DocumentCardLabels } from "mem2-ui/DocumentCard.svelte";
+
+import { m } from "#lib/paraglide/messages.js";
+
 import type { Category, DocumentSummary, Hit } from "./types";
 
 /// One row in a paged memory list, whether it came from search or the archive.
@@ -16,6 +20,7 @@ export interface MemoryCard {
   chunk_ordinal?: number | null;
   word_count?: number;
   embedded?: boolean;
+  external_id?: string | null;
   /// Labels from the categorization job, shown as context chips.
   categories?: Category[];
 }
@@ -44,6 +49,7 @@ export function documentCard(doc: DocumentSummary): MemoryCard {
     snippet: doc.summary ?? undefined,
     word_count: doc.word_count,
     embedded: doc.embedded,
+    external_id: doc.external_id ?? null,
     categories: doc.categories,
   };
 }
@@ -75,5 +81,46 @@ export function hitCard(hit: Hit): MemoryCard {
     categories: hit.categories,
     distance: hit.distance,
     chunk_ordinal: hit.chunk_ordinal,
+    external_id: hit.external_id ?? null,
+  };
+}
+
+/// Copy for the shared DocumentCard, from this app's Paraglide catalog.
+export const webDocumentCardLabels: DocumentCardLabels = {
+  matchedBoth: m.card_matched_both(),
+  matchedText: m.card_matched_text(),
+  matchedSemantic: m.card_matched_semantic(),
+  percentSimilar: (percent) => m.card_percent_similar({ percent }),
+  vectorDistanceTitle: (distance) =>
+    m.card_vector_distance_title({ distance: distance.toFixed(3) }),
+  cosineDistanceTitle: (distance) =>
+    m.card_cosine_distance_title({ distance: distance.toFixed(3) }),
+  filterByCategory: (kind, label) => m.card_filter_by_category({ kind, label }),
+  filterByDomain: (domain) => m.card_filter_by_domain({ domain }),
+  notFullyEmbedded: m.card_not_fully_embedded(),
+  openOriginal: m.common_open_original(),
+  chunk: (number) => m.card_chunk({ number }),
+  wordCount: (count) => m.card_word_count({ count }),
+};
+
+/// Adapt a web MemoryCard row to the shared DocumentCard view-model.
+export function toDocumentCardData(item: MemoryCard): DocumentCardData {
+  return {
+    id: item.document_id,
+    title: item.title,
+    snippet: item.snippet ?? null,
+    sourceType: item.source_type,
+    sourceLabel: item.source_type,
+    domain: item.domain,
+    url: item.url,
+    capturedAt: item.captured_at,
+    categories: item.categories ?? [],
+    matched: item.matched,
+    distance: item.distance,
+    chunkOrdinal: item.chunk_ordinal,
+    wordCount: item.word_count,
+    embedded: item.embedded,
+    externalId: item.external_id ?? null,
+    fallbackTitle: item.document_id,
   };
 }

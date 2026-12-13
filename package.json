@@ -2,10 +2,7 @@
   "name": "mem2",
   "version": "0.1.1",
   "private": true,
-  "engines": {
-    "node": ">=26"
-  },
-  "packageManager": "pnpm@12.9.0",
+  "type": "module",
   "scripts": {
     "release:check": "knope check --dry-run",
     "release:document": "knope document-change",
@@ -13,6 +10,25 @@
     "release:prepare": "knope prepare",
     "release:prepare-pr": "knope prepare-release",
     "release:tag": "knope tag",
-    "test:scripts": "node --test scripts/*.test.mjs"
-  }
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "catalog:",
+    "@sveltejs/vite-plugin-svelte": "catalog:",
+    "eslint": "catalog:",
+    "eslint-plugin-svelte": "catalog:",
+    "globals": "catalog:",
+    "oxfmt": "catalog:",
+    "svelte-check": "catalog:",
+    "typescript": "catalog:",
+    "typescript-eslint": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.9.0"
 }

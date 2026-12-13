@@ -1,6 +1,5 @@
+import { canonicalize } from "mem2-ui/urlcanon.js";
 import { describe, expect, it } from "vitest";
-
-import { canonicalize } from "../src/urlcanon";
 
 // These cases mirror `urlcanon/src/lib.rs`; keeping both suites in step is what
 // makes the WebAssembly module a shared implementation rather than a copy.

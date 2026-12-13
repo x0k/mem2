@@ -1,6 +1,7 @@
 <script lang="ts" generics="V extends string">
   import type { ClassValue } from "svelte/elements";
 
+  import { firstEnabledIndex, lastEnabledIndex, nextEnabledIndex } from "./rovingTabindex";
   import type { UiIcon } from "./types";
 
   // Shared segmented / radiogroup control behind ThemeToggle,
@@ -17,7 +18,11 @@
   // radiogroup pattern: a roving tabindex keeps only the checked option
   // (or the first enabled one when nothing is checked) in the tab order,
   // while arrows (wrapping, skipping disabled) and Home/End both move
-  // focus and select.
+  // focus and select. The `field` variant matches `.field` height (42px,
+  // measured: h-9 buttons at 36px + p-0.5 container padding 4px + border
+  // 2px — `.field` controls render 42px in practice, not the assumed
+  // 38px) for form rows beside field inputs/selects; `pill` stays the
+  // compact header-toggle sizing.
   interface Option {
     value: V;
     label?: string;
@@ -33,7 +38,7 @@
     value?: V;
     onchange?: (value: V) => void;
     ariaLabel: string;
-    variant?: "pill" | "joined" | "compact";
+    variant?: "pill" | "joined" | "compact" | "field";
     disabled?: boolean;
     class?: ClassValue;
   }
@@ -56,6 +61,14 @@
       container: "border-line bg-panel inline-flex items-center gap-0.5 rounded-md border p-0.5",
       button:
         "grid h-7 min-w-7 cursor-pointer place-items-center rounded-[5px] px-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50",
+      active: "bg-accent-soft text-accent",
+      inactive: "text-muted hover:bg-panel-2 hover:text-ink",
+      icon: "size-4",
+    },
+    field: {
+      container: "border-line bg-canvas inline-flex items-center gap-0.5 rounded-md border p-0.5",
+      button:
+        "flex h-9 cursor-pointer items-center justify-center rounded-[5px] px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50",
       active: "bg-accent-soft text-accent",
       inactive: "text-muted hover:bg-panel-2 hover:text-ink",
       icon: "size-4",
@@ -96,6 +109,11 @@
     return disabled || option.disabled === true;
   }
 
+  const isDisabledAt = (i: number) => {
+    const o = options[i];
+    return !o || optionDisabled(o);
+  };
+
   // Roving tabindex target: the checked option when it is enabled, otherwise
   // the first enabled option (covers an undefined `value`, and keeps a
   // disabled checked option out of the tab order). -1 when nothing is enabled.
@@ -124,34 +142,22 @@
     buttonEls[index]?.focus();
   }
 
-  function stepIndex(from: number, direction: 1 | -1): number {
-    for (let step = 1; step <= options.length; step += 1) {
-      const candidate = (from + step * direction + options.length) % options.length;
-      const option = options[candidate];
-      if (option && !optionDisabled(option)) return candidate;
-    }
-    return -1;
-  }
-
   function handleKeydown(event: KeyboardEvent, index: number): void {
     let targetIndex: number;
     switch (event.key) {
       case "ArrowRight":
       case "ArrowDown":
-        targetIndex = stepIndex(index, 1);
+        targetIndex = nextEnabledIndex(options.length, index, 1, isDisabledAt);
         break;
       case "ArrowLeft":
       case "ArrowUp":
-        targetIndex = stepIndex(index, -1);
+        targetIndex = nextEnabledIndex(options.length, index, -1, isDisabledAt);
         break;
       case "Home":
-        targetIndex = options.findIndex((option) => !optionDisabled(option));
+        targetIndex = firstEnabledIndex(options.length, isDisabledAt);
         break;
       case "End":
-        targetIndex =
-          options.length -
-          1 -
-          [...options].reverse().findIndex((option) => !optionDisabled(option));
+        targetIndex = lastEnabledIndex(options.length, isDisabledAt);
         break;
       default:
         return;

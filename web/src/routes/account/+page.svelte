@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Alert, Button, Panel } from "mem2-ui";
+  import { createQuery } from "mem2-ui/task.svelte.js";
 
   import { deleteAllDocuments, getHealth, getMe, resetDeferredReviews } from "#lib/api-client.ts";
   import { clearSession, createSession, failureText, isUnauthorized } from "#lib/api.ts";
@@ -7,7 +8,6 @@
   import { askConfirm } from "#lib/confirm.svelte.ts";
   import { beginOidcLogin } from "#lib/oidc.ts";
   import { m } from "#lib/paraglide/messages.js";
-  import { createQuery } from "#lib/task.svelte.ts";
   const healthQuery = createQuery({
     execute: (signal: AbortSignal) => getHealth(signal),
     deps: (): [] => [],

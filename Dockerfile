@@ -35,12 +35,18 @@ RUN apt-get update \
 COPY Cargo.toml Cargo.lock ./
 COPY server/Cargo.toml ./server/Cargo.toml
 COPY collector/Cargo.toml ./collector/Cargo.toml
+COPY collector-gui/src-tauri/Cargo.toml ./collector-gui/src-tauri/Cargo.toml
 COPY urlcanon/Cargo.toml ./urlcanon/Cargo.toml
 COPY urlcanon/src ./urlcanon/src
-RUN mkdir -p server/src collector/src \
+# The GUI crate is a workspace member but never built here; stub its targets
+# so Cargo can resolve the workspace. The stub stays in place for the real
+# build below (removing it would break resolution again).
+RUN mkdir -p server/src collector/src collector-gui/src-tauri/src \
     && printf 'fn main() {}\n' > server/src/main.rs \
     && printf 'fn main() {}\n' > collector/src/main.rs \
     && printf '' > collector/src/lib.rs \
+    && printf 'fn main() {}\n' > collector-gui/src-tauri/src/main.rs \
+    && printf '' > collector-gui/src-tauri/src/lib.rs \
     && cargo build --release --locked --bin mem2 \
     && rm -rf server/src collector/src
 

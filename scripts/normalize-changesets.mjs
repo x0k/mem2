@@ -117,9 +117,7 @@ function isBlockLine(line) {
 
 function isFenceClose(line, fence) {
   const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-  return Boolean(
-    match && match[1][0] === fence.char && match[1].length >= fence.length,
-  );
+  return Boolean(match && match[1][0] === fence.char && match[1].length >= fence.length);
 }
 
 function joinParagraph(lines) {
@@ -135,10 +133,7 @@ function joinParagraph(lines) {
 }
 
 async function main() {
-  const root = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "..",
-  );
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const args = process.argv.slice(2);
   const files =
     args.length > 0
@@ -156,14 +151,9 @@ async function main() {
       changed++;
     }
   }
-  console.log(
-    `normalized ${changed} of ${files.length} file${files.length === 1 ? "" : "s"}`,
-  );
+  console.log(`normalized ${changed} of ${files.length} file${files.length === 1 ? "" : "s"}`);
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }

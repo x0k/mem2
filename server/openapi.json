@@ -980,6 +980,12 @@
               "null"
             ]
           },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "matched": {
             "$ref": "#/components/schemas/MatchKind",
             "description": "Which legs found it."

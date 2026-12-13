@@ -1,15 +1,20 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
-  import { Alert, Button } from "mem2-ui";
+  import { Alert, Button, DocumentCard } from "mem2-ui";
+  import { createQuery } from "mem2-ui/task.svelte.js";
   import { tick } from "svelte";
 
   import { m } from "#lib/paraglide/messages.js";
 
   import { failureText, isUnauthorized } from "../api";
-  import type { CardPage, MemoryCard as MemoryCardData } from "../cards";
-  import { createQuery } from "../task.svelte";
+  import {
+    toDocumentCardData,
+    webDocumentCardLabels,
+    type CardPage,
+    type MemoryCard as MemoryCardData,
+  } from "../cards";
+  import { formatDateTime } from "../format";
   import type { Category } from "../types";
-  import MemoryCard from "./MemoryCard.svelte";
   interface Props {
     /// Identity of the request behind the list: a change restarts it at page 0.
     requestKey: string;
@@ -154,8 +159,10 @@
 {:else}
   <div class="mt-3 space-y-3">
     {#each items as item (item.key)}
-      <MemoryCard
-        {item}
+      <DocumentCard
+        {...toDocumentCardData(item)}
+        labels={webDocumentCardLabels}
+        formatDate={formatDateTime}
         {highlightQuery}
         {onCategoryClick}
         {onDomainClick}

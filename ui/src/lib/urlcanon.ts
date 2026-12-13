@@ -6,12 +6,14 @@
 // the server knows: there is one implementation, not a Rust one and a TypeScript
 // approximation of it.
 //
-// The module is generated from the crate by `scripts/build-urlcanon.mjs` and
-// inlined as base64, then compiled synchronously the first time `canonicalize`
-// runs. Vite's asynchronous wasm forms (a direct import or `?init`)
-// make the module graph async, and Chrome forbids top-level await in an extension
-// service worker. Inlining also keeps the worker self-contained: there is no
-// second request or extension asset to package. The trade-off is bundle size, so
+// The wasm module next to this file is compiled from the crate by
+// `ui/scripts/build-urlcanon.mjs` (the extension build regenerates it there
+// too) and committed, so web builds need no Rust toolchain. It is inlined as
+// base64 and compiled synchronously the first time `canonicalize` runs:
+// Vite's asynchronous wasm forms (a direct import or `?init`) make the module
+// graph async, and Chrome forbids top-level await in an extension service
+// worker. Inlining also keeps the worker self-contained: there is no second
+// request or extension asset to package. The trade-off is bundle size, so
 // `urlcanon` is built with the size-optimised `wasm` profile.
 
 import wasmDataUrl from "./urlcanon.wasm?inline";

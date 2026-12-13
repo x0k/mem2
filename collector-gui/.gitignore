@@ -1,0 +1,5 @@
+dist/
+.svelte-kit/
+.vite/
+src-tauri/target/
+src-tauri/gen/
