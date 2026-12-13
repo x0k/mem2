@@ -30,6 +30,12 @@ pub(crate) struct AppInfo {
     config_exists: bool,
     platform: String,
     daemon_running: bool,
+    /// Launched with `--disable-automatic-updates` (see `lib.rs`): the frontend
+    /// skips the automatic startup check (manual checks still work).
+    automatic_updates_disabled: bool,
+    /// Launched with `--read-only-config` (see `lib.rs`): config
+    /// editors are disabled and save commands refuse to write.
+    config_read_only: bool,
 }
 
 #[tauri::command]
@@ -46,6 +52,8 @@ pub(crate) async fn app_info(state: tauri::State<'_, AppState>) -> CmdResult<App
         }
         .to_string(),
         daemon_running: daemon_is_running(state.inner.as_ref()).await,
+        automatic_updates_disabled: state.automatic_updates_disabled,
+        config_read_only: state.config_read_only,
     })
 }
 
@@ -66,11 +74,24 @@ pub(crate) async fn get_config(state: tauri::State<'_, AppState>) -> CmdResult<C
     Ok(ConfigView { config: value })
 }
 
+/// Refuse config writes when launched `--read-only-config`: the file
+/// is managed externally, so the app must never overwrite it even if
+/// a stale UI somehow offers Save.
+fn require_config_writable(state: &crate::AppInner) -> CmdResult<()> {
+    if state.config_read_only {
+        return Err(GuiError::msg(
+            "config is read-only (launched with --read-only-config); edit the config file directly",
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn save_config(
     state: tauri::State<'_, AppState>,
     config: Value,
 ) -> CmdResult<ConfigView> {
+    require_config_writable(state.inner.as_ref())?;
     let path = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
         let mut incoming = config_from_form_value(config, &path)?;
@@ -100,6 +121,7 @@ pub(crate) async fn save_config_text(
     state: tauri::State<'_, AppState>,
     text: String,
 ) -> CmdResult<ConfigView> {
+    require_config_writable(state.inner.as_ref())?;
     let path = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
         let mut config =
@@ -790,6 +812,8 @@ mod tests {
         AppState {
             inner: Arc::new(AppInner {
                 config_path,
+                automatic_updates_disabled: false,
+                config_read_only: false,
                 log_tx: tokio::sync::broadcast::channel(1).0,
                 log_replay: Mutex::new(VecDeque::new()),
                 run_lock: Arc::new(Mutex::new(())),

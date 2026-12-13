@@ -163,6 +163,7 @@
       state: EditorState.create({
         doc: initialText,
         extensions: [
+          EditorView.editable.of(!untrack(() => app.configReadOnly)),
           yaml(),
           lineNumbers(),
           highlightActiveLine(),

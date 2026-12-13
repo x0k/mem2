@@ -60,6 +60,11 @@
   let wizardOpen = $state(
     page.url.searchParams.get("tab") === "add" || page.url.searchParams.get("add") === "1",
   );
+  // Adding a source edits the config, so in read-only-config
+  // launches the wizard never shows, even when deep-linked: the
+  // flag only arrives with the async app-info load, after this
+  // state was initialized from the URL.
+  const wizardShown = $derived(wizardOpen && !app.configReadOnly);
   let expanded = $state<Record<number, boolean>>({});
   let advancedOpen = $state<Record<number, boolean>>({});
   // Subtitles for YouTube channel sources need a fetch_subtitles command
@@ -288,9 +293,11 @@
   </Panel>
 {:else}
   <div class="min-h-0 flex-1 space-y-4 overflow-y-auto">
-    {#if !wizardOpen}
+    {#if !wizardShown}
       <div class="flex flex-wrap items-center gap-3">
-        <Button disabled={app.busy !== null} onclick={() => (wizardOpen = true)}
+        <Button
+          disabled={app.busy !== null || app.configReadOnly}
+          onclick={() => (wizardOpen = true)}
           ><Plus class="size-4 shrink-0" aria-hidden="true" />{m.sources_add_source()}</Button
         >
         <span class="text-muted text-sm"
@@ -306,7 +313,7 @@
         <BusyLabel />
         <Button
           variant="primary"
-          disabled={!app.dirty || app.busy !== null}
+          disabled={!app.dirty || app.busy !== null || app.configReadOnly}
           onclick={() => {
             confirmDiscard = false;
             void app.doSaveSettings();
@@ -315,7 +322,7 @@
       </div>
     {/if}
 
-    {#if wizardOpen}
+    {#if wizardShown}
       <AddSourceTab onDone={() => (wizardOpen = false)} onCancel={() => (wizardOpen = false)} />
     {:else if app.config.sources.length === 0}
       <Panel title={m.sources_empty_title()}>
@@ -323,8 +330,10 @@
           {m.sources_empty_body()}
         </p>
         <div class="mt-3 flex flex-wrap gap-2">
-          <Button variant="primary" onclick={() => (wizardOpen = true)}
-            >{m.sources_add_source()}</Button
+          <Button
+            variant="primary"
+            disabled={app.configReadOnly}
+            onclick={() => (wizardOpen = true)}>{m.sources_add_source()}</Button
           >
           <Button onclick={() => void goto(resolve("/capture?mode=file"))}
             >{m.sources_capture_file_instead()}</Button
@@ -333,7 +342,7 @@
       </Panel>
     {/if}
 
-    {#if !wizardOpen && app.config.sources.length > 0}
+    {#if !wizardShown && app.config.sources.length > 0}
       <Panel title={m.sources_collecting_title()}>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
           <span
@@ -399,7 +408,7 @@
       </Panel>
     {/if}
 
-    {#if !wizardOpen}
+    {#if !wizardShown}
       {#each app.config.sources as src, si (si)}
         {const KindIcon = $derived(TYPE_ICONS[src.type] ?? Folder)}
         {const preview = $derived(previewFor(src, si))}
@@ -444,7 +453,9 @@
           </button>
 
           {#if expanded[si]}
-            <div class="border-line mt-4 space-y-3 border-t pt-4">
+            <!-- inert in read-only mode: every editor control inside
+                 (fields, switches, remove) becomes unfocusable -->
+            <div class="border-line mt-4 space-y-3 border-t pt-4" inert={app.configReadOnly}>
               {#if shownError}
                 <Alert variant="error">
                   {m.sources_source_error({ error: shownError })}
