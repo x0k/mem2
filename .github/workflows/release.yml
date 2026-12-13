@@ -86,11 +86,11 @@ jobs:
         with:
           tool: cross
       # Cross compiles in a container with an older glibc than the runner, so
-      # the release works on distributions other than the CI image. The Tauri
-      # GUI crate is excluded (like rust.yml): it needs system webview
-      # libraries (glib/webkit) the cross image does not provide, and this
-      # job only packages mem2 + mem2-collect; the gui job builds the rest.
-      - run: cross build --release --locked --target ${{ matrix.target }} --exclude mem2-collect-gui
+      # the release works on distributions other than the CI image. Only the
+      # two packaged binaries are built: the Tauri GUI crate needs system
+      # webview libraries (glib/webkit) the cross image does not provide,
+      # and the gui job builds it separately.
+      - run: cross build --release --locked --target ${{ matrix.target }} -p mem2 -p mem2-collect
       - name: Package
         run: |
           set -euo pipefail
