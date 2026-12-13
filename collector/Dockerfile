@@ -73,13 +73,18 @@ COPY --chown=10001:10001 docker/release-collect/linux/${TARGETARCH}/mem2-collect
 FROM runtime-lite-base AS runtime-lite-source
 COPY --from=build /src/target/release/mem2-collect /usr/local/bin/mem2-collect
 
-FROM debian:trixie-slim AS runtime-full-base
+# Full extends the lite base (ca-certificates, the mem2collect user and the
+# entrypoint are inherited, not repeated) and adds the external tools. The
+# lite layer removed the apt lists, so update again before installing; and
+# lite's USER is inherited too, so switch back to root for the install.
+FROM runtime-lite-base AS runtime-full-base
 ARG YTDLP_VERSION=2026.12.06
 ARG YTDLP_SHA256_AMD64=babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046
 ARG YTDLP_SHA256_ARM64=08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31
+USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl poppler-utils tesseract-ocr ocrmypdf qpdf ffmpeg \
+        curl poppler-utils tesseract-ocr ocrmypdf qpdf ffmpeg \
     && case "$(uname -m)" in \
          x86_64) asset=yt-dlp_linux; sha="$YTDLP_SHA256_AMD64" ;; \
          aarch64) asset=yt-dlp_linux_aarch64; sha="$YTDLP_SHA256_ARM64" ;; \
@@ -89,11 +94,8 @@ RUN apt-get update \
         "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${asset}" \
     && echo "${sha}  /usr/local/bin/yt-dlp" | sha256sum -c - \
     && chmod +x /usr/local/bin/yt-dlp \
-    && rm -rf /var/lib/apt/lists/* \
-    && adduser --disabled-password --uid 10001 mem2collect
+    && rm -rf /var/lib/apt/lists/*
 USER mem2collect
-ENTRYPOINT ["/usr/local/bin/mem2-collect"]
-CMD ["--config", "/config/collect.yaml"]
 
 # Release image: assemble the binary the `binaries` job already built, so
 # the multi-arch publish never compiles Rust under QEMU.
