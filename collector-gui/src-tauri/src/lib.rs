@@ -385,7 +385,10 @@ fn quit_on_close() -> bool {
 /// normally arrive through the package manager instead of the
 /// in-app updater.
 fn automatic_updates_disabled() -> bool {
-    launch_flag("--disable-automatic-updates", "MEM2_GUI_DISABLE_AUTOMATIC_UPDATES")
+    launch_flag(
+        "--disable-automatic-updates",
+        "MEM2_GUI_DISABLE_AUTOMATIC_UPDATES",
+    )
 }
 
 /// Whether the collector config is read-only for this launch
