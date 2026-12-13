@@ -12,6 +12,8 @@ permissions:
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
     # Cold cache = Gradle dependencies plus the ~100 MB Robolectric images;
     # the whole job is a few minutes once cached.
     timeout-minutes: 30
@@ -34,6 +36,9 @@ jobs:
       - name: Install Android SDK 36
         run: |
           set -euo pipefail
+          # sdkmanager is not on PATH in the current runner image (the
+          # release.yml step still calls it bare); use the full path.
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           yes | sdkmanager --licenses >/dev/null
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
       # Gradle downloads the AGP/Kotlin/AndroidX/Maven Central dependencies on
