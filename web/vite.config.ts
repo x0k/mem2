@@ -7,8 +7,26 @@ import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
-const API = "http://127.0.0.1:8799";
 const SESSION_COOKIE = "__Host-mem2_session";
+
+/**
+ * Dev-proxy target from the repository `.env`'s `MEM2_ADDR` (the same file
+ * the token is read from below), so moving the backend off the default
+ * `127.0.0.1:8799` (`server/src/config.rs` `DEFAULT_ADDR`) cannot silently
+ * strand the dev sign-in and proxy on a dead port. A wildcard bind
+ * (`0.0.0.0`, `[::]`) is dialled via loopback instead.
+ */
+function apiBase(addr: string | undefined): string {
+  const value = addr?.trim();
+  if (!value) return "http://127.0.0.1:8799";
+  if (/^https?:\/\//i.test(value)) return value.replace(/\/+$/, "");
+  const sep = value.lastIndexOf(":");
+  const host = sep > 0 ? value.slice(0, sep) : value;
+  const port = sep > 0 ? value.slice(sep) : "";
+  const dialable =
+    host === "" || host === "0.0.0.0" || host === "::" || host === "[::]" ? "127.0.0.1" : host;
+  return `http://${dialable}${port}`;
+}
 
 // The production build is embedded into the Rust binary from `web/dist/`.
 // `fallback` turns the app into an SPA: the Rust server answers unknown
@@ -19,8 +37,8 @@ const SESSION_COOKIE = "__Host-mem2_session";
 // In static-token mode the dev server also trades `MEM2_TOKEN` from the
 // repository `.env` for a session cookie on the first page load. The token stays
 // in the dev server; the browser gets the same opaque session a manual sign-in
-// would create, so `/api/me` and `/api/keys` work without a login step.
-function devSignIn(token: string): Plugin {
+// would create, so `/api/v1/me` and `/api/internal/keys` work without a login step.
+function devSignIn(token: string, api: string): Plugin {
   return {
     name: "mem2-dev-sign-in",
     apply: "serve",
@@ -35,7 +53,7 @@ function devSignIn(token: string): Plugin {
         // the next request. Checking the cookie rather than assuming it works
         // keeps a stale one from turning every API call into "missing
         // Authorization header" until the browser is cleared by hand.
-        withSession(token, req.headers.cookie)
+        withSession(token, api, req.headers.cookie)
           .then((cookie) => {
             if (cookie) res.setHeader("Set-Cookie", cookie);
           })
@@ -53,19 +71,23 @@ function hasSessionCookie(header: string | undefined): boolean {
 }
 
 /** A fresh cookie when the browser has none, or when the one it has is dead. */
-async function withSession(token: string, header: string | undefined): Promise<string | null> {
-  if (await hasLiveSession(header)) return null;
-  return signIn(token);
+async function withSession(
+  token: string,
+  api: string,
+  header: string | undefined,
+): Promise<string | null> {
+  if (await hasLiveSession(api, header)) return null;
+  return signIn(token, api);
 }
 
-async function hasLiveSession(header: string | undefined): Promise<boolean> {
+async function hasLiveSession(api: string, header: string | undefined): Promise<boolean> {
   if (!hasSessionCookie(header)) return false;
-  const response = await fetch(`${API}/api/me`, { headers: { cookie: header ?? "" } });
+  const response = await fetch(`${api}/api/v1/me`, { headers: { cookie: header ?? "" } });
   return response.ok;
 }
 
-async function signIn(token: string): Promise<string | null> {
-  const response = await fetch(`${API}/api/session`, {
+async function signIn(token: string, api: string): Promise<string | null> {
+  const response = await fetch(`${api}/api/internal/session`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -80,6 +102,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, root, "");
   const token = env.MEM2_TOKEN?.trim();
   const authMode = env.MEM2_AUTH_MODE?.trim() || "static";
+  const api = apiBase(env.MEM2_ADDR);
 
   return {
     // Compiler options (outdir, strategy) live in project.inlang/paraglide.config.mjs,
@@ -97,24 +120,19 @@ export default defineConfig(({ mode }) => {
       // Icons are compiled on demand from the installed iconify JSON set, so
       // the page bundles stay self-contained (no runtime icon font).
       Icons({ compiler: "svelte" }),
-      ...(authMode === "static" && token ? [devSignIn(token)] : []),
+      ...(authMode === "static" && token ? [devSignIn(token, api)] : []),
     ],
     // mem2-ui's urlcanon module inlines its .wasm as a data URL (?inline);
     // without this Vite tries to parse the asset as JS.
     assetsInclude: ["**/*.wasm"],
     server: {
+      // `/api` covers both the public `/api/v1/*` and the session-only
+      // `/api/internal/*` spaces the SPA calls; `/health` is the ops probe
+      // the shell polls. `/capture` needs no entry: it is only an SPA page
+      // route now (the write route is `POST /api/internal/documents`), so
+      // Vite serves the shell for it directly.
       proxy: {
-        ...Object.fromEntries(["/health", "/capture", "/api"].map((path) => [path, API])),
-        // `/capture` is also the SPA route's path. Document navigations
-        // (Accept: text/html) must stay on the dev server, which serves
-        // the app shell for the router; everything else (the panel's
-        // POSTs) still proxies to the API. Without this, a direct load
-        // or refresh of /capture fetches the backend's production shell
-        // and its hashed assets 404 on the dev origin.
-        "/capture": {
-          target: API,
-          bypass: (req) => (req.headers.accept?.includes("text/html") ? req.url : undefined),
-        },
+        ...Object.fromEntries(["/health", "/api"].map((path) => [path, api])),
       },
     },
   };
