@@ -1,6 +1,6 @@
 [package]
 name = "mem2-collect-gui"
-version = "0.1.1"
+version = "0.2.0"
 description = "mem2-collect desktop GUI (Tauri shell around the mem2-collect library)"
 authors = ["mem2 contributors"]
 license = "MIT"
