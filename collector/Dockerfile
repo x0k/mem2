@@ -59,7 +59,7 @@ RUN touch collector/src/*.rs \
 # the locally built and published images cannot drift.
 FROM debian:trixie-slim AS runtime-lite-base
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends adduser ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && adduser --disabled-password --uid 10001 mem2collect
 USER mem2collect

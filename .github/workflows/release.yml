@@ -303,6 +303,8 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
+          cache-from: type=gha,scope=mem2
+          cache-to: type=gha,mode=max,scope=mem2
       - id: meta-collect
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -323,6 +325,8 @@ jobs:
           tags: ${{ steps.meta-collect.outputs.tags }}
           labels: ${{ steps.meta-collect.outputs.labels }}
           sbom: true
+          cache-from: type=gha,scope=mem2-collect-full
+          cache-to: type=gha,mode=max,scope=mem2-collect-full
       - id: meta-collect-lite
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -341,6 +345,8 @@ jobs:
           tags: ${{ steps.meta-collect-lite.outputs.tags }}
           labels: ${{ steps.meta-collect-lite.outputs.labels }}
           sbom: true
+          cache-from: type=gha,scope=mem2-collect-lite
+          cache-to: type=gha,mode=max,scope=mem2-collect-lite
 
   release:
     needs: [version, binaries, extension, android, docker]
