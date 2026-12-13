@@ -162,6 +162,11 @@ export function createAppStore() {
   const lastCollectionAt = $state<Record<string, number>>({});
   let autostart = $state(false);
   let platform = $state<Platform>("other");
+  // Launch flags from the backend (`--disable-automatic-updates` /
+  // `--read-only-config`, also env-settable): seeded by app_info on
+  // load and fixed for the app's lifetime.
+  let automaticUpdatesDisabled = $state(false);
+  let configReadOnly = $state(false);
   // Set when the initial config load fails; cleared on retry/success.
   // Views gate on `!config` for their loading state and use this to
   // show an error + Retry instead of spinning forever.
@@ -513,6 +518,8 @@ export function createAppStore() {
     onSuccess: (result) => {
       loadFailed = false;
       platform = result.appInfo.platform;
+      automaticUpdatesDisabled = result.appInfo.automaticUpdatesDisabled;
+      configReadOnly = result.appInfo.configReadOnly;
       config = normalizeConfig(result.config);
       needsConnectionSetup = !result.appInfo.configExists || !connectionConfigured(config);
       seedServerDraft();
@@ -523,7 +530,7 @@ export function createAppStore() {
       daemonStatusQuery.current = result.running;
       autostart = result.auto;
       markClean();
-      checkUpdateTask.run();
+      if (!automaticUpdatesDisabled) checkUpdateTask.run();
     },
     onFailure: (failure) => {
       loadFailed = true;
@@ -679,15 +686,26 @@ export function createAppStore() {
     downloadUpdateTask.run();
   }
 
+  // Manual update check (the Settings button shown when automatic
+  // startup checks are disabled via --disable-automatic-updates).
+  function checkForUpdateNow(): void {
+    checkUpdateTask.run();
+  }
+
   function doStop(): void {
     stopTask.run();
   }
 
   function doSaveSettings(): void {
+    if (configReadOnly) return;
     saveSettingsTask.run();
   }
 
   function doSaveYaml(callbacks?: { onDone?: (saved: boolean) => void }): void {
+    if (configReadOnly) {
+      callbacks?.onDone?.(false);
+      return;
+    }
     saveYamlTask.runAsync().then(
       () => callbacks?.onDone?.(true),
       () => callbacks?.onDone?.(false),
@@ -894,6 +912,12 @@ export function createAppStore() {
     get availableUpdate() {
       return availableUpdate;
     },
+    get automaticUpdatesDisabled() {
+      return automaticUpdatesDisabled;
+    },
+    get configReadOnly() {
+      return configReadOnly;
+    },
     get loadFailed() {
       return loadFailed;
     },
@@ -921,6 +945,7 @@ export function createAppStore() {
     doRunOnce,
     doStart,
     downloadAvailableUpdate,
+    checkForUpdateNow,
     doStop,
     toggleAutostart,
     browseSource,

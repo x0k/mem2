@@ -68,7 +68,7 @@
   <BusyLabel />
   <Button
     variant="primary"
-    disabled={!app.dirty || app.busy !== null}
+    disabled={!app.dirty || app.busy !== null || app.configReadOnly}
     onclick={() => {
       confirmDiscard = false;
       void app.doSaveSettings();
@@ -96,7 +96,7 @@
   <BusyLabel />
   <Button
     variant="primary"
-    disabled={app.busy !== null || !app.yamlDirty}
+    disabled={app.busy !== null || !app.yamlDirty || app.configReadOnly}
     onclick={() => app.doSaveYaml()}
     ><Save class="size-4 shrink-0" aria-hidden="true" />{m.yaml_save_file()}</Button
   >
@@ -112,5 +112,10 @@
     />
     {@render Actions()}
   </div>
-  <Content />
+  <fieldset
+    disabled={app.configReadOnly}
+    class="m-0 flex min-h-0 min-w-0 flex-1 flex-col border-0 p-0"
+  >
+    <Content />
+  </fieldset>
 </div>
