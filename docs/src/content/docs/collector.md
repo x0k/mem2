@@ -186,8 +186,9 @@ already captured.
 
 On NixOS no hand-written unit is needed: the flake packages the daemon
 (`nix build .#mem2-collect`) and ships a module that renders the same unit
-from declarative settings (secrets still come from an environment file —
-never put them in `settings`, which lands in the world-readable store):
+from a declarative `config` attribute set — exactly the
+`mem2-collect.yaml` shape (secrets still come from an environment file —
+never put them in `config`, which lands in the world-readable store):
 
 ```nix
 services.mem2-collect = {
@@ -195,7 +196,7 @@ services.mem2-collect = {
   environmentFile = "/run/secrets/mem2-collect.env"; # MEM2_API_KEY=…
   user = "you"; # omit for a dynamic user (files must then be readable by it)
   readOnlyPaths = [ "/home/you/inbox" ];
-  settings = {
+  config = {
     server.url = "http://127.0.0.1:8799";
     server.token_env = "MEM2_API_KEY";
     sources = [
@@ -210,6 +211,27 @@ services.mem2-collect = {
 };
 ```
 
-`settings` source paths must be absolute (relative ones would resolve
+`config` source paths must be absolute (relative ones would resolve
 against the generated config in the Nix store). Prefer a hand-written
-file? Set `configFile` instead of `settings`.
+file? Set `configFile` instead of `config`. (The pre-rename
+`settings` spelling still works as an alias.)
+
+External extraction programs are declared with `extraPackages`,
+which puts them on the service's `PATH` for the `tools.commands`
+templates in `config` (templates run without a shell; bare binary
+names resolve through that `PATH`, or interpolate an absolute store
+path such as `"${pkgs.yt-dlp}/bin/yt-dlp …"`):
+
+```nix
+services.mem2-collect = {
+  extraPackages = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.poppler-utils pkgs.tesseract ];
+  config.tools.commands = {
+    fetch_subtitles = "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.*,ru.* --sub-format vtt --output {dir}/{stem} {url}";
+    extract_pdf_text = "pdftotext -layout {file} -";
+    ocr_image = "tesseract {file} stdout";
+  };
+};
+```
+
+With `configFile`, write the same `tools:` block in the file itself;
+`extraPackages` still applies.
