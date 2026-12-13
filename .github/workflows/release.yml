@@ -250,6 +250,13 @@ jobs:
     # Publishes ghcr.io/<repo> (server) and ghcr.io/<repo>-collect (collector).
     needs: [version, binaries]
     runs-on: ubuntu-latest
+    # pull_request-closed runs get a read-only cache token by default (no
+    # permissions: scope can widen it — the runtime token is minted
+    # read-only for low-trust triggers), which makes buildx cache-to fail
+    # with "token has no writable scopes". Opt this job into cache writes
+    # explicitly: it only builds the bot-prepared release branch (merged
+    # main code, no fork/unreviewed code) and already publishes images.
+    cache-mode: write
     permissions:
       contents: read
       packages: write
