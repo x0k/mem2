@@ -201,6 +201,7 @@ const MIGRATIONS: &[(i64, Migration)] = &[
     (14, migration_14),
     (15, migration_15),
     (16, migration_16),
+    (17, migration_17),
 ];
 
 fn migration_1(conn: &Connection, expect: &Expect) -> Result<()> {
@@ -755,6 +756,18 @@ fn migration_16(conn: &Connection, _expect: &Expect) -> Result<()> {
            FROM document;",
     )
     .context("add document categories")?;
+    Ok(())
+}
+
+/// Revoked API keys are deleted outright instead of kept as
+/// tombstones, so purge the soft-revoked rows and drop the column.
+/// Nothing references api_key rows, so deletion cannot dangle.
+fn migration_17(conn: &Connection, _expect: &Expect) -> Result<()> {
+    conn.execute_batch(
+        "DELETE FROM api_key WHERE revoked_at IS NOT NULL;
+         ALTER TABLE api_key DROP COLUMN revoked_at;",
+    )
+    .context("drop api_key.revoked_at")?;
     Ok(())
 }
 

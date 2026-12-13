@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Alert, Badge, Button, Panel } from "mem2-ui";
+  import { Alert, Button, Panel } from "mem2-ui";
   import { createQuery, createTask } from "mem2-ui/task.svelte.js";
 
   import { m } from "#lib/paraglide/messages.js";
@@ -140,9 +140,6 @@
             <tr>
               <td>
                 {key.name}
-                {#if key.revoked_at}
-                  <Badge variant="error" class="ml-1">{m.keys_revoked()}</Badge>
-                {/if}
               </td>
               <td class="font-mono text-xs">{key.prefix}…</td>
               <td class="text-muted">{formatDateTime(key.created_at)}</td>
@@ -150,16 +147,14 @@
                 >{key.last_used_at ? formatDateTime(key.last_used_at) : m.keys_never()}</td
               >
               <td class="text-right">
-                {#if !key.revoked_at}
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onclick={() => revoke(key)}
-                    disabled={revokeTask.isProcessing}
-                  >
-                    {revoking === key.id ? m.keys_revoking() : m.keys_revoke()}
-                  </Button>
-                {/if}
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onclick={() => revoke(key)}
+                  disabled={revokeTask.isProcessing}
+                >
+                  {revoking === key.id ? m.keys_revoking() : m.keys_revoke()}
+                </Button>
               </td>
             </tr>
           {/each}

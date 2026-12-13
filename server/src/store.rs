@@ -172,7 +172,6 @@ pub struct ApiKey {
     pub prefix: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
-    pub revoked_at: Option<String>,
 }
 
 /// A freshly minted key: the only time the secret is available.
@@ -224,7 +223,6 @@ pub fn create_api_key(conn: &Connection, user_id: i64, name: &str) -> Result<New
             prefix,
             created_at,
             last_used_at: None,
-            revoked_at: None,
         },
     })
 }
@@ -240,7 +238,7 @@ pub fn api_key_user(conn: &Connection, secret: &str) -> Result<Option<User>> {
         .query_row(
             "SELECT u.id, u.issuer, u.subject, u.display_name, k.id
              FROM api_key k JOIN user u ON u.id = k.user_id
-             WHERE k.key_hash = ?1 AND k.revoked_at IS NULL",
+             WHERE k.key_hash = ?1",
             [&hash],
             |r| {
                 Ok((
@@ -272,7 +270,7 @@ pub fn api_key_user(conn: &Connection, secret: &str) -> Result<Option<User>> {
 pub fn list_api_keys(conn: &Connection, user_id: i64) -> Result<Vec<ApiKey>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, user_id, name, prefix, created_at, last_used_at, revoked_at
+            "SELECT id, user_id, name, prefix, created_at, last_used_at
              FROM api_key WHERE user_id = ?1 ORDER BY created_at DESC, id DESC",
         )
         .context("prepare api key list")?;
@@ -285,21 +283,22 @@ pub fn list_api_keys(conn: &Connection, user_id: i64) -> Result<Vec<ApiKey>> {
                 prefix: r.get(3)?,
                 created_at: r.get(4)?,
                 last_used_at: r.get(5)?,
-                revoked_at: r.get(6)?,
             })
         })
         .context("read api keys")?;
     rows.collect::<Result<_, _>>().context("collect api keys")
 }
 
-/// Revokes one of a user's keys. Returns false when the id does not belong to
-/// this user, so the caller can answer 404 without revealing another user's key.
+/// Revokes one of a user's keys by deleting its row: the hash lookup
+/// then misses exactly like an unknown key, and no revoked tombstone
+/// accumulates in the list. Returns false when the id does not belong
+/// to this user, so the caller can answer 404 without revealing
+/// another user's key.
 pub fn revoke_api_key(conn: &Connection, user_id: i64, id: &str) -> Result<bool> {
     let changed = conn
         .execute(
-            "UPDATE api_key SET revoked_at = ?1
-             WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
-            params![time::now_iso(), id, user_id],
+            "DELETE FROM api_key WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
         )
         .context("revoke api key")?;
     Ok(changed > 0)
@@ -2127,11 +2126,9 @@ mod tests {
         assert!(revoke_api_key(&conn, alice.id, &created.key.id).unwrap());
         assert!(api_key_user(&conn, &created.secret).unwrap().is_none());
 
-        // Each user only lists their own keys.
-        let alice_keys = list_api_keys(&conn, alice.id).unwrap();
-        assert_eq!(alice_keys.len(), 1);
-        assert_eq!(alice_keys[0].id, created.key.id);
-        assert!(alice_keys[0].revoked_at.is_some());
+        // Each user only lists their own keys, and a revoked key is
+        // deleted outright rather than kept as a tombstone entry.
+        assert!(list_api_keys(&conn, alice.id).unwrap().is_empty());
         assert!(list_api_keys(&conn, bob.id).unwrap().is_empty());
     }
 
