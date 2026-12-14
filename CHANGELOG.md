@@ -2,6 +2,64 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.2.2 (2026-12-14)
+
+### Fixes
+
+#### Android design polish: proper logo, bottom search bar, finished app bar
+
+The Android client's launcher icon now uses the real brand letterforms — the bold monospace "m2" glyphs converted from a font to filled vector paths (matching the web favicon), sized inside the adaptive-icon safe zone, with a monochrome layer for themed icons. The in-app TopAppBar shows the brand mark and the current page name on tab screens and the document title with a proper back arrow when reading, replacing the in-content back button; the pre-Android-12 fallback theme now mirrors the shared web palette instead of an unrelated teal, and the window background has a dark variant so cold starts don't flash light. Search moved to a bottom-docked bar (Chrome-style) with leading/clear icons above which mode/source chips sit, and the bottom navigation bar is gone — Capture is a button beside the search field in the same row (with a pending-count badge), Settings moved to the top-app-bar action, and system back returns to Search from Capture/Settings; empty states gained an icon; category chips are honest non-clickable labels instead of tappable-looking no-ops; Dictate/Stop gained mic/stop icons; and the Capture tab icon was redrawn with rounded corners.
+
+_By [@x0k](https://github.com/x0k) in [#63](https://github.com/x0k/mem2/pull/63) ([`3c01782`](https://github.com/x0k/mem2/commit/3c01782))._
+
+#### Revoked API keys are deleted instead of kept as tombstones
+
+Revoking an API key now deletes its row instead of soft-revoking it with a timestamp: the key disappears from the account key list immediately (no permanent "revoked" entries with badges), and the `revoked_at` column is dropped — schema migration 17 on both SQLite and Postgres purges previously soft-revoked rows. Authentication is unchanged in effect (a deleted hash misses the lookup exactly like a revoked one), and the `revoked_at` field is removed from the API key type in the server and the generated clients.
+
+_By [@x0k](https://github.com/x0k) in [#62](https://github.com/x0k/mem2/pull/62) ([`0e31379`](https://github.com/x0k/mem2/commit/0e31379))._
+
+#### Extension options panel heading spacing
+
+The options page panels now have 24px of top padding below the tab bar, so the active panel's heading (Connection/Capture/Backup/About) no longer sits flush against the tab underline.
+
+_By [@x0k](https://github.com/x0k) in [#60](https://github.com/x0k/mem2/pull/60) ([`b875311`](https://github.com/x0k/mem2/commit/b875311))._
+
+#### Launch options to disable updates and lock the config read-only
+
+The desktop GUI accepts `--disable-automatic-updates` (or `MEM2_GUI_DISABLE_AUTOMATIC_UPDATES=1`) to skip the automatic startup GitHub Releases check, for packaged installs managed by the OS package manager — a manual check and download from Settings remains available on request; and `--read-only-config` (or `MEM2_GUI_READ_ONLY_CONFIG=1`) to make the collector config non-editable in the app — the Collect page shows a read-only banner, source/settings/raw-YAML editors and the server URL are disabled, the add-source wizard cannot open, and the backend save commands refuse to write the config file. Collecting, search, file capture and storing the server API key in the OS keyring still work in read-only mode. Both flags follow the existing `--quit-on-close` launch-option pattern and are reported to the frontend through `app_info`.
+
+_By [@x0k](https://github.com/x0k) in [#59](https://github.com/x0k/mem2/pull/59) ([`881b365`](https://github.com/x0k/mem2/commit/881b365))._
+
+#### Optional quit-on-close mode for the desktop GUI
+
+Launching the desktop app with `--quit-on-close` (or `MEM2_GUI_QUIT_ON_CLOSE=1`) makes it run as a plain foreground app: no tray icon is created, `--hidden` autostart launches show the window instead of hiding to the tray, and closing the window drains collector polling and quits the process (like the tray Quit item) instead of hiding to the tray and polling in the background. The default close-to-tray behavior is unchanged.
+
+_By [@x0k](https://github.com/x0k) in [#54](https://github.com/x0k/mem2/pull/54) ([`1ae95c3`](https://github.com/x0k/mem2/commit/1ae95c3))._
+
+#### GUI watch-history captures now fetch captions when yt-dlp is configured
+
+Dropping a YouTube Takeout `watch-history.json` on the desktop app's Capture page (or through `CollectorService::capture_once`) now fetches each video's published subtitles whenever a `fetch_subtitles` tool is configured in the collector settings, instead of always importing title/channel/watch-time metadata only. Without the tool the behavior is unchanged (metadata only, no network calls), and previously captured metadata-only entries under the `capture` source are re-captured with captions because the subtitle-fetch flag feeds their state fingerprint. The Capture page's YouTube Takeout card now says captions are included when the subtitles tool (yt-dlp) is configured.
+
+_By [@x0k](https://github.com/x0k) in [#57](https://github.com/x0k/mem2/pull/57) ([`c38d675`](https://github.com/x0k/mem2/commit/c38d675))._
+
+#### Single `config` option for both NixOS services
+
+Both services in the exported NixOS module now take one declarative `config` option that mirrors each program's native configuration instead of a layer of typed mirror options: `services.mem2-collect.config` is the `mem2-collect.yaml` shape rendered verbatim to YAML (renamed from `settings`, which still works as an alias), and `services.mem2.config` is the server environment as an attribute set of variables (strings, integers or booleans) emitted as `Environment=` entries, with secrets staying in `environmentFile` and `MEM2_ADDR`/`MEM2_DB`/`RUST_LOG` reserved to the structural `address`/`database`/`logLevel` options. The collector additionally gains `extraPackages`, putting declared external programs (yt-dlp, ffmpeg, poppler-utils, tesseract, …) on the service PATH for the `tools.commands` templates in `config`. Defaults are unchanged. Docs for both services updated.
+
+_By [@x0k](https://github.com/x0k) in [#58](https://github.com/x0k/mem2/pull/58) ([`b9e6893`](https://github.com/x0k/mem2/commit/b9e6893))._
+
+#### Nix GUI build now loads the embedded frontend
+
+The Nix `mem2-collect-gui` package now enables Tauri's `custom-protocol` feature (forwarded by a new crate feature in `collector-gui/src-tauri/Cargo.toml` and turned on with `buildFeatures` in the flake). Plain cargo builds previously compiled the app in dev mode, so the webview pointed at the Vite dev server on `http://localhost:1420` and showed a white "Could not connect to localhost: Connection refused" screen outside `tauri dev`. Release bundles produced by `tauri build` are unaffected.
+
+_By [@x0k](https://github.com/x0k) in [#53](https://github.com/x0k/mem2/pull/53) ([`8cfda6f`](https://github.com/x0k/mem2/commit/8cfda6f))._
+
+#### Settle document can now settle at full text
+
+The retention graph's Settle document terminal gains a third destination, `full`: the document keeps its complete text and the review closes with no further review scheduled (the existing `Outcome::Keep` worker path). Previously the only way to express "keep at full indefinitely" in the graph was a Defer node set to the 36,500-day maximum, which still scheduled a far-future review; a model node's `keep` answer also had no honest terminal to land on. The editor's settle destination dropdown and summary gain the Full text option (en/ru), validation and canonical-policy comparison handle the new value, and the OpenAPI `SettleTo` enum (plus generated client types) gains `full`.
+
+_By [@x0k](https://github.com/x0k) in [#64](https://github.com/x0k/mem2/pull/64) ([`934a27c`](https://github.com/x0k/mem2/commit/934a27c))._
+
 ## 0.2.1 (2026-12-13)
 
 ### Fixes
