@@ -85,6 +85,11 @@ itself needs them for the firewall port, state directory and logging.)
 The same flake also packages the headless collector daemon and its
 service (`services.mem2-collect`, fed by an environment file holding
 `MEM2_API_KEY`) — see [Files, mail and feeds](/collector/#running-it-as-a-service).
+The desktop GUI takes the same declarative collector `config` too:
+`services.mem2-collect-gui` in the NixOS module, or
+`inputs.mem2.homeModules.default` under home-manager, which also
+provides the server and daemon as systemd user services — see
+[Desktop app](/desktop/#declarative-config-with-nix).
 
 ## Optional: an AI provider
 

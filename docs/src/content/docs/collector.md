@@ -214,7 +214,9 @@ services.mem2-collect = {
 `config` source paths must be absolute (relative ones would resolve
 against the generated config in the Nix store). Prefer a hand-written
 file? Set `configFile` instead of `config`. (The pre-rename
-`settings` spelling still works as an alias.)
+`settings` spelling still works as an alias.) Under home-manager the
+same module renders a systemd *user* service from the same option
+(`services.mem2-collect` in `homeModules.default`).
 
 External extraction programs are declared with `extraPackages`,
 which puts them on the service's `PATH` for the `tools.commands`

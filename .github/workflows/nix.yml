@@ -17,7 +17,7 @@ jobs:
         with:
           determinate: false
       - name: Check Nix formatting
-        run: nix fmt -- --check flake.nix nix/module.nix
+        run: nix fmt -- --check flake.nix nix/module.nix nix/collector-config.nix nix/collector-options.nix nix/server-environment.nix nix/server-options.nix nix/gui-options.nix nix/gui-wrapper.nix nix/home-module.nix nix/home-gui.nix nix/home-server.nix nix/home-daemon.nix
       # Evaluate everything (packages, devShell, NixOS module) without
       # building, so eval errors surface here instead of on a developer
       # machine; building the devShell (Android SDK, Playwright) is
