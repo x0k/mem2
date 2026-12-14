@@ -1768,10 +1768,11 @@
         "description": "Terminal: settle the document at the tier `settle_to` names."
       },
       "SettleTo": {
-        "description": "Where a `settle` terminal puts the document. `Semantic` keeps the pointer\n(URL, title, gist, vectors); `Stub` discards chunks and vectors too.",
+        "description": "Where a `settle` terminal puts the document. `Semantic` keeps the pointer\n(URL, title, gist, vectors); `Stub` discards chunks and vectors too;\n`Full` keeps the text as-is and closes the review for good.",
         "enum": [
           "semantic",
-          "stub"
+          "stub",
+          "full"
         ],
         "type": "string"
       },

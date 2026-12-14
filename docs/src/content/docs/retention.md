@@ -32,10 +32,11 @@ later.
 The **Retention** page in the web app shows these rules as a small diagram
 you can edit: checks such as a site's domain, the source type, a category
 label, how many times a page was captured, or its age lead to outcomes —
-keep the full text for now and check again later, retire the text, or remove
-the memory entirely. For example, you might keep pages from one important
-domain at full text indefinitely, retire ephemeral pages after a day, and
-remove a noisy feed right away.
+keep the full text for now and check again later, keep it at full text
+permanently (a Settle document node set to Full text), retire the text, or
+remove the memory entirely. For example, you might keep pages from one
+important domain at full text indefinitely, retire ephemeral pages after a
+day, and remove a noisy feed right away.
 
 Two things to be careful about:
 
