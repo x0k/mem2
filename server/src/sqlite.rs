@@ -1223,6 +1223,14 @@ impl Store for SqliteStore {
         .await
     }
 
+    async fn count_documents(&self, user_id: i64, filters: Filters) -> Result<u64> {
+        let db = self.db.clone();
+        sqlite(&db, move |conn| {
+            store::count_documents(conn, user_id, &filters)
+        })
+        .await
+    }
+
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
         let db = self.db.clone();
         sqlite(&db, move |conn| store::get_document(conn, user_id, &id)).await

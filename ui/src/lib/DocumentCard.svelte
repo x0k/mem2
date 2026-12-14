@@ -63,6 +63,7 @@
 
   import Badge from "./Badge.svelte";
   import { categoryIcon } from "./category-icons";
+  import Checkbox from "./Checkbox.svelte";
   import { formatDateTime } from "./format";
   import Highlight from "./Highlight.svelte";
   import { sourceIcon } from "./source-icons";
@@ -80,16 +81,29 @@
     selectedCategories?: DocumentCardCategory[];
     /** Domain currently in the Domain filter; a matching domain chip renders selected. */
     selectedDomain?: string;
-    /** When provided (and `showOpenFile`), renders a local-file button that
-     * reports the card's `externalId` — for hosts that can resolve collected
-     * files on this machine (e.g. the collector GUI). */
+    /** When provided (and the card has an `externalId`), renders a
+     * local-file button reporting it — for hosts that can resolve
+     * collected files on this machine (e.g. the collector GUI). Hosts
+     * gate per card by passing it only for documents that have a local
+     * file, so no separate visibility flag is needed. */
     onOpenFile?: (externalId: string) => void;
-    /** Host-computed gate for the local-file button (e.g. the document was
-     * collected from a source this host has configured). */
-    showOpenFile?: boolean;
     /** Date formatter; defaults to the shared ambient-locale one (hosts with
      * an explicit locale cache, e.g. web's Paraglide one, pass their own). */
     formatDate?: (value: string | null | undefined) => string;
+    /** Selection mode is active (the host derives this from "at least one
+     * document is selected"): the leading chip becomes a checkbox. While
+     * inactive no checkbox is shown, but card clicks still toggle — that
+     * is how the first document gets selected. */
+    selectionMode?: boolean;
+    /** Selection is available (mass actions): when provided, clicking the
+     * card toggles its selection (reported with the card id) and only the
+     * title link navigates (no stretched link). Without it the card
+     * keeps its stretched-link navigation. */
+    onToggleSelect?: (id: string, selected: boolean) => void;
+    /** Current selection state (used with `onToggleSelect`). */
+    selected?: boolean;
+    /** Aria label for the selection checkbox. */
+    selectLabel?: string;
   }
   let {
     id,
@@ -115,8 +129,11 @@
     selectedCategories = [],
     selectedDomain = "",
     onOpenFile,
-    showOpenFile = false,
     formatDate = formatDateTime,
+    selectionMode = false,
+    onToggleSelect,
+    selected = false,
+    selectLabel,
   }: Props = $props();
 
   const displayTitle = $derived(title || url || fallbackTitle || id);
@@ -139,26 +156,58 @@
           ? labels.matchedSemantic
           : (matched ?? null),
   );
+
+  // When selection is available, a click anywhere on the card (except
+  // links and buttons — title, chips, open-file, external) toggles
+  // selection; only the title link navigates. This is active even before
+  // anything is selected (no selection mode yet), since that first click
+  // is what activates it.
+  function onCardClick(event: MouseEvent): void {
+    if (!onToggleSelect) return;
+    if ((event.target as HTMLElement).closest("a, button")) return;
+    onToggleSelect(id, !selected);
+  }
 </script>
 
 <article
-  class="card-sm focus-within:border-accent/60 focus-within:outline-accent relative flex gap-3 focus-within:outline-2 focus-within:outline-offset-2"
+  class={[
+    "card-sm focus-within:border-accent/60 focus-within:outline-accent relative flex gap-3 focus-within:outline-2 focus-within:outline-offset-2",
+    selectionMode && selected && "border-accent bg-accent-soft/40",
+    onToggleSelect && "cursor-pointer",
+  ]}
+  onclick={onCardClick}
 >
-  <span
-    role="img"
-    aria-label={chipLabel}
-    title={chipLabel}
-    class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
-  >
-    <SourceIcon class="size-4" />
-  </span>
+  {#if selectionMode && onToggleSelect}
+    <span
+      class="border-line bg-panel relative z-10 mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
+    >
+      <Checkbox
+        checked={selected}
+        onchange={(value) => onToggleSelect(id, value)}
+        ariaLabel={selectLabel ?? displayTitle}
+        title={selectLabel ?? displayTitle}
+      />
+    </span>
+  {:else}
+    <span
+      role="img"
+      aria-label={chipLabel}
+      title={chipLabel}
+      class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
+    >
+      <SourceIcon class="size-4" />
+    </span>
+  {/if}
   <div class="min-w-0 flex-1">
     <h3 class="text-base leading-snug font-semibold">
       <!-- The query rides along so the detail page can mark and scroll to it.
            The stretched ::after link makes the whole card clickable. -->
       <a
         {href}
-        class="text-ink after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none"
+        class={[
+          "text-ink focus-visible:outline-none",
+          !onToggleSelect && "after:absolute after:inset-0 after:rounded-lg",
+        ]}
       >
         {#if highlightQuery}
           <Highlight text={displayTitle} query={highlightQuery} />
@@ -256,7 +305,7 @@
       </span>
     </div>
   </div>
-  {#if onOpenFile && showOpenFile && externalId}
+  {#if onOpenFile && externalId}
     {@const openId = externalId}
     <button
       type="button"

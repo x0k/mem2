@@ -284,8 +284,9 @@
           <DocumentCard
             {...card}
             labels={buildDocumentCardLabels()}
-            showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}
-            onOpenFile={(id) => app.openCollectedFile(id)}
+            onOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])
+              ? (id) => app.openCollectedFile(id)
+              : undefined}
           />
         {/each}
       </div>

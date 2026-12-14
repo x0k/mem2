@@ -25,6 +25,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 
 import type {
+  BulkRequest,
+  BulkResponse,
   CaptureInput,
   CaptureQuality,
   CaptureResult,
@@ -43,6 +45,8 @@ import type {
 // HTTP API types are generated from server/openapi.json (see
 // openapi-ts.config.ts / `pnpm generate:api`) — never hand-edit types.gen.ts.
 export type {
+  BulkRequest,
+  BulkResponse,
   CaptureInput,
   CaptureQuality,
   CaptureResult,
@@ -464,6 +468,10 @@ export async function clientGetRelated(id: string, limit?: number): Promise<Rela
 
 export async function clientDeleteDocument(id: string): Promise<DeletedResponse> {
   return invoke<DeletedResponse>("client_delete_document", { id });
+}
+
+export async function clientBulkDocuments(body: BulkRequest): Promise<BulkResponse> {
+  return invoke<BulkResponse>("client_bulk_documents", { body });
 }
 
 export async function clientCreateDocument(

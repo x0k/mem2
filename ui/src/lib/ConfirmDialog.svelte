@@ -1,7 +1,16 @@
 <script lang="ts">
-  import { Button } from "mem2-ui";
-
+  import Button from "./Button.svelte";
   import { answerConfirm, confirmState } from "./confirm.svelte";
+
+  interface Props {
+    /** Fallbacks when a confirmation carries no label of its own; the
+     * host localizes these (the UI package has no catalog of its own). */
+    defaultTitle: string;
+    defaultConfirmLabel: string;
+    defaultCancelLabel: string;
+  }
+  let { defaultTitle, defaultConfirmLabel, defaultCancelLabel }: Props = $props();
+
   let dialog = $state<HTMLDialogElement | null>(null);
   $effect(() => {
     const element = dialog;
@@ -37,12 +46,12 @@
     }}
     class="space-y-4 p-5"
   >
-    <h2 class="text-base font-semibold">{confirmState.title}</h2>
+    <h2 class="text-base font-semibold">{confirmState.title || defaultTitle}</h2>
     <p class="text-muted text-sm leading-6">{confirmState.message}</p>
     <div class="flex justify-end gap-2">
-      <Button onclick={() => cancel()}>{confirmState.cancelLabel}</Button>
+      <Button onclick={() => cancel()}>{confirmState.cancelLabel || defaultCancelLabel}</Button>
       <Button type="submit" variant={confirmState.danger ? "danger" : "primary"}>
-        {confirmState.confirmLabel}
+        {confirmState.confirmLabel || defaultConfirmLabel}
       </Button>
     </div>
   </form>

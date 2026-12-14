@@ -1,11 +1,10 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { LanguageToggle, ThemeToggle } from "mem2-ui";
+  import { ConfirmDialog, LanguageToggle, ThemeToggle } from "mem2-ui";
   import { localeManager } from "mem2-ui/locale.svelte.js";
   import { themeManager } from "mem2-ui/theme.svelte.js";
 
-  import ConfirmDialog from "#lib/ConfirmDialog.svelte";
   import { localeAdapter } from "#lib/locale.ts";
   import { m } from "#lib/paraglide/messages.js";
   import { themeAdapter } from "#lib/theme.ts";
@@ -98,4 +97,8 @@
   </main>
 </div>
 
-<ConfirmDialog />
+<ConfirmDialog
+  defaultTitle={m.confirm_default_title()}
+  defaultConfirmLabel={m.confirm_default_label()}
+  defaultCancelLabel={m.confirm_default_cancel()}
+/>
