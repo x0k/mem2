@@ -63,24 +63,6 @@ function captureButtons(): HTMLButtonElement[] {
 }
 
 describe("DiscoverPanel", () => {
-  test("renders its chrome but never searches for an empty query", async () => {
-    const discover = vi.fn(async () => RESPONSE);
-    const screen = await render(DiscoverPanel, {
-      query: "  ",
-      labels,
-      discover,
-      captureResult: vi.fn(async () => ({ status: "created", id: "doc-1" })),
-      failureText,
-      errorText,
-      onCaptured: vi.fn(),
-    });
-
-    // Visibility is the parent's call (mount only while a web search should
-    // be on screen); the panel itself always renders and just never searches.
-    await expect.element(screen.getByRole("heading", { name: "Discover" })).toBeInTheDocument();
-    expect(discover).not.toHaveBeenCalled();
-  });
-
   test("searches for the query and renders the web results", async () => {
     const discover = vi.fn(async () => RESPONSE);
     const screen = await render(DiscoverPanel, {

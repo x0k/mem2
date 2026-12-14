@@ -69,9 +69,8 @@
   interface Props {
     /// The search box's query: discover runs for the same words as memory
     /// search. Visibility is the parent's decision — mount this panel only
-    /// while a web search should be on screen (toggle on, query present);
-    /// the panel itself always renders its chrome and never searches for
-    /// an empty query.
+    /// while a web search should be on screen (toggle on, non-empty
+    /// query); mounted, it always searches for the trimmed query.
     query: string;
     /// Host-localized copy for the panel's own chrome.
     labels: DiscoverLabels;
@@ -109,13 +108,12 @@
     (signal: AbortSignal, q: string) => discover({ query: q, max_results: 5 }, signal),
     () => 600,
   );
-  const discoverQuery = createQuery({
-    execute: (signal: AbortSignal, q: string) =>
-      q ? fetchDiscover(signal, q) : Promise.resolve(null),
+  const discoverQuery = createQuery<[string], DiscoverResponseData | null>({
+    execute: (signal: AbortSignal, q: string) => fetchDiscover(signal, q),
     // The server allows the proxy 20s (MEM2_DISCOVER_TIMEOUT_SECS); the 8s task
     // default would cut slow web searches off before they answered.
     timeoutMs: 25_000,
-    initialValue: null as DiscoverResponseData | null,
+    initialValue: null,
     deps: (): [string] => [trimmed],
   });
   /// Previous results stay on screen while a new query is in flight; they are
@@ -181,7 +179,7 @@
   {#if discoverError}
     <Alert variant="error" class="mt-3">{discoverError}</Alert>
   {/if}
-  {#if trimmed && discoverResponse}
+  {#if discoverResponse}
     <div class="mt-3 space-y-3">
       {#each discoverResponse.results as result (result)}
         {@const url = result.url ?? ""}
@@ -249,9 +247,7 @@
         <p class="text-muted text-sm">{labels.noResults}</p>
       {/if}
     </div>
-  {:else if trimmed && discovering}
+  {:else if discovering}
     <p class="sr-only" aria-live="polite">{labels.searchingWeb}</p>
-  {:else if trimmed && !discoverError}
-    <p class="text-muted mt-3 text-sm">{labels.noResults}</p>
   {/if}
 </section>
