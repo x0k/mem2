@@ -28,8 +28,11 @@ export type PolicyNodeKind =
   | "remove"
   | "defer";
 
-/** Where a `settle` terminal puts the document: pointer (`semantic`) or `stub`. */
-export type SettleTo = "semantic" | "stub";
+/**
+ * Where a `settle` terminal puts the document: pointer (`semantic`), `stub`,
+ * or `full` (keep the text as-is; the review closes for good).
+ */
+export type SettleTo = "semantic" | "stub" | "full";
 export type ModelInput = "metadata" | "gist" | "excerpt";
 export type AgeBasis = "first_capture" | "last_capture";
 
@@ -391,7 +394,9 @@ export function nodeSummary(node: PolicyNode): string {
     case "settle":
       return node.settleTo === "stub"
         ? m.policy_summary_settle_stub()
-        : m.policy_summary_settle_semantic();
+        : node.settleTo === "full"
+          ? m.policy_summary_settle_full()
+          : m.policy_summary_settle_semantic();
     case "remove":
       return m.policy_summary_remove();
     case "defer": {
@@ -565,7 +570,7 @@ const NODE_NORMALISERS: {
   settle: (node, common) => ({
     ...common,
     kind: "settle",
-    settleTo: node.settleTo === "stub" ? "stub" : "semantic",
+    settleTo: node.settleTo === "stub" ? "stub" : node.settleTo === "full" ? "full" : "semantic",
   }),
   model: (node, common) => {
     const out: ModelPolicyNode = { ...common, kind: "model", input: node.input ?? "gist" };
@@ -655,7 +660,7 @@ export function canonicalPolicy(policy: Policy): string {
           if (node.deferDays) out.deferDays = node.deferDays;
           break;
         case "settle":
-          if (node.settleTo === "stub") out.settleTo = "stub";
+          if (node.settleTo && node.settleTo !== "semantic") out.settleTo = node.settleTo;
           break;
         case "readability":
           if (node.minChars) out.minChars = node.minChars;
@@ -817,7 +822,12 @@ export function validatePolicy(policy: Policy): string[] {
       }
     }
     if (node.kind === "settle") {
-      if (node.settleTo !== undefined && node.settleTo !== "semantic" && node.settleTo !== "stub") {
+      if (
+        node.settleTo !== undefined &&
+        node.settleTo !== "semantic" &&
+        node.settleTo !== "stub" &&
+        node.settleTo !== "full"
+      ) {
         errors.push(m.policy_error_settle_to({ label: nodeLabel(node) }));
       }
     }

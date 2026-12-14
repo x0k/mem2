@@ -186,6 +186,27 @@ describe("consolidation policy", () => {
     ).toEqual([]);
   });
 
+  it("accepts settling at full text as a third settle destination", () => {
+    const entry = { id: "entry", kind: "entry", position: { x: 0, y: 0 } } as const;
+    const full = {
+      id: "full",
+      kind: "settle",
+      settleTo: "full",
+      position: { x: 300, y: 0 },
+    } as const;
+    const policy = graph([entry, full], [edge("entry", ENTRY_OUT, full.id)]);
+    expect(validatePolicy(policy)).toEqual([]);
+    expect(nodeSummary(full)).toBe("full text, kept");
+    // Normalisation preserves `full`, and the canonical form keeps it
+    // distinct from the default `semantic` (which is omitted).
+    expect(normalisePolicy(policy).nodes[1]).toMatchObject({ settleTo: "full" });
+    const semantic = graph(
+      [entry, { ...full, settleTo: "semantic" as const }],
+      [edge("entry", ENTRY_OUT, full.id)],
+    );
+    expect(canonicalPolicy(policy)).not.toBe(canonicalPolicy(semantic));
+  });
+
   it("offers a remove terminal that deletes the whole document", () => {
     expect(NODE_GROUPS.flatMap((group) => group.kinds)).toContain("remove");
     const remove = newNode("remove", { x: 0, y: 0 });

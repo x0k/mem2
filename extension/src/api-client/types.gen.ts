@@ -691,9 +691,10 @@ export type SettleNode = NodeBase & {
 
 /**
  * Where a `settle` terminal puts the document. `Semantic` keeps the pointer
- * (URL, title, gist, vectors); `Stub` discards chunks and vectors too.
+ * (URL, title, gist, vectors); `Stub` discards chunks and vectors too;
+ * `Full` keeps the text as-is and closes the review for good.
  */
-export type SettleTo = "semantic" | "stub";
+export type SettleTo = "semantic" | "stub" | "full";
 
 /**
  * Source types from [`crate::capture::SOURCE_TYPES`].

@@ -408,11 +408,16 @@
               >
                 <option value="semantic">{m.policy_option_settle_semantic()}</option>
                 <option value="stub">{m.policy_option_settle_stub()}</option>
+                <option value="full">{m.policy_option_settle_full()}</option>
               </select>
             </label>
             {#if (selectedNode.settleTo ?? "semantic") === "stub"}
               <p class="text-muted text-xs leading-5">
                 {m.policy_note_settle_stub()}
+              </p>
+            {:else if (selectedNode.settleTo ?? "semantic") === "full"}
+              <p class="text-muted text-xs leading-5">
+                {m.policy_note_settle_full()}
               </p>
             {:else}
               <p class="text-muted text-xs leading-5">

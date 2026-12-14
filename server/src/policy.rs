@@ -5,9 +5,10 @@
 //! [`crate::consolidate`] has checked the safety rules (text present, gist
 //! present, vectors complete), so every leaf here is a real choice:
 //!
-//! - [`Kind::Settle`] settles it lower, at `semantic` (the pointer keeps the
-//!   gist and vectors) or at `stub` (chunks and vectors are discarded too),
-//!   per its `settle_to` setting;
+//! - [`Kind::Settle`] settles it at the tier `settle_to` names:
+//!   `semantic` (the pointer keeps the gist and vectors), `stub`
+//!   (chunks and vectors are discarded too), or `full` (the text is
+//!   kept as-is and no further review is scheduled);
 //! - [`Kind::Remove`] deletes the document entirely — row, chunks, vectors
 //!   and gist. It is the explicit forget: unlike a settle it needs no gist
 //!   and no vectors, because nothing is left to find. Like settle it never
@@ -106,13 +107,15 @@ pub enum Kind {
 }
 
 /// Where a `settle` terminal puts the document. `Semantic` keeps the pointer
-/// (URL, title, gist, vectors); `Stub` discards chunks and vectors too.
+/// (URL, title, gist, vectors); `Stub` discards chunks and vectors too;
+/// `Full` keeps the text as-is and closes the review for good.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SettleTo {
     #[default]
     Semantic,
     Stub,
+    Full,
 }
 
 /// Which timestamp an `age` node measures from.
@@ -1197,6 +1200,7 @@ pub async fn evaluate(
                     match settle.settle_to {
                         SettleTo::Semantic => Outcome::Demote,
                         SettleTo::Stub => Outcome::Stub,
+                        SettleTo::Full => Outcome::Keep,
                     }
                 };
             }
@@ -1624,6 +1628,19 @@ mod tests {
         verbatim.embedded = 0;
         verbatim.summary = None;
         assert_eq!(evaluate(&policy, &verbatim, None).await, Outcome::Keep);
+    }
+
+    #[tokio::test]
+    async fn settling_at_full_keeps_the_text_and_closes_the_review() {
+        let policy = graph(
+            vec![
+                Node::entry("entry", 0.0, 0.0),
+                Node::settle("settle", 1.0, 0.0, SettleTo::Full),
+            ],
+            vec![edge("entry", ENTRY_OUT, "settle")],
+        );
+        assert!(validate(&policy).is_ok());
+        assert_eq!(evaluate(&policy, &staged(), None).await, Outcome::Keep);
     }
 
     #[test]
