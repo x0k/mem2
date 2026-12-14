@@ -116,6 +116,8 @@ export interface RuleConfig {
 
 export type SourceKind = "folder" | "maildir" | "rss" | "imap" | "youtube_takeout" | "youtube_api";
 
+export type TranscriptErrorPolicy = "fail" | "fallback";
+
 export interface SourceConfig {
   name?: string | null;
   type: SourceKind;
@@ -134,6 +136,7 @@ export interface SourceConfig {
   fetch_article?: boolean | null;
   transcribe?: boolean | null;
   fetch_transcripts?: boolean | null;
+  on_transcript_error?: TranscriptErrorPolicy | null;
   channel_id?: string | null;
   api_key_env?: string | null;
   rules: RuleConfig[];
@@ -162,11 +165,28 @@ export interface SttConfig {
   chunk_secs?: number | null;
 }
 
+export interface CommandsConfig {
+  extract_pdf_text?: string | null;
+  ocr_image?: string | null;
+  ocr_pdf?: string | null;
+  render_pdf_pages?: string | null;
+  transcribe?: string | null;
+  fetch_subtitles?: string | null;
+  download_audio?: string | null;
+  extract_audio?: string | null;
+  extract_subtitles?: string | null;
+  segment_audio?: string | null;
+  prepare_pdf?: string | null;
+  pre_extract?: string | null;
+  post_capture?: string | null;
+}
+
 export interface ToolsConfig {
   ocr_below_chars?: number | null;
   ocr_mode?: string | null;
+  subtitle_languages?: string[] | null;
   stt: SttConfig;
-  commands: Record<string, string>;
+  commands: CommandsConfig;
 }
 
 export function defaultConfig(): CollectorConfig {
@@ -238,8 +258,18 @@ export async function runOnce(dryRun: boolean): Promise<SourceOutcome[]> {
  * watch-history files/folders are parsed as such, everything else goes
  * through the catch-all folder import.
  */
-export async function capturePath(path: string, dryRun: boolean): Promise<SourceOutcome> {
-  return invoke<SourceOutcome>("capture_path", { path, dryRun });
+export async function capturePath(
+  path: string,
+  dryRun: boolean,
+  fetchSubtitles: boolean,
+  fallbackMetadata: boolean,
+): Promise<SourceOutcome> {
+  return invoke<SourceOutcome>("capture_path", {
+    path,
+    dryRun,
+    fetchSubtitles,
+    fallbackMetadata,
+  });
 }
 
 export interface SourcePreview {
@@ -270,6 +300,11 @@ export async function startDaemon(dryRun: boolean): Promise<void> {
 
 export async function stopDaemon(): Promise<void> {
   await invoke<void>("stop_daemon");
+}
+
+/** Ask the running one-shot import/run to stop after the item in flight. */
+export async function cancelRun(): Promise<void> {
+  await invoke<void>("cancel_run");
 }
 
 export async function daemonStatus(): Promise<boolean> {

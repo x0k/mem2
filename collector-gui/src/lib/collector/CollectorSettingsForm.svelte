@@ -69,6 +69,15 @@
   });
   const ocrHint = $derived(OCR_HINTS[app.config?.tools.ocr_mode ?? ""] ?? OCR_HINTS[""]);
 
+  function setSubtitleLanguages(value: string): void {
+    if (!app.config) return;
+    app.config.tools ??= { stt: {}, commands: {} };
+    app.config.tools.subtitle_languages = value
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+  }
+
   function setCommand(name: Capability, value: string): void {
     if (!app.config) return;
     app.config.tools ??= { stt: {}, commands: {} };
@@ -132,6 +141,16 @@
               <option value={mode.value}>{mode.label}</option>
             {/each}
           </select>
+        </Field>
+        <Field
+          label={m.settings_subtitle_languages_label()}
+          hint={m.settings_subtitle_languages_hint()}
+        >
+          <input
+            value={(cfg.tools.subtitle_languages ?? []).join(", ")}
+            placeholder="en, ru"
+            onchange={(event) => setSubtitleLanguages(event.currentTarget.value)}
+          />
         </Field>
       </div>
     </Panel>

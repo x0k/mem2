@@ -62,12 +62,27 @@ and transcribes it locally. The same rule applies to YouTube:
 `yt-dlp` — without it, a history import is metadata (title, channel,
 watched time), which is usually all a history import needs. With
 `transcribe: true` additionally set, videos without captions fall back
-to downloading the audio track with yt-dlp and transcribing locally. The
-one exception is a one-shot GUI file capture of a Takeout export: there
-the synthetic source enables subtitle fetching whenever a
-`fetch_subtitles` tool is configured, and stays metadata-only when
-none is. Note the YouTube Data API has no watch-history endpoint at
-all, which is why history comes from Takeout.
+to downloading the audio track with yt-dlp and transcribing locally.
+Which subtitle tracks are downloaded is the command's `--sub-langs`
+choice; the fetch itself runs with `--ignore-errors` appended, so one
+language failing (no such track, HTTP 429) does not abort the others.
+Among the downloaded tracks, `tools.subtitle_languages` (default
+`en, ru`, in preference order) picks the winner: an original-language
+track in a preferred language first, then translations into the
+preferred languages — so a Russian original beats an English
+auto-translation, and a German original yields its English translation.
+When a requested transcript cannot be obtained at all, the entry is
+**skipped without being recorded** and retried on the next poll/import
+(`on_transcript_error: fail`, the default) instead of being sealed
+forever as metadata-only; set `on_transcript_error: fallback` on the
+source to keep the old metadata-only entry. The one exception to the
+opt-in is a one-shot GUI file capture of a Takeout export: there the
+synthetic source enables subtitle fetching whenever a
+`fetch_subtitles` tool is configured **and** the Capture page's
+“Fetch YouTube subtitles” toggle is on (it is by default), and stays
+metadata-only otherwise. Note the YouTube Data API has no
+watch-history endpoint at all, which is why history comes from
+Takeout.
 
 ## Local tools (OCR, Whisper, subtitles)
 
@@ -107,6 +122,7 @@ tools:
     transcribe: "whisper {file} --model base --output_format txt --output_dir {dir}"
     fetch_subtitles: "yt-dlp --skip-download --write-auto-subs --write-subs --sub-langs en.* --sub-format vtt --output {dir}/{stem} {url}"
   ocr_mode: auto
+  subtitle_languages: [en, ru] # preferred order for picking among downloaded tracks
 # per-source, on any source:
 #   pdf_passwords:
 #     "bank/*.pdf": "hunter2"

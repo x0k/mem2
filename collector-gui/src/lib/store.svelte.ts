@@ -32,6 +32,8 @@ import { m } from "#lib/paraglide/messages.js";
 import {
   appInfo as fetchAppInfo,
   autostartEnabled,
+  cancelRun,
+  capturePath,
   checkAppUpdate,
   daemonStatus,
   defaultConfig,
@@ -100,6 +102,17 @@ export function plainStats(stats: Stats): string {
   if (stats.failed > 0) parts.push(m.store_stats_failed({ count: stats.failed }));
   return parts.length > 0 ? parts.join(" · ") : m.store_stats_nothing_new();
 }
+
+export type FileCaptureResult =
+  | { path: string; ok: true; outcome: SourceOutcome }
+  | { path: string; ok: false; error: string };
+
+/** Progress report from the file-capture task to its caller: which
+ * file is importing now, plus its result when it settles. */
+export type FileCaptureProgress = {
+  currentPath: string | null;
+  result?: FileCaptureResult;
+};
 
 export function connectionConfigured(cfg: CollectorConfig | null | undefined): boolean {
   return typeof cfg?.server?.url === "string" && cfg.server.url.trim() !== "";
@@ -178,6 +191,18 @@ export function createAppStore() {
   let availableUpdate = $state<AvailableUpdate | null>(null);
   let settingsOpen = $state(false);
   let captureDrop = $state<{ paths: string[]; at: number } | null>(null);
+  // Capture page file queue: deliberately factory state, not page-local —
+  // navigating away and back must keep the selection, the live per-file
+  // results and the busy indication (the import keeps running).
+  let fileCapturePaths = $state<string[]>([]);
+  let fileCaptureResults = $state<FileCaptureResult[]>([]);
+  const fileCaptureOptions = $state({
+    dryRun: false,
+    fetchSubtitles: true,
+    fallbackMetadata: false,
+  });
+  let fileCaptureCurrentPath = $state<string | null>(null);
+  let fileCaptureError = $state("");
   // Set by the setup wizard after appending a source so the Sources page
   // expands the new card on arrival (the card state itself lives there).
   let expandSourceIndex = $state<number | null>(null);
@@ -356,8 +381,10 @@ export function createAppStore() {
   const runQuery = createQuery({
     timeoutMs: 3_600_000,
     combinator: waitPrevious,
-    execute: async (_signal: AbortSignal, mode: "run-once" | "dry-run") =>
-      runOnce(mode === "dry-run"),
+    execute: async (signal: AbortSignal, mode: "run-once" | "dry-run") => {
+      signal.addEventListener("abort", () => void cancelRun().catch(() => {}), { once: true });
+      return runOnce(mode === "dry-run");
+    },
     onSuccess: (result, mode) => {
       for (const outcome of result) {
         lastCollectionAt[outcome.source] = Date.now();
@@ -426,6 +453,68 @@ export function createAppStore() {
       target.path = picked;
     },
     onFailure: (failure) => recordFailure(failure),
+  });
+
+  // Capture-file import: same loop the Capture page used to run locally
+  // (per-file results pushed live), but rooted in the factory so it
+  // survives route changes. On success, succeeded paths drop out of the
+  // selection (failures stay for retry).
+  const fileCaptureTask = createTask({
+    timeoutMs: 3_600_000,
+    execute: async (
+      signal: AbortSignal,
+      paths: string[],
+      options: { dryRun: boolean; fetchSubtitles: boolean; fallbackMetadata: boolean },
+      onProgress: (progress: FileCaptureProgress) => void,
+    ) => {
+      const { dryRun, fetchSubtitles, fallbackMetadata } = options;
+      // Backend cooperative cancel rides the task signal: aborting
+      // this task (Cancel button, timeout) flips the collector's
+      // between-items cancel flag via cancel_run.
+      signal.addEventListener("abort", () => void cancelRun().catch(() => {}), { once: true });
+      for (const path of paths) {
+        if (signal.aborted) {
+          onProgress({ currentPath: null });
+          return;
+        }
+        onProgress({ currentPath: path });
+        try {
+          const outcome = await capturePath(path, dryRun, fetchSubtitles, fallbackMetadata);
+          onProgress({ currentPath: path, result: { path, ok: true, outcome } });
+        } catch (err) {
+          onProgress({
+            currentPath: path,
+            result: { path, ok: false, error: errorMessage(err) },
+          });
+        }
+      }
+    },
+    onSuccess: (_result, paths, options) => {
+      fileCaptureCurrentPath = null;
+      if (!options.dryRun) {
+        const failed = fileCaptureResults.filter((r) => !r.ok).map((r) => r.path);
+        // Drop succeeded paths from the selection; keep failures for
+        // retry and anything queued mid-run for the next run.
+        fileCapturePaths = fileCapturePaths.filter((p) => !paths.includes(p) || failed.includes(p));
+      }
+    },
+    onFailure: (failure) => {
+      fileCaptureCurrentPath = null;
+      fileCaptureError = failureMessage(failure);
+    },
+  });
+
+  // Capture-page pickers (file/folder): failures surface inline on the
+  // Capture page via fileCaptureError, like the old page-local handlers.
+  const captureBrowseTask = createTask({
+    timeoutMs: 600_000,
+    execute: async (_signal: AbortSignal, directory: boolean) => {
+      const picked = directory ? await pickDirectory() : await pickFile();
+      if (picked) addCapturePaths([picked]);
+    },
+    onFailure: (failure) => {
+      fileCaptureError = failureMessage(failure);
+    },
   });
 
   const keyringTask = createTask({
@@ -640,7 +729,9 @@ export function createAppStore() {
           ? m.store_busy_turning_on_collecting()
           : m.store_busy_saving_source(),
     },
+    { task: fileCaptureTask, label: () => m.store_busy_importing_files() },
     { task: browseTask, label: () => m.store_busy_browsing() },
+    { task: captureBrowseTask, label: () => m.store_busy_browsing() },
   ];
 
   const lastCheckOk = $derived(
@@ -684,6 +775,50 @@ export function createAppStore() {
 
   function doRunOnce(dry: boolean): void {
     runQuery.run(dry ? "dry-run" : "run-once");
+  }
+
+  // Same signal-driven cooperative cancel as capture import.
+  function doCancelRun(): void {
+    runQuery.abort();
+  }
+
+  function addCapturePaths(paths: string[]): void {
+    for (const path of paths) {
+      if (path && !fileCapturePaths.includes(path)) fileCapturePaths.push(path);
+    }
+  }
+
+  function removeCapturePath(path: string): void {
+    const index = fileCapturePaths.indexOf(path);
+    if (index >= 0) fileCapturePaths.splice(index, 1);
+  }
+
+  function doCaptureFiles(): void {
+    if (fileCapturePaths.length === 0 || fileCaptureTask.isProcessing || !connectionReady) return;
+    fileCaptureError = "";
+    // Snapshot the options so later toggle flips don't affect the
+    // in-flight run; progress lands in store state via the callback.
+    fileCaptureResults = [];
+    fileCaptureTask.run([...fileCapturePaths], { ...fileCaptureOptions }, (progress) => {
+      fileCaptureCurrentPath = progress.currentPath;
+      if (progress.result) fileCaptureResults.push(progress.result);
+    });
+  }
+
+  // Backend cancellation rides the task AbortSignal (wired in each
+  // execute above), so aborting locally is the only trigger needed.
+  function doCancelCaptureFiles(): void {
+    fileCaptureTask.abort();
+  }
+
+  function browseCaptureFile(): void {
+    fileCaptureError = "";
+    captureBrowseTask.run(false);
+  }
+
+  function browseCaptureFolder(): void {
+    fileCaptureError = "";
+    captureBrowseTask.run(true);
   }
 
   function doStart(): void {
@@ -944,6 +1079,27 @@ export function createAppStore() {
     get captureDrop() {
       return captureDrop;
     },
+    get fileCapturePaths() {
+      return fileCapturePaths;
+    },
+    get fileCaptureResults() {
+      return fileCaptureResults;
+    },
+    get fileCaptureOptions() {
+      return fileCaptureOptions;
+    },
+    get fileBusy() {
+      return fileCaptureTask.isProcessing;
+    },
+    get runProcessing() {
+      return runQuery.isProcessing;
+    },
+    get fileCaptureError() {
+      return fileCaptureError;
+    },
+    get fileCaptureCurrentPath() {
+      return fileCaptureCurrentPath;
+    },
     doCheck,
     checkConnectionDraft,
     setServerApiKeyValue,
@@ -951,6 +1107,7 @@ export function createAppStore() {
     doSaveYaml,
     doReload,
     doRunOnce,
+    doCancelRun,
     doStart,
     downloadAvailableUpdate,
     checkForUpdateNow,
@@ -963,6 +1120,12 @@ export function createAppStore() {
     closeSettings,
     queueCaptureDrop,
     clearCaptureDrop,
+    addCapturePaths,
+    removeCapturePath,
+    doCaptureFiles,
+    doCancelCaptureFiles,
+    browseCaptureFile,
+    browseCaptureFolder,
     dismissSettlement,
     discardChanges,
     retryLoad,

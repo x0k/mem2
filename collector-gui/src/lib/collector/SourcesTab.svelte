@@ -16,6 +16,7 @@
   import Plus from "~icons/lucide/plus";
   import Rss from "~icons/lucide/rss";
   import Save from "~icons/lucide/save";
+  import X from "~icons/lucide/x";
   import Youtube from "~icons/lucide/youtube";
 
   import AddSourceTab from "#lib/collector/AddSourceTab.svelte";
@@ -369,6 +370,11 @@
               title={app.dirty ? m.sources_save_or_discard_first() : undefined}
               onclick={() => void app.doRunOnce(true)}>{m.sources_preview()}</Button
             >
+            {#if app.runProcessing}
+              <Button variant="secondary" onclick={() => app.doCancelRun()}
+                ><X class="size-4 shrink-0" aria-hidden="true" />{m.sources_cancel_run()}</Button
+              >
+            {/if}
             {#if app.daemonRunning}
               <Button
                 variant="danger-ghost"

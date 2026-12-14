@@ -128,6 +128,7 @@ async fn main() -> Result<()> {
             fetch_article: None,
             transcribe: None,
             fetch_transcripts: None,
+            on_transcript_error: None,
             channel_id: None,
             api_key_env: None,
             api_key: None,
