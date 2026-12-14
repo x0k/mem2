@@ -131,7 +131,7 @@ pub async fn counts(pool: &PgPool) -> Result<Counts> {
 
 /// Ordered schema migrations. Version 1 is the initial schema; a future change
 /// appends a new version instead of editing this one.
-const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+const MIGRATIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /// Applies every migration newer than the database's recorded version.
 pub async fn migrate(pool: &PgPool, expect: &Expect) -> Result<()> {
@@ -645,6 +645,18 @@ async fn apply_migration(
             .await
             .context("add document categories")?;
         }
+        17 => {
+            // Revoked API keys are deleted outright instead of kept
+            // as tombstones (see the sqlite migration with the same
+            // number).
+            sqlx::raw_sql(
+                "DELETE FROM api_key WHERE revoked_at IS NOT NULL;
+                 ALTER TABLE api_key DROP COLUMN revoked_at;",
+            )
+            .execute(&mut **tx)
+            .await
+            .context("drop api_key.revoked_at")?;
+        }
         other => bail!("unknown migration {other}"),
     }
     Ok(())
@@ -1146,7 +1158,6 @@ impl Store for PostgresStore {
                 prefix,
                 created_at,
                 last_used_at: None,
-                revoked_at: None,
             },
         })
     }
@@ -1156,7 +1167,7 @@ impl Store for PostgresStore {
         let row = sqlx::query(
             "SELECT u.id, u.issuer, u.subject, u.display_name, k.id AS key_id
              FROM api_key k JOIN \"user\" u ON u.id = k.user_id
-             WHERE k.key_hash = $1 AND k.revoked_at IS NULL",
+             WHERE k.key_hash = $1",
         )
         .bind(&hash)
         .fetch_optional(&self.pool)
@@ -1182,7 +1193,7 @@ impl Store for PostgresStore {
 
     async fn list_api_keys(&self, user_id: i64) -> Result<Vec<ApiKey>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, prefix, created_at, last_used_at, revoked_at
+            "SELECT id, user_id, name, prefix, created_at, last_used_at
              FROM api_key WHERE user_id = $1 ORDER BY created_at DESC, id DESC",
         )
         .bind(user_id)
@@ -1193,17 +1204,13 @@ impl Store for PostgresStore {
     }
 
     async fn revoke_api_key(&self, user_id: i64, id: String) -> Result<bool> {
-        let changed = sqlx::query(
-            "UPDATE api_key SET revoked_at = $1
-             WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL",
-        )
-        .bind(crate::time::now_iso())
-        .bind(&id)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await
-        .context("revoke api key")?
-        .rows_affected();
+        let changed = sqlx::query("DELETE FROM api_key WHERE id = $1 AND user_id = $2")
+            .bind(&id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .context("revoke api key")?
+            .rows_affected();
         Ok(changed > 0)
     }
 
@@ -2732,7 +2739,6 @@ fn api_key_from_row(row: PgRow) -> Result<ApiKey> {
         prefix: row.try_get("prefix")?,
         created_at: row.try_get("created_at")?,
         last_used_at: row.try_get("last_used_at")?,
-        revoked_at: row.try_get("revoked_at")?,
     })
 }
 

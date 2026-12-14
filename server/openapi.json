@@ -69,12 +69,6 @@
           "prefix": {
             "type": "string"
           },
-          "revoked_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "user_id": {
             "format": "int64",
             "type": "integer"

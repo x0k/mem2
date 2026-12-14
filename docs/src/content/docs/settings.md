@@ -28,8 +28,8 @@ token. Instead, create an API key for each:
 
 A key can capture and search. It cannot create, list, or revoke other keys,
 so a leaked key cannot lock you out of key management. If a key is lost,
-revoke it (revocation takes effect immediately) and create a new one. The
-list keeps revoked keys so you can see what was used and when.
+revoke it (revocation takes effect immediately and removes it from
+the list) and create a new one.
 
 ## Server options you are likely to touch
 

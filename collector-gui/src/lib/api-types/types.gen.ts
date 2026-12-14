@@ -39,7 +39,6 @@ export type ApiKey = {
   last_used_at?: string | null;
   name: string;
   prefix: string;
-  revoked_at?: string | null;
   user_id: number;
 };
 

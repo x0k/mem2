@@ -716,8 +716,9 @@ async fn principal_for_bearer<E: EmbedSource>(
         Ok(principal) => Ok(principal),
         // A bearer token can also be one of the user's API keys. It is checked
         // only after the configured mode rejected it, so `MEM2_TOKEN`, an OIDC
-        // JWT and forward-auth keep their exact meaning; the store lookup also
-        // filters `revoked_at`, which is what makes revocation immediate.
+        // JWT and forward-auth keep their exact meaning; revocation
+        // deletes the key row, so the store lookup misses it — which
+        // is what makes revocation immediate.
         Err(AuthError::Unauthorized(message)) => match api_key_principal(state, headers).await {
             Some(principal) => Ok(principal),
             None => Err(AuthError::Unauthorized(message)),
@@ -4047,8 +4048,11 @@ mod tests {
             .await,
         )
         .await;
-        assert!(listed["keys"][0]["revoked_at"].is_string());
-        assert!(listed["keys"][0]["last_used_at"].is_string());
+        assert_eq!(
+            listed["keys"].as_array().map(Vec::len),
+            Some(0),
+            "revoked keys are deleted, not listed as tombstones: {listed}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
