@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "mem2"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "mem2-collect"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2900,7 +2900,7 @@ dependencies = [
 
 [[package]]
 name = "mem2-collect-gui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "mem2-collect",
@@ -5977,7 +5977,7 @@ dependencies = [
 
 [[package]]
 name = "urlcanon"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jni 0.21.1",
  "url",
