@@ -167,7 +167,7 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
                     ) {
                         if (state.selectedDoc == null) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                painter = painterResource(R.drawable.ic_brand),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(28.dp),
