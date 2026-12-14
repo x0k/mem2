@@ -19,7 +19,7 @@ use crate::config_file::{
     persist_config_text, redacted_config_value, require_config_file,
 };
 use crate::{
-    AppState, CmdResult, GuiError, daemon_is_running, event_sink, start_daemon_inner,
+    AppInner, AppState, CmdResult, GuiError, daemon_is_running, event_sink, start_daemon_inner,
     stop_daemon_inner,
 };
 
@@ -180,6 +180,36 @@ pub(crate) async fn set_server_api_key(key: String) -> CmdResult<()> {
     .map_err(|e| GuiError::msg(format!("{e:#}")))?
 }
 
+/// Register the cooperative-cancel flag for the one-shot run about to
+/// start (the caller holds `run_lock`, so at most one is live) and
+/// hand out the receiver to install on the service. `cancel_run`
+/// flips it; source loops stop between items.
+fn begin_run_cancel(inner: &AppInner) -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    if let Ok(mut slot) = inner.run_cancel.lock() {
+        *slot = Some(tx);
+    }
+    rx
+}
+
+fn end_run_cancel(inner: &AppInner) {
+    if let Ok(mut slot) = inner.run_cancel.lock() {
+        *slot = None;
+    }
+}
+
+/// Ask the currently running one-shot import/run to stop after the
+/// item in flight (no-op when nothing is running).
+#[tauri::command]
+pub(crate) async fn cancel_run(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    if let Ok(slot) = state.run_cancel.lock()
+        && let Some(tx) = slot.as_ref()
+    {
+        let _ = tx.send(true);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn run_once(
     state: tauri::State<'_, AppState>,
@@ -197,10 +227,10 @@ pub(crate) async fn run_once(
     .await
     .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     let mut sink = event_sink(state.log_tx.clone());
-    service
-        .run_once(&mut sink)
-        .await
-        .map_err(|e| GuiError::msg(format!("{e:#}")))
+    service.set_cancel(begin_run_cancel(state.inner.as_ref()));
+    let result = service.run_once(&mut sink).await;
+    end_run_cancel(state.inner.as_ref());
+    result.map_err(|e| GuiError::msg(format!("{e:#}")))
 }
 
 #[tauri::command]
@@ -208,6 +238,8 @@ pub(crate) async fn capture_path(
     state: tauri::State<'_, AppState>,
     path: String,
     dry_run: bool,
+    fetch_subtitles: bool,
+    fallback_metadata: bool,
 ) -> CmdResult<mem2_collect::service::SourceOutcome> {
     require_config_file(state.inner.as_ref())?;
     let _guard = state.run_lock.clone().try_lock_owned().map_err(|_| {
@@ -221,10 +253,17 @@ pub(crate) async fn capture_path(
     .await
     .map_err(|e| GuiError::msg(format!("{e:#}")))??;
     let mut sink = event_sink(state.log_tx.clone());
-    service
-        .capture_once(Path::new(&path), &mut sink)
-        .await
-        .map_err(|e| GuiError::msg(format!("{e:#}")))
+    service.set_cancel(begin_run_cancel(state.inner.as_ref()));
+    let result = service
+        .capture_once(
+            Path::new(&path),
+            fetch_subtitles,
+            fallback_metadata,
+            &mut sink,
+        )
+        .await;
+    end_run_cancel(state.inner.as_ref());
+    result.map_err(|e| GuiError::msg(format!("{e:#}")))
 }
 
 #[derive(Serialize)]
@@ -314,7 +353,7 @@ pub(crate) async fn source_previews(
                     .iter()
                     .map(|(external_id, file)| (external_id, file.mtime_ns))
                     .collect();
-                by_mtime.sort_by(|a, b| b.1.cmp(&a.1));
+                by_mtime.sort_by_key(|a| std::cmp::Reverse(a.1));
                 let latest_mtime_secs = by_mtime
                     .first()
                     .map(|(_, mtime_ns)| *mtime_ns as f64 / 1_000_000_000.0)
@@ -817,6 +856,7 @@ mod tests {
                 log_tx: tokio::sync::broadcast::channel(1).0,
                 log_replay: Mutex::new(VecDeque::new()),
                 run_lock: Arc::new(Mutex::new(())),
+                run_cancel: std::sync::Mutex::new(None),
                 http_client: reqwest::Client::new(),
                 daemon: Mutex::new(DaemonShared::default()),
                 tray_toggle: std::sync::Mutex::new(None),

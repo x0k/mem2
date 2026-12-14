@@ -1,42 +1,57 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Badge, Button, Field, Panel, Spinner, Switch, Tabs } from "mem2-ui";
+  import {
+    Alert,
+    Badge,
+    Button,
+    Field,
+    IconButton,
+    Panel,
+    SegmentedControl,
+    Spinner,
+    Switch,
+    Tabs,
+  } from "mem2-ui";
   import { createTask } from "mem2-ui/task.svelte.js";
+  import { type UiIcon } from "mem2-ui/types.js";
   import { tick } from "svelte";
+  import Check from "~icons/lucide/check";
+  import CircleHelp from "~icons/lucide/circle-help";
   import CloudUpload from "~icons/lucide/cloud-upload";
+  import FileAudio from "~icons/lucide/file-audio";
+  import FileImage from "~icons/lucide/file-image";
+  import FileText from "~icons/lucide/file-text";
   import FileUp from "~icons/lucide/file-up";
   import Folder from "~icons/lucide/folder";
+  import Mail from "~icons/lucide/mail";
+  import NotebookPen from "~icons/lucide/notebook-pen";
   import Plus from "~icons/lucide/plus";
+  import ScanText from "~icons/lucide/scan-text";
   import SettingsIcon from "~icons/lucide/settings";
   import Type from "~icons/lucide/type";
   import Upload from "~icons/lucide/upload";
+  import Video from "~icons/lucide/video";
   import X from "~icons/lucide/x";
+  import Youtube from "~icons/lucide/youtube";
 
   import { gotoCollectorToolCommand } from "#lib/collector/tab";
   import { toolReadiness, videoSetupCommand, type Capability } from "#lib/collector/tools";
   import { sourceTypeLabel } from "#lib/documentCard";
   import { m } from "#lib/paraglide/messages.js";
-  import { errorMessage, failureMessage, getApp, plainStats } from "#lib/store.svelte";
+  import { failureMessage, getApp, plainStats } from "#lib/store.svelte";
   import {
-    capturePath,
     clientCreateDocument,
     onPathDrop,
-    pickDirectory,
-    pickFile,
     SOURCE_TYPES,
     type CaptureInput,
     type CaptureResult,
-    type SourceOutcome,
     type SourceType,
   } from "#lib/tauri";
 
   const app = getApp();
 
   type CaptureMode = "text" | "file";
-  type FileCaptureResult =
-    | { path: string; ok: true; outcome: SourceOutcome }
-    | { path: string; ok: false; error: string };
 
   function newIdempotencyKey(): string {
     const uuid = globalThis.crypto?.randomUUID?.();
@@ -104,12 +119,21 @@
     void tick().then(() => document.getElementById("capture-body")?.focus());
   }
 
-  // File mode (page-local state; nothing here goes through store tasks).
-  // One card per format group: built-in groups need no tools; tool groups
-  // show readiness from the shared helper (also used by the Add Source
-  // wizard tiles) and deep-link to the exact Settings command field.
+  // File mode state (queue, results, dry-run/fetch-subtitles toggles,
+  // import task) lives in the app store so it survives navigating away
+  // and back mid-import. One card per format group below: built-in
+  // groups need no tools; tool groups show readiness from the shared
+  // helper (also used by the Add Source wizard tiles) and deep-link to
+  // the exact Settings command field.
   const formatGroups = $derived.by<
-    { label: string; detail: string; ready: boolean | null; command?: Capability }[]
+    {
+      label: string;
+      detail: string;
+      ready: boolean | null;
+      command?: Capability;
+      control?: "takeout" | "ocr" | "stt";
+      icon: UiIcon;
+    }[]
   >(() => {
     const readiness = toolReadiness(app.config?.tools);
     return [
@@ -117,92 +141,110 @@
         label: m.capture_format_notes_text_label(),
         detail: m.capture_format_notes_text_detail(),
         ready: null,
+        icon: NotebookPen,
       },
       {
         label: m.capture_format_documents_label(),
         detail: m.capture_format_documents_detail(),
         ready: null,
+        icon: FileText,
       },
       {
         label: m.capture_format_email_label(),
         detail: m.capture_format_email_detail(),
         ready: null,
+        icon: Mail,
       },
       {
         label: m.capture_format_youtube_takeout_label(),
         detail: m.capture_format_youtube_takeout_detail(),
         ready: null,
+        control: "takeout",
+        icon: Youtube,
       },
       {
         label: m.capture_format_images_label(),
         detail: m.capture_format_images_detail(),
         ready: readiness.ocrImage,
         command: "ocr_image",
+        icon: FileImage,
       },
       {
         label: m.capture_format_scanned_pdfs_label(),
         detail: m.capture_format_scanned_pdfs_detail(),
         ready: readiness.ocrPdf,
         command: "ocr_pdf",
+        control: "ocr",
+        icon: ScanText,
       },
       {
         label: m.capture_format_audio_label(),
         detail: m.capture_format_audio_detail(),
         ready: readiness.audio,
         command: "transcribe",
+        control: "stt",
+        icon: FileAudio,
       },
       {
         label: m.capture_format_video_label(),
         detail: m.capture_format_video_detail(),
         ready: readiness.video,
         command: videoSetupCommand(app.config?.tools),
+        icon: Video,
       },
     ];
   });
 
-  let selectedPaths = $state<string[]>([]);
-  let fileResults = $state<FileCaptureResult[]>([]);
-  let fileDryRun = $state(false);
-  // File capture as a task (same pattern as text capture above): the
-  // loop pushes per-file results live into fileResults; onSuccess drops
-  // succeeded paths from the selection (failures stay for retry).
-  const fileCaptureTask = createTask({
-    timeoutMs: 3_600_000,
-    execute: async (_signal: AbortSignal, paths: string[], dryRun: boolean) => {
-      fileResults = [];
-      for (const path of paths) {
-        try {
-          const outcome = await capturePath(path, dryRun);
-          fileResults.push({ path, ok: true, outcome });
-        } catch (err) {
-          fileResults.push({ path, ok: false, error: errorMessage(err) });
-        }
-      }
-    },
-    onSuccess: (_result, _paths, dryRun) => {
-      if (!dryRun) {
-        const failed = new Set(fileResults.filter((r) => !r.ok).map((r) => r.path));
-        selectedPaths = selectedPaths.filter((p) => failed.has(p));
-      }
-    },
-    onFailure: (failure) => {
-      fileError = failureMessage(failure);
-    },
-  });
-  const fileBusy = $derived(fileCaptureTask.isProcessing);
-  let fileError = $state("");
+  // Inline card controls write the same config fields as Collect →
+  // Settings (disabled in read-only-config mode, where the config is
+  // managed externally). The Takeout toggles are per-import runtime
+  // choices and stay enabled either way.
+  const OCR_MODES = $derived([
+    { value: "", label: m.settings_ocr_mode_default() },
+    { value: "auto", label: m.settings_ocr_mode_automatic() },
+    { value: "force", label: m.settings_ocr_mode_always() },
+    { value: "skip", label: m.settings_ocr_mode_never() },
+  ]);
+
+  function setOcrMode(value: string): void {
+    const cfg = app.config;
+    if (!cfg) return;
+    cfg.tools ??= { stt: {}, commands: {} };
+    cfg.tools.ocr_mode = value === "" ? null : value;
+  }
+
+  function setSubtitleLanguages(value: string): void {
+    const cfg = app.config;
+    if (!cfg) return;
+    cfg.tools ??= { stt: {}, commands: {} };
+    cfg.tools.subtitle_languages = value
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+  }
+
+  // One segmented group for the two underlying booleans: fetch off /
+  // fetch with skip-and-retry on failure / fetch with metadata
+  // fallback on failure.
+  type SubtitleMode = "off" | "skip" | "keep";
+  function getSubtitleMode(): SubtitleMode {
+    if (!app.fileCaptureOptions.fetchSubtitles) return "off";
+    return app.fileCaptureOptions.fallbackMetadata ? "keep" : "skip";
+  }
+  function setSubtitleMode(mode: SubtitleMode): void {
+    app.fileCaptureOptions.fetchSubtitles = mode !== "off";
+    app.fileCaptureOptions.fallbackMetadata = mode === "keep";
+  }
+
+  function setSttLanguage(value: string): void {
+    const cfg = app.config;
+    if (!cfg) return;
+    cfg.tools ??= { stt: {}, commands: {} };
+    cfg.tools.stt ??= {};
+    cfg.tools.stt.language = value || null;
+  }
+
   let dragging = $state(false);
-
-  function addPaths(paths: string[]): void {
-    for (const path of paths) {
-      if (path && !selectedPaths.includes(path)) selectedPaths.push(path);
-    }
-  }
-
-  function removePath(path: string): void {
-    const index = selectedPaths.indexOf(path);
-    if (index >= 0) selectedPaths.splice(index, 1);
-  }
 
   // Files dropped anywhere in the app land here via the layout's global
   // drop handler: switch to File mode, add the paths, clear the queue.
@@ -212,35 +254,9 @@
     if (!drop || drop.at === lastConsumedDropAt) return;
     lastConsumedDropAt = drop.at;
     mode = "file";
-    addPaths(drop.paths);
+    app.addCapturePaths(drop.paths);
     app.clearCaptureDrop();
   });
-
-  async function browseForFile(): Promise<void> {
-    fileError = "";
-    try {
-      const picked = await pickFile();
-      if (picked) addPaths([picked]);
-    } catch (err) {
-      fileError = errorMessage(err);
-    }
-  }
-
-  async function browseForFolder(): Promise<void> {
-    fileError = "";
-    try {
-      const picked = await pickDirectory();
-      if (picked) addPaths([picked]);
-    } catch (err) {
-      fileError = errorMessage(err);
-    }
-  }
-
-  function captureFiles(): void {
-    if (selectedPaths.length === 0 || fileBusy || !app.connectionReady) return;
-    fileError = "";
-    fileCaptureTask.run([...selectedPaths], fileDryRun);
-  }
 
   function onDragOver(event: DragEvent): void {
     event.preventDefault();
@@ -268,7 +284,7 @@
         dragging = true;
       } else if (event.payload.type === "drop") {
         dragging = false;
-        addPaths(event.payload.paths);
+        app.addCapturePaths(event.payload.paths);
       } else {
         dragging = false;
       }
@@ -372,13 +388,13 @@
             <CloudUpload class="text-muted mx-auto size-8" aria-hidden="true" />
             <p class="mt-2 font-medium">{m.capture_file_drop_heading()}</p>
             <div class="mt-3 flex flex-wrap justify-center gap-2">
-              <Button disabled={fileBusy} onclick={() => void browseForFile()}
+              <Button disabled={app.fileBusy} onclick={() => app.browseCaptureFile()}
                 ><Upload
                   class="size-4 shrink-0"
                   aria-hidden="true"
                 />{m.capture_browse_file()}</Button
               >
-              <Button disabled={fileBusy} onclick={() => void browseForFolder()}
+              <Button disabled={app.fileBusy} onclick={() => app.browseCaptureFolder()}
                 ><Folder
                   class="size-4 shrink-0"
                   aria-hidden="true"
@@ -387,19 +403,28 @@
             </div>
           </div>
 
-          {#if selectedPaths.length > 0}
+          {#if app.fileCapturePaths.length > 0}
             <ul class="mt-3 space-y-2">
-              {#each selectedPaths as path (path)}
+              {#each app.fileCapturePaths as path (path)}
+                {@const result = app.fileCaptureResults.find((r) => r.path === path)}
                 <li
                   class="border-line bg-panel-2/50 flex items-center gap-2 rounded-md border px-3 py-2"
+                  class:opacity-60={result?.ok}
                 >
+                  {#if path === app.fileCaptureCurrentPath}
+                    <Spinner />
+                  {:else if result?.ok}
+                    <Check class="text-accent size-4 shrink-0" aria-hidden="true" />
+                  {:else if result}
+                    <X class="text-err size-4 shrink-0" aria-hidden="true" />
+                  {/if}
                   <span class="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</span>
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={fileBusy}
+                    disabled={app.fileBusy}
                     aria-label={m.capture_remove_path({ path })}
-                    onclick={() => removePath(path)}
+                    onclick={() => app.removeCapturePath(path)}
                     ><X class="size-4 shrink-0" aria-hidden="true" />{m.capture_remove()}</Button
                   >
                 </li>
@@ -407,7 +432,7 @@
             </ul>
           {/if}
 
-          {#if selectedPaths.length === 0 && fileResults.length === 0}
+          {#if app.fileCapturePaths.length === 0 && app.fileCaptureResults.length === 0}
             <p class="text-muted mt-3 text-sm">
               {m.capture_no_files_selected()}
             </p>
@@ -416,10 +441,10 @@
           <div class="mt-4 flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
-              disabled={selectedPaths.length === 0 || fileBusy || !app.connectionReady}
-              onclick={captureFiles}
+              disabled={app.fileCapturePaths.length === 0 || app.fileBusy || !app.connectionReady}
+              onclick={() => app.doCaptureFiles()}
             >
-              <Plus class="size-4 shrink-0" aria-hidden="true" />{fileBusy
+              <Plus class="size-4 shrink-0" aria-hidden="true" />{app.fileBusy
                 ? m.capture_adding()
                 : m.capture_add_files()}
             </Button>
@@ -427,23 +452,32 @@
               compact
               title={m.capture_preview_label()}
               description={m.capture_preview_description()}
-              bind:checked={fileDryRun}
-              disabled={fileBusy}
+              bind:checked={app.fileCaptureOptions.dryRun}
+              disabled={app.fileBusy}
             />
-            {#if fileBusy}
+            {#if app.fileBusy}
+              {@const currentIndex = app.fileCapturePaths.indexOf(app.fileCaptureCurrentPath ?? "")}
               <span class="text-muted flex items-center gap-1.5 text-sm">
                 <Spinner />
-                {m.capture_adding()}
+                {currentIndex >= 0
+                  ? m.capture_importing_file({
+                      current: currentIndex + 1,
+                      total: app.fileCapturePaths.length,
+                    })
+                  : m.capture_adding()}
               </span>
+              <Button variant="secondary" size="sm" onclick={() => app.doCancelCaptureFiles()}>
+                <X class="size-4 shrink-0" aria-hidden="true" />{m.capture_cancel_import()}
+              </Button>
             {/if}
           </div>
 
-          {#if fileError}
-            <Alert variant="error" class="mt-3">{fileError}</Alert>
+          {#if app.fileCaptureError}
+            <Alert variant="error" class="mt-3">{app.fileCaptureError}</Alert>
           {/if}
-          {#if fileResults.length > 0}
+          {#if app.fileCaptureResults.length > 0}
             <ul class="mt-3 space-y-2">
-              {#each fileResults as fileResult (fileResult.path)}
+              {#each app.fileCaptureResults as fileResult (fileResult.path)}
                 <li class="flex flex-wrap items-center gap-2 text-sm">
                   {#if fileResult.ok}
                     <span class="font-medium">{fileResult.outcome.source}</span>
@@ -462,15 +496,27 @@
               {/each}
             </ul>
           {/if}
+
+          {#if app.fileBusy && app.logLines.length > 0}
+            <h4 class="mt-4 text-sm font-semibold">{m.capture_recent_logs()}</h4>
+            <pre
+              class="border-line bg-panel-2/50 mt-2 max-h-40 overflow-auto rounded-md border p-2 font-mono text-xs leading-5">{app.logLines
+                .slice(-8)
+                .join("\n")}</pre>
+          {/if}
         </Panel>
 
         <div class="mt-4 space-y-2">
           <h3 class="text-sm font-semibold">{m.capture_supported_formats()}</h3>
           <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {#each formatGroups as fmt (fmt.label)}
+              {@const Icon = fmt.icon}
               <div class="border-line bg-panel space-y-1.5 rounded-md border px-3 py-2 text-sm">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-medium">{fmt.label}</span>
+                  <span class="flex items-center gap-1.5 font-medium">
+                    <Icon class="text-muted size-4 shrink-0" aria-hidden="true" />
+                    {fmt.label}
+                  </span>
                   {#if fmt.ready === null}
                     <Badge variant="accent">{m.capture_format_built_in()}</Badge>
                   {:else if fmt.ready}
@@ -490,6 +536,90 @@
                   {/if}
                 </div>
                 <p class="text-muted">{fmt.detail}</p>
+                {#if fmt.control === "takeout"}
+                  <div class="space-y-2 pt-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-muted text-[13px]">
+                        {m.capture_fetch_subtitles_label()}
+                      </span>
+                      <IconButton
+                        title={m.capture_format_takeout_options_hint()}
+                        aria-label={m.capture_format_takeout_options_hint()}
+                      >
+                        <CircleHelp class="size-4" aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                    <SegmentedControl
+                      variant="field"
+                      class="w-full [&>button]:flex-1"
+                      ariaLabel={m.capture_fetch_subtitles_label()}
+                      options={[
+                        {
+                          value: "off",
+                          label: m.capture_format_takeout_mode_off_label(),
+                          title: m.capture_format_takeout_mode_off_hint(),
+                        },
+                        {
+                          value: "skip",
+                          label: m.capture_format_takeout_mode_skip_label(),
+                          title: m.capture_format_takeout_mode_skip_hint(),
+                        },
+                        {
+                          value: "keep",
+                          label: m.capture_format_takeout_mode_keep_label(),
+                          title: m.capture_format_takeout_mode_keep_hint(),
+                        },
+                      ]}
+                      bind:value={getSubtitleMode, setSubtitleMode}
+                      disabled={app.fileBusy}
+                    />
+                    <div>
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-muted text-[13px]">
+                          {m.settings_subtitle_languages_label()}
+                        </span>
+                        <IconButton
+                          title={m.settings_subtitle_languages_hint()}
+                          aria-label={m.settings_subtitle_languages_hint()}
+                        >
+                          <CircleHelp class="size-4" aria-hidden="true" />
+                        </IconButton>
+                      </div>
+                      <input
+                        class="border-line bg-canvas text-ink mt-1.5 w-full min-w-0 rounded-[7px] border px-3 py-2 text-sm"
+                        value={(app.config?.tools.subtitle_languages ?? ["en", "ru"]).join(", ")}
+                        placeholder="en, ru"
+                        disabled={app.configReadOnly}
+                        onchange={(event) => setSubtitleLanguages(event.currentTarget.value)}
+                      />
+                    </div>
+                  </div>
+                {:else if fmt.control === "ocr"}
+                  <div class="pt-1">
+                    <Field label={m.settings_ocr_pdfs_label()}>
+                      <select
+                        value={app.config?.tools.ocr_mode ?? ""}
+                        disabled={app.configReadOnly}
+                        onchange={(event) => setOcrMode(event.currentTarget.value)}
+                      >
+                        {#each OCR_MODES as mode (mode.value)}
+                          <option value={mode.value}>{mode.label}</option>
+                        {/each}
+                      </select>
+                    </Field>
+                  </div>
+                {:else if fmt.control === "stt"}
+                  <div class="pt-1">
+                    <Field label={m.capture_format_stt_language_label()}>
+                      <input
+                        value={app.config?.tools.stt.language ?? ""}
+                        placeholder="en"
+                        disabled={app.configReadOnly}
+                        oninput={(event) => setSttLanguage(event.currentTarget.value)}
+                      />
+                    </Field>
+                  </div>
+                {/if}
               </div>
             {/each}
           </div>

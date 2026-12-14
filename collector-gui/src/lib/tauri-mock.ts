@@ -228,10 +228,20 @@ export async function runOnce(dryRun: boolean): Promise<SourceOutcome[]> {
   return mockPollSequence(350);
 }
 
-export async function capturePath(path: string, dryRun: boolean): Promise<SourceOutcome> {
+export async function capturePath(
+  path: string,
+  dryRun: boolean,
+  fetchSubtitles: boolean,
+  fallbackMetadata: boolean,
+): Promise<SourceOutcome> {
   mockEmit({
     kind: "log",
-    line: "[mock] capture " + path + (dryRun ? " (dry run)" : ""),
+    line:
+      "[mock] capture " +
+      path +
+      (dryRun ? " (dry run)" : "") +
+      (fetchSubtitles ? " (fetch subtitles)" : "") +
+      (fallbackMetadata ? " (metadata fallback)" : ""),
   });
   const isTakeout = path.toLowerCase().includes("watch-history");
   const outcome: SourceOutcome = {
@@ -277,6 +287,10 @@ export async function startDaemon(dryRun: boolean): Promise<void> {
 export async function stopDaemon(): Promise<void> {
   mockDaemonRunning = false;
   mockEmit({ kind: "log", line: "[mock] daemon stopped" });
+}
+
+export async function cancelRun(): Promise<void> {
+  mockEmit({ kind: "log", line: "[mock] run cancelled" });
 }
 
 export async function daemonStatus(): Promise<boolean> {
@@ -663,6 +677,7 @@ const _mockParity: typeof TauriApi = {
   configSchema,
   startDaemon,
   stopDaemon,
+  cancelRun,
   daemonStatus,
   subscribeLogs,
   onPathDrop,

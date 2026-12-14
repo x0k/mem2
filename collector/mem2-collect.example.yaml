@@ -47,6 +47,7 @@ interval_secs: 300
 #     post_capture: "echo captured {external_id} >> /tmp/captured.log"
 #   ocr_mode: auto        # auto | force | skip — PDFs only; auto OCRs docs/pages with little embedded text
 #   ocr_below_chars: 300   # PDFs with less embedded text than this get OCR'd
+#   subtitle_languages: [en, ru]  # preferred order when several subtitle tracks were downloaded: original in a listed language first, then translations in list order
 
 #   # STT API (explicit opt-in; tried before local Whisper, falls back to it):
 #   # stt:
@@ -136,10 +137,14 @@ sources:
   # Watch history from a Google Takeout export (the Data API has no history
   # endpoint). Point path at the watch-history file or the folder holding it.
   # fetch_transcripts: true also downloads each video's subtitles via yt-dlp.
+  # When a requested transcript cannot be obtained, the entry is skipped
+  # and retried on the next poll (default); on_transcript_error: fallback
+  # keeps a metadata-only entry instead.
   - name: yt-history
     type: youtube_takeout
     path: ~/Downloads/Takeout/YouTube and YouTube Music/history
     # fetch_transcripts: true
+    # on_transcript_error: fallback
     interval_secs: 86400
 
   # A channel's new uploads via the YouTube Data API v3.

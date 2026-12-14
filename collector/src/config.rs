@@ -83,15 +83,26 @@ pub struct ToolsConfig {
     /// before the local Whisper template; failures fall back to it.
     #[serde(default)]
     pub stt: SttConfig,
-    /// Capability commands by task name (`extract_pdf_text`, `ocr_image`,
-    /// `ocr_pdf`, `render_pdf_pages`, `transcribe`, `fetch_subtitles`,
-    /// `download_audio`, `extract_audio`, `extract_subtitles`,
-    /// `segment_audio`, `prepare_pdf`, `pre_extract`,
-    /// `post_capture`). The value is any command performing that task;
-    /// absent capability = feature unavailable.
+    /// Capability command templates, one optional field per task (see
+    /// `CommandsConfig`). Absent field = capability unavailable.
     #[serde(default)]
     #[schemars(example = examples::commands())]
-    pub commands: BTreeMap<String, String>,
+    pub commands: CommandsConfig,
+
+    /// Preferred subtitle languages for YouTube transcript fetching, in
+    /// preference order (base codes like `en`, `ru`; default
+    /// `["en", "ru"]`). Among the tracks the `fetch_subtitles` command
+    /// downloaded, an original-language track in a preferred language
+    /// wins first, then translations into the preferred languages in
+    /// this order, then anything else. An empty list means no
+    /// preference (plain sorted order).
+    #[serde(default = "default_subtitle_languages")]
+    #[schemars(example = examples::subtitle_languages())]
+    pub subtitle_languages: Vec<String>,
+}
+
+fn default_subtitle_languages() -> Vec<String> {
+    vec!["en".to_string(), "ru".to_string()]
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -129,23 +140,92 @@ pub struct SttConfig {
     pub chunk_secs: Option<u64>,
 }
 
-/// Capability names the collector knows how to invoke. `tools.commands`
-/// keys must be one of these — anything else is dead config and rejected.
-pub const COMMAND_CAPABILITIES: [&str; 13] = [
-    "extract_pdf_text",
-    "ocr_image",
-    "ocr_pdf",
-    "render_pdf_pages",
-    "transcribe",
-    "fetch_subtitles",
-    "download_audio",
-    "extract_audio",
-    "extract_subtitles",
-    "segment_audio",
-    "prepare_pdf",
-    "pre_extract",
-    "post_capture",
-];
+/// Capability command templates: one optional command template per
+/// extraction task, run without a shell with `{file}`/`{dir}`/`{stem}`
+/// (and task-specific extras) substituted. Nothing is auto-detected:
+/// an absent capability = feature unavailable. Field names are the
+/// capability registry — unknown keys are rejected at parse
+/// (`deny_unknown_fields`), replacing the former hand-validated
+/// `BTreeMap<String, String>` key list. The YAML shape is unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommandsConfig {
+    /// Extract embedded text from a PDF (`pdftotext -layout {file} -`).
+    pub extract_pdf_text: Option<String>,
+    /// OCR one image (`tesseract {file} stdout`).
+    pub ocr_image: Option<String>,
+    /// OCR a whole PDF (`ocrmypdf --skip-text {file} {dir}/{stem}-ocr.pdf --sidecar {dir}/{stem}.txt`).
+    pub ocr_pdf: Option<String>,
+    /// Render PDF pages to images for OCR (`pdftoppm -png -r 250 {file} {dir}/page`).
+    pub render_pdf_pages: Option<String>,
+    /// Transcribe audio/video to text (local Whisper).
+    pub transcribe: Option<String>,
+    /// Fetch a video's published subtitles with yt-dlp.
+    pub fetch_subtitles: Option<String>,
+    /// Download a video's audio track with yt-dlp.
+    pub download_audio: Option<String>,
+    /// Extract a video's audio track with ffmpeg.
+    pub extract_audio: Option<String>,
+    /// Extract embedded subtitles from a local video file with ffmpeg.
+    pub extract_subtitles: Option<String>,
+    /// Split long audio for the STT API (`{secs}` = segment length).
+    pub segment_audio: Option<String>,
+    /// Strip a PDF password (`{password}` from the source's `pdf_passwords`).
+    pub prepare_pdf: Option<String>,
+    /// Per-run preprocessing hook: edits the temp copy in place.
+    pub pre_extract: Option<String>,
+    /// Post-capture hook (`{external_id}` substituted).
+    pub post_capture: Option<String>,
+}
+
+impl CommandsConfig {
+    /// The configured template for a capability by registry name (the
+    /// field names above); `None` when unconfigured or unknown.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        match name {
+            "extract_pdf_text" => self.extract_pdf_text.as_deref(),
+            "ocr_image" => self.ocr_image.as_deref(),
+            "ocr_pdf" => self.ocr_pdf.as_deref(),
+            "render_pdf_pages" => self.render_pdf_pages.as_deref(),
+            "transcribe" => self.transcribe.as_deref(),
+            "fetch_subtitles" => self.fetch_subtitles.as_deref(),
+            "download_audio" => self.download_audio.as_deref(),
+            "extract_audio" => self.extract_audio.as_deref(),
+            "extract_subtitles" => self.extract_subtitles.as_deref(),
+            "segment_audio" => self.segment_audio.as_deref(),
+            "prepare_pdf" => self.prepare_pdf.as_deref(),
+            "pre_extract" => self.pre_extract.as_deref(),
+            "post_capture" => self.post_capture.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// `(capability, template)` pairs for every configured field, in
+    /// registry order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("extract_pdf_text", self.extract_pdf_text.as_deref()),
+            ("ocr_image", self.ocr_image.as_deref()),
+            ("ocr_pdf", self.ocr_pdf.as_deref()),
+            ("render_pdf_pages", self.render_pdf_pages.as_deref()),
+            ("transcribe", self.transcribe.as_deref()),
+            ("fetch_subtitles", self.fetch_subtitles.as_deref()),
+            ("download_audio", self.download_audio.as_deref()),
+            ("extract_audio", self.extract_audio.as_deref()),
+            ("extract_subtitles", self.extract_subtitles.as_deref()),
+            ("segment_audio", self.segment_audio.as_deref()),
+            ("prepare_pdf", self.prepare_pdf.as_deref()),
+            ("pre_extract", self.pre_extract.as_deref()),
+            ("post_capture", self.post_capture.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+}
 
 /// One consumption rule, modelled on Paperless-ngx consumption templates /
 /// workflow triggers but kept deliberately small: matchers are ANDed, then
@@ -215,6 +295,21 @@ pub enum SourceKind {
     /// `api_key_env`). The Data API has no watch-history endpoint; history
     /// comes from Takeout above.
     YoutubeApi,
+}
+
+/// What a YouTube source does when a requested transcript (published
+/// subtitles and/or audio transcription) cannot be obtained. See
+/// `SourceConfig::on_transcript_error`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptErrorPolicy {
+    /// Skip the entry without recording it in state, so the next
+    /// poll/import retries it (a metadata-only entry recorded now
+    /// would never be re-captured with its transcript).
+    #[default]
+    Fail,
+    /// Capture a metadata-only entry anyway (the pre-option behavior).
+    Fallback,
 }
 
 impl SourceKind {
@@ -295,9 +390,25 @@ pub struct SourceConfig {
     pub transcribe: Option<bool>,
     /// YouTube (Takeout/API): also fetch each video's published subtitles
     /// with the configured yt-dlp tool (default false; history imports as
-    /// metadata only, which is usually all a history import needs).
+    /// metadata only, which is usually all a history import needs). Which
+    /// subtitle tracks are downloaded is the yt-dlp command's business
+    /// (`--sub-langs` in `tools.commands.fetch_subtitles`); the fetch runs
+    /// with `--ignore-errors` appended so one failing language (missing
+    /// track, HTTP 429) does not abort the remaining downloads, and among
+    /// the downloaded tracks the winner is picked by
+    /// `tools.subtitle_languages` (original track in a preferred language
+    /// first, then translations in preference order).
     #[serde(default)]
     pub fetch_transcripts: Option<bool>,
+    /// YouTube: what to do when a requested transcript cannot be obtained
+    /// (subtitles fetch failed/empty and no enabled transcription
+    /// fallback produced text): `fail` (default) skips the entry without
+    /// recording it, so the next poll/import retries it; `fallback`
+    /// captures a metadata-only entry anyway. Only applies when
+    /// `fetch_transcripts` and/or `transcribe` is set and the
+    /// corresponding tool is configured.
+    #[serde(default)]
+    pub on_transcript_error: Option<TranscriptErrorPolicy>,
     /// YouTube Data API: channel id (`UC…`) whose uploads to poll.
     #[serde(default)]
     #[schemars(example = examples::channel_id())]
@@ -423,8 +534,11 @@ impl SourceConfig {
         hasher.update(self.pre_extract.as_deref().unwrap_or("").as_bytes());
         hasher.update(self.post_capture.as_deref().unwrap_or("").as_bytes());
         hasher.update(tools.ocr_mode.as_deref().unwrap_or("").as_bytes());
+        // Project to the pre-struct map shape so fingerprints (and the
+        // re-extraction they gate) are unchanged by the concrete type.
+        let commands_map: BTreeMap<&str, &str> = tools.commands.iter().collect();
         hasher.update(
-            serde_json::to_string(&tools.commands)
+            serde_json::to_string(&commands_map)
                 .unwrap_or_default()
                 .as_bytes(),
         );
@@ -699,6 +813,9 @@ mod examples {
     pub fn commands() -> serde_json::Value {
         serde_json::json!({"transcribe": "faster-whisper {file}"})
     }
+    pub fn subtitle_languages() -> Vec<String> {
+        vec!["en".to_string(), "ru".to_string()]
+    }
 }
 
 /// JSON Schema for the collector config, for editor validation and
@@ -775,14 +892,6 @@ fn validate_inner(config: &mut Config, base_dir: &Path, resolve_secrets: bool) -
     }
     if config.tools.stt.chunk_secs == Some(0) {
         bail!("tools.stt.chunk_secs must be at least 1");
-    }
-    for name in config.tools.commands.keys() {
-        if !COMMAND_CAPABILITIES.contains(&name.as_str()) {
-            bail!(
-                "tools.commands has unknown capability {name:?} (allowed: {})",
-                COMMAND_CAPABILITIES.join(", ")
-            );
-        }
     }
     if let Some(url) = &config.tools.stt.url
         && !(url.starts_with("http://") || url.starts_with("https://"))

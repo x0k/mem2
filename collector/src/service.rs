@@ -9,9 +9,11 @@
 //! lifetime. Polling stays strictly sequential (one source at a time,
 //! state saved after each), exactly as the CLI has always run, so the
 //! non-`Sync` state file is never touched concurrently. Stop is
-//! cooperative: the shutdown watch is honoured between polls and a stop
-//! request never interrupts a single source mid-flight, which keeps the
-//! save-after-each-source guarantee intact.
+//! cooperative: the shutdown watch is honoured between polls and
+//! (when a cancel receiver is installed via `set_cancel`) between
+//! items inside a source, but never interrupting a single item
+//! mid-flight, which keeps the save-after-each-source guarantee
+//! intact.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -60,6 +62,9 @@ pub struct CollectorService {
     loaded: Loaded,
     dry_run: bool,
     state: State,
+    /// Cooperative cancellation: when set and flipped, source loops
+    /// stop between items (the item in flight finishes).
+    cancel: Option<watch::Receiver<bool>>,
 }
 
 impl CollectorService {
@@ -75,11 +80,20 @@ impl CollectorService {
             loaded,
             dry_run,
             state,
+            cancel: None,
         })
     }
 
     pub fn from_config_path(path: &Path, dry_run: bool) -> Result<Self> {
         Self::new(Config::load(path)?, dry_run)
+    }
+
+    /// Install the cooperative-cancel receiver honoured between items
+    /// by source loops (folder files, feed items, IMAP messages,
+    /// YouTube entries). The item in flight when it flips finishes;
+    /// the run then stops with state saved for completed items.
+    pub fn set_cancel(&mut self, cancel: watch::Receiver<bool>) {
+        self.cancel = Some(cancel);
     }
 
     pub fn loaded(&self) -> &Loaded {
@@ -121,6 +135,7 @@ impl CollectorService {
                     tools: &tools,
                     http: &http,
                     config: &self.loaded.config,
+                    cancel: self.cancel.as_ref(),
                 };
                 let src = &self.loaded.config.sources[i];
                 run_source(src, i, &ctx, &mut self.state).await
@@ -149,32 +164,51 @@ impl CollectorService {
         path: &Path,
         events: &mut F,
     ) -> Result<SourceOutcome> {
-        self.run_synthetic(path, SourceKind::Folder, "import", events)
+        self.run_synthetic(path, SourceKind::Folder, "import", false, None, events)
             .await
     }
 
     /// One-shot capture of a dropped/picked path (the desktop client's
     /// Capture page): a YouTube Takeout file or a folder containing one
     /// runs through Takeout parsing — fetching published subtitles when
-    /// a `fetch_subtitles` tool is configured (the synthetic source
-    /// enables `fetch_transcripts`; the tool check in
-    /// `maybe_youtube_transcript` keeps unconfigured setups on the
-    /// metadata-only path); anything else is a catch-all folder import.
+    /// `fetch_subtitles` is set and a `fetch_subtitles` tool is
+    /// configured (the synthetic source enables `fetch_transcripts`;
+    /// the tool check in `maybe_youtube_transcript` keeps unconfigured
+    /// setups on the metadata-only path, and a failed fetch fails the
+    /// entry under the default `on_transcript_error: fail` policy);
+    /// anything else is a catch-all folder import.
     /// Equivalent to [`Self::import_once`] for non-Takeout paths.
     pub async fn capture_once<F: FnMut(ServiceEvent) + Send>(
         &mut self,
         path: &Path,
+        fetch_subtitles: bool,
+        fallback_metadata: bool,
         events: &mut F,
     ) -> Result<SourceOutcome> {
         if !path.is_dir() && !path.is_file() {
             anyhow::bail!("capture path {} does not exist", path.display());
         }
+        let policy = fallback_metadata.then_some(crate::config::TranscriptErrorPolicy::Fallback);
         if is_takeout_path(path) {
-            self.run_synthetic(path, SourceKind::YoutubeTakeout, "capture", events)
-                .await
+            self.run_synthetic(
+                path,
+                SourceKind::YoutubeTakeout,
+                "capture",
+                fetch_subtitles,
+                policy,
+                events,
+            )
+            .await
         } else {
-            self.run_synthetic(path, SourceKind::Folder, "capture", events)
-                .await
+            self.run_synthetic(
+                path,
+                SourceKind::Folder,
+                "capture",
+                fetch_subtitles,
+                policy,
+                events,
+            )
+            .await
         }
     }
 
@@ -183,6 +217,8 @@ impl CollectorService {
         path: &Path,
         kind: SourceKind,
         name: &str,
+        fetch_subtitles: bool,
+        on_transcript_error: Option<crate::config::TranscriptErrorPolicy>,
         events: &mut F,
     ) -> Result<SourceOutcome> {
         if !path.is_dir() && !path.is_file() {
@@ -205,14 +241,17 @@ impl CollectorService {
             max_per_poll: None,
             fetch_article: None,
             transcribe: None,
-            // Takeout captures fetch published subtitles when a
+            // Takeout captures fetch published subtitles when the
+            // caller asked for them (`capture_once`'s toggle) and a
             // `fetch_subtitles` tool is configured (see `capture_once`);
             // `maybe_youtube_transcript` still gates on the tool being
             // present, so this is a no-op without one. The flag also
             // feeds the state fingerprint in `run_youtube_takeout`, so
             // histories first captured metadata-only are re-captured
             // (updated in place) once captions are available.
-            fetch_transcripts: (kind == SourceKind::YoutubeTakeout).then_some(true),
+            fetch_transcripts: (kind == SourceKind::YoutubeTakeout && fetch_subtitles)
+                .then_some(true),
+            on_transcript_error,
             channel_id: None,
             api_key_env: None,
             api_key: None,
@@ -243,6 +282,9 @@ impl CollectorService {
         shutdown: &mut watch::Receiver<bool>,
         events: &mut F,
     ) -> Result<()> {
+        // The daemon's shutdown watch doubles as the between-items
+        // cancel signal for source loops.
+        self.cancel = Some(shutdown.clone());
         let (client, tools, http) = self.build_parts()?;
         let mut next_due: Vec<std::time::Instant> = self
             .loaded
@@ -279,6 +321,7 @@ impl CollectorService {
                         tools: &tools,
                         http: &http,
                         config: &self.loaded.config,
+                        cancel: self.cancel.as_ref(),
                     };
                     run_source(src, i, &ctx, &mut self.state).await
                 };
@@ -673,7 +716,10 @@ mod tests {
         let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
         let mut service = CollectorService::new(loaded, true).unwrap();
 
-        let outcome = service.capture_once(&takeout, &mut |_| {}).await.unwrap();
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
         assert_eq!(outcome.source, "capture");
         assert_eq!(outcome.stats.created, 1, "{outcome:?}");
         // Configured sources are restored afterwards.
@@ -761,7 +807,10 @@ mod tests {
         let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
         let mut service = CollectorService::new(loaded, false).unwrap();
 
-        let outcome = service.capture_once(&takeout, &mut |_| {}).await.unwrap();
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
         assert_eq!(outcome.stats.created, 1, "{outcome:?}");
         let posted = server.await.unwrap();
         assert!(
@@ -772,6 +821,231 @@ mod tests {
             posted.contains("Transcript"),
             "transcript marker missing: {posted}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A failed subtitle fetch must fail the entry (no metadata-only
+    // capture, no state recorded) so a later import retries it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_failed_subtitles_fail_and_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-subfail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let text = format!(
+            "server:\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, true).unwrap();
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
+        // Not recorded as seen: a second capture retries (and fails
+        // again) instead of skipping.
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
+        assert_eq!(outcome.stats.skipped, 0, "{outcome:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A pre-flipped cancel flag stops the run before the first item:
+    // nothing is captured, nothing is recorded, no failure counted.
+    #[tokio::test]
+    async fn capture_once_cancelled_before_first_item_captures_nothing() {
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let text = format!(
+            "server:\n  token: test-token-123456\nsources:\n  - name: vault\n    type: folder\n    path: {0}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            dir.join("vault").display()
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, true).unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        service.set_cancel(rx);
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.skipped, 0, "{outcome:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The capture-level fallback choice (GUI toggle) keeps the
+    // metadata-only entry when subtitle fetching fails.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_fallback_metadata_keeps_entry_on_failed_subtitles() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let text = format!(
+            "server:\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, true).unwrap();
+
+        let outcome = service
+            .capture_once(&takeout, true, true, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 1, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 0, "{outcome:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // With `on_transcript_error: fallback`, a failed subtitle fetch
+    // keeps the metadata-only entry (and records it as seen).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_takeout_fallback_policy_keeps_metadata_entry() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-takeout-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // One-shot mock server: accepts the single metadata capture.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).await.unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).await.unwrap();
+            let payload = r#"{"status":"created"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            reader.get_mut().flush().await.unwrap();
+            String::from_utf8_lossy(&body).into_owned()
+        });
+
+        let text = format!(
+            "server:\n  url: http://{addr}\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: hist\n    type: youtube_takeout\n    path: {takeout}\n    fetch_transcripts: true\n    on_transcript_error: fallback\n",
+            addr = addr,
+            script = script.display(),
+            takeout = takeout.display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, false).unwrap();
+
+        let outcomes = service.run_once(&mut |_| {}).await.unwrap();
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].stats.created, 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].stats.failed, 0, "{outcomes:?}");
+        let posted = server.await.unwrap();
+        assert!(
+            !posted.contains("Transcript"),
+            "fallback entry must be metadata-only: {posted}"
+        );
+        // Recorded as seen: the next run skips it.
+        let outcomes = service.run_once(&mut |_| {}).await.unwrap();
+        assert_eq!(outcomes[0].stats.skipped, 1, "{outcomes:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

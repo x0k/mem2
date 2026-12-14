@@ -77,7 +77,22 @@ under **Collect → Settings**; see
 [Files, mail and feeds](/collector/) for how the tool commands work.
 While automatic collecting is running, file imports are refused with a
 "collector is busy" message — pause collecting first. Text capture goes
-straight to the server and works regardless.
+straight to the server and works regardless. Imports run in the
+background: the queue, per-file results and a live log tail stay on
+the Capture page even if you navigate away and back, and **Cancel
+import** stops the run after the item currently in flight (completed
+items stay captured; the rest retry next time). The same cancel works
+for a Collect page “Collect now” run from its Cancel button. The format
+cards carry the controls that apply to them: the YouTube Takeout card
+has a subtitle segmented control — off (metadata only), fetch with
+skip-and-retry on failure, or fetch keeping a metadata-only entry on
+failure — plus the preferred subtitle languages, with explanations
+behind help icons; the Scanned PDFs card has the OCR
+mode selector and the Audio card the transcription language — the
+same fields as **Collect → Settings**, shown disabled when the
+config is externally managed. See
+[Files, mail and feeds](/collector/) for the
+`on_transcript_error` policy and `tools.subtitle_languages`.
 
 ## Collect
 

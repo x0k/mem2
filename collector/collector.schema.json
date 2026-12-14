@@ -1,5 +1,116 @@
 {
   "$defs": {
+    "CommandsConfig": {
+      "additionalProperties": false,
+      "description": "Capability command templates: one optional command template per\nextraction task, run without a shell with `{file}`/`{dir}`/`{stem}`\n(and task-specific extras) substituted. Nothing is auto-detected:\nan absent capability = feature unavailable. Field names are the\ncapability registry — unknown keys are rejected at parse\n(`deny_unknown_fields`), replacing the former hand-validated\n`BTreeMap<String, String>` key list. The YAML shape is unchanged.",
+      "properties": {
+        "download_audio": {
+          "default": null,
+          "description": "Download a video's audio track with yt-dlp.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extract_audio": {
+          "default": null,
+          "description": "Extract a video's audio track with ffmpeg.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extract_pdf_text": {
+          "default": null,
+          "description": "Extract embedded text from a PDF (`pdftotext -layout {file} -`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extract_subtitles": {
+          "default": null,
+          "description": "Extract embedded subtitles from a local video file with ffmpeg.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetch_subtitles": {
+          "default": null,
+          "description": "Fetch a video's published subtitles with yt-dlp.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ocr_image": {
+          "default": null,
+          "description": "OCR one image (`tesseract {file} stdout`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ocr_pdf": {
+          "default": null,
+          "description": "OCR a whole PDF (`ocrmypdf --skip-text {file} {dir}/{stem}-ocr.pdf --sidecar {dir}/{stem}.txt`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "post_capture": {
+          "default": null,
+          "description": "Post-capture hook (`{external_id}` substituted).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pre_extract": {
+          "default": null,
+          "description": "Per-run preprocessing hook: edits the temp copy in place.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepare_pdf": {
+          "default": null,
+          "description": "Strip a PDF password (`{password}` from the source's `pdf_passwords`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "render_pdf_pages": {
+          "default": null,
+          "description": "Render PDF pages to images for OCR (`pdftoppm -png -r 250 {file} {dir}/page`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "segment_audio": {
+          "default": null,
+          "description": "Split long audio for the STT API (`{secs}` = segment length).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcribe": {
+          "default": null,
+          "description": "Transcribe audio/video to text (local Whisper).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RuleConfig": {
       "additionalProperties": false,
       "description": "One consumption rule, modelled on Paperless-ngx consumption templates /\nworkflow triggers but kept deliberately small: matchers are ANDed, then\nthe actions (skip / title template / body affixes / source_type) apply.",
@@ -185,7 +296,7 @@
         },
         "fetch_transcripts": {
           "default": null,
-          "description": "YouTube (Takeout/API): also fetch each video's published subtitles\nwith the configured yt-dlp tool (default false; history imports as\nmetadata only, which is usually all a history import needs).",
+          "description": "YouTube (Takeout/API): also fetch each video's published subtitles\nwith the configured yt-dlp tool (default false; history imports as\nmetadata only, which is usually all a history import needs). Which\nsubtitle tracks are downloaded is the yt-dlp command's business\n(`--sub-langs` in `tools.commands.fetch_subtitles`); the fetch runs\nwith `--ignore-errors` appended so one failing language (missing\ntrack, HTTP 429) does not abort the remaining downloads, and among\nthe downloaded tracks the winner is picked by\n`tools.subtitle_languages` (original track in a preferred language\nfirst, then translations in preference order).",
           "type": [
             "boolean",
             "null"
@@ -257,6 +368,18 @@
             "string",
             "null"
           ]
+        },
+        "on_transcript_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptErrorPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "YouTube: what to do when a requested transcript cannot be obtained\n(subtitles fetch failed/empty and no enabled transcription\nfallback produced text): `fail` (default) skips the entry without\nrecording it, so the next poll/import retries it; `fallback`\ncaptures a metadata-only entry anyway. Only applies when\n`fetch_transcripts` and/or `transcribe` is set and the\ncorresponding tool is configured."
         },
         "password": {
           "default": null,
@@ -504,17 +627,28 @@
       "additionalProperties": false,
       "properties": {
         "commands": {
-          "additionalProperties": {
-            "type": "string"
+          "$ref": "#/$defs/CommandsConfig",
+          "default": {
+            "download_audio": null,
+            "extract_audio": null,
+            "extract_pdf_text": null,
+            "extract_subtitles": null,
+            "fetch_subtitles": null,
+            "ocr_image": null,
+            "ocr_pdf": null,
+            "post_capture": null,
+            "pre_extract": null,
+            "prepare_pdf": null,
+            "render_pdf_pages": null,
+            "segment_audio": null,
+            "transcribe": null
           },
-          "default": {},
-          "description": "Capability commands by task name (`extract_pdf_text`, `ocr_image`,\n`ocr_pdf`, `render_pdf_pages`, `transcribe`, `fetch_subtitles`,\n`download_audio`, `extract_audio`, `extract_subtitles`,\n`segment_audio`, `prepare_pdf`, `pre_extract`,\n`post_capture`). The value is any command performing that task;\nabsent capability = feature unavailable.",
+          "description": "Capability command templates, one optional field per task (see\n`CommandsConfig`). Absent field = capability unavailable.",
           "examples": [
             {
               "transcribe": "faster-whisper {file}"
             }
-          ],
-          "type": "object"
+          ]
         },
         "ocr_below_chars": {
           "default": null,
@@ -551,9 +685,41 @@
             "url": null
           },
           "description": "Speech-to-text API (OpenAI-compatible `POST\n/audio/transcriptions`, multipart upload). Explicit opt-in only —\nnever auto-detected from the environment. When `url` is set, tried\nbefore the local Whisper template; failures fall back to it."
+        },
+        "subtitle_languages": {
+          "default": [
+            "en",
+            "ru"
+          ],
+          "description": "Preferred subtitle languages for YouTube transcript fetching, in\npreference order (base codes like `en`, `ru`; default\n`[\"en\", \"ru\"]`). Among the tracks the `fetch_subtitles` command\ndownloaded, an original-language track in a preferred language\nwins first, then translations into the preferred languages in\nthis order, then anything else. An empty list means no\npreference (plain sorted order).",
+          "examples": [
+            [
+              "en",
+              "ru"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
+    },
+    "TranscriptErrorPolicy": {
+      "description": "What a YouTube source does when a requested transcript (published\nsubtitles and/or audio transcription) cannot be obtained. See\n`SourceConfig::on_transcript_error`.",
+      "oneOf": [
+        {
+          "const": "fail",
+          "description": "Skip the entry without recording it in state, so the next\npoll/import retries it (a metadata-only entry recorded now\nwould never be re-captured with its transcript).",
+          "type": "string"
+        },
+        {
+          "const": "fallback",
+          "description": "Capture a metadata-only entry anyway (the pre-option behavior).",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -603,7 +769,21 @@
     "tools": {
       "$ref": "#/$defs/ToolsConfig",
       "default": {
-        "commands": {},
+        "commands": {
+          "download_audio": null,
+          "extract_audio": null,
+          "extract_pdf_text": null,
+          "extract_subtitles": null,
+          "fetch_subtitles": null,
+          "ocr_image": null,
+          "ocr_pdf": null,
+          "post_capture": null,
+          "pre_extract": null,
+          "prepare_pdf": null,
+          "render_pdf_pages": null,
+          "segment_audio": null,
+          "transcribe": null
+        },
         "ocr_below_chars": null,
         "ocr_mode": null,
         "stt": {
@@ -613,7 +793,8 @@
           "language": null,
           "model": null,
           "url": null
-        }
+        },
+        "subtitle_languages": []
       },
       "description": "External text-extraction tools. Each is a command template; `{file}`,\n`{dir}` and `{stem}` are substituted per run. Nothing is\nauto-detected: a capability exists only when configured in the\n`commands` map."
     }

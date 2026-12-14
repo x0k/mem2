@@ -22,7 +22,7 @@ use walkdir::WalkDir;
 
 use crate::chats::{JsonExport, parse_json_export, parse_netscape_bookmarks, parse_whatsapp};
 use crate::client::{CapturedDoc, Client, Stats, sha256_hex};
-use crate::config::{Config, SourceConfig, SourceKind};
+use crate::config::{Config, SourceConfig, SourceKind, TranscriptErrorPolicy};
 use crate::extract::{self, ext_of};
 use crate::feeds::{FeedItem, parse_feed};
 use crate::mail::parse_message;
@@ -35,6 +35,16 @@ pub struct Ctx<'a> {
     pub tools: &'a Tools,
     pub http: &'a reqwest::Client,
     pub config: &'a Config,
+    /// Cooperative cancel signal, honoured between items by source
+    /// loops (the item in flight finishes; state recorded so far is
+    /// kept, everything after it is retried on the next run).
+    pub cancel: Option<&'a tokio::sync::watch::Receiver<bool>>,
+}
+
+impl Ctx<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|rx| *rx.borrow())
+    }
 }
 
 pub async fn run_source(
@@ -192,7 +202,15 @@ async fn run_folder(
     }
     files.sort();
 
-    for path in files {
+    let total = files.len();
+    for (index, path) in files.into_iter().enumerate() {
+        if ctx.cancelled() {
+            tracing::info!(source = %name, done = index, total, "cancelled; remaining files will retry next run");
+            break;
+        }
+        if (index + 1) % 25 == 0 || index + 1 == total {
+            tracing::info!(source = %name, done = index + 1, total, "folder progress");
+        }
         let rel = rel_slashes(&root, &path);
         let external_id = format!("{machine}:{prefix}:{name}:{rel}");
         process_file(src, &path, &rel, &external_id, name, ctx, state, &mut stats).await;
@@ -776,7 +794,15 @@ async fn run_maildir(
     messages.sort();
     messages.dedup();
 
-    for path in messages {
+    let total = messages.len();
+    for (index, path) in messages.into_iter().enumerate() {
+        if ctx.cancelled() {
+            tracing::info!(source = %name, done = index, total, "cancelled; remaining messages will retry next run");
+            break;
+        }
+        if (index + 1) % 25 == 0 || index + 1 == total {
+            tracing::info!(source = %name, done = index + 1, total, "maildir progress");
+        }
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(_) => continue,
@@ -860,6 +886,10 @@ async fn run_feed(
     };
     let items = parse_feed(&xml).context("parse feed document")?;
     for item in items {
+        if ctx.cancelled() {
+            tracing::info!(source = %name, "cancelled; remaining items will retry next run");
+            break;
+        }
         let identity = if !item.guid.trim().is_empty() {
             item.guid.trim().to_string()
         } else if !item.link.trim().is_empty() {
@@ -1180,6 +1210,10 @@ async fn run_imap(
     tracing::info!(source = %name, mailbox = %mailbox, to_fetch = todo.len(), last_uid, "IMAP poll");
 
     for uid in todo {
+        if ctx.cancelled() {
+            tracing::info!(source = %name, "cancelled; remaining messages will retry next run");
+            break;
+        }
         let raw = match client.fetch(uid).await {
             Ok(b) => b,
             Err(e) => {
@@ -1260,31 +1294,58 @@ async fn run_imap(
     Ok(stats)
 }
 
+/// The entry's transcript, when one was requested (`fetch_transcripts`
+/// and/or `transcribe`, with the corresponding tool configured).
+/// Subs are tried first, then the audio-transcription fallback.
+/// When everything requested fails or comes back empty, the error
+/// policy decides: `Fail` (default) propagates the error so the
+/// caller skips the entry *without recording it* — the next
+/// poll/import retries instead of a metadata-only entry sealing the
+/// video forever; `Fallback` keeps the metadata-only entry.
 async fn maybe_youtube_transcript(
     src: &SourceConfig,
     ctx: &Ctx<'_>,
     url: &str,
     video_id: &str,
-) -> Option<String> {
-    if src.fetch_transcripts.unwrap_or(false) && ctx.tools.has_youtube_transcripts() {
+) -> Result<Option<String>> {
+    let want_subs = src.fetch_transcripts.unwrap_or(false) && ctx.tools.has_youtube_transcripts();
+    let want_audio = src.transcribe.unwrap_or(false) && ctx.tools.has_transcription();
+    if !want_subs && !want_audio {
+        return Ok(None);
+    }
+    let mut failure: Option<anyhow::Error> = None;
+    if want_subs {
         match ctx.tools.youtube_transcript(url, video_id).await {
-            Ok(text) if !text.trim().is_empty() => return Some(text),
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(video_id, error = %format!("{e:#}"), "subtitle fetch failed; falling back");
+            Ok(text) if !text.trim().is_empty() => return Ok(Some(text)),
+            Ok(_) => {
+                failure = Some(anyhow::anyhow!("no subtitles returned (no track fetched)"));
             }
+            Err(e) => failure = Some(e),
         }
     }
-    if src.transcribe.unwrap_or(false) && ctx.tools.has_transcription() {
+    if want_audio {
         match ctx.tools.youtube_audio_transcript(url, video_id).await {
-            Ok(text) if !text.trim().is_empty() => return Some(text),
-            Ok(_) => {}
+            Ok(text) if !text.trim().is_empty() => return Ok(Some(text)),
+            Ok(_) => {
+                failure
+                    .get_or_insert_with(|| anyhow::anyhow!("audio transcription returned no text"));
+            }
             Err(e) => {
-                tracing::warn!(video_id, error = %format!("{e:#}"), "audio transcription failed; keeping metadata");
+                tracing::warn!(video_id, error = %format!("{e:#}"), "audio transcription failed");
+                failure.get_or_insert(e);
             }
         }
     }
-    None
+    let error = failure.expect("a wanted transcript source was attempted");
+    match src.on_transcript_error.unwrap_or_default() {
+        TranscriptErrorPolicy::Fail => {
+            Err(error.context(format!("no transcript obtained for {video_id}")))
+        }
+        TranscriptErrorPolicy::Fallback => {
+            tracing::warn!(video_id, error = %format!("{error:#}"), "transcript fetch failed; falling back to metadata");
+            Ok(None)
+        }
+    }
 }
 
 async fn run_youtube_takeout(
@@ -1346,20 +1407,30 @@ async fn run_youtube_takeout(
             stats.failed += 1;
             continue;
         };
-        for entry in &entries {
+        let total = entries.len();
+        for (index, entry) in entries.iter().enumerate() {
+            if ctx.cancelled() {
+                tracing::info!(source = %name, done = index, total, "cancelled; remaining entries will retry next run");
+                break;
+            }
+            if (index + 1) % 25 == 0 || index + 1 == total {
+                tracing::info!(source = %name, done = index + 1, total, "watch-history progress");
+            }
             let external_id = format!("youtube:{}", entry.video_id);
+            let policy = src.on_transcript_error.unwrap_or_default();
             let hash = combine_fingerprint(
                 ctx,
                 src,
                 &sha256_hex(
                     format!(
-                        "{}|{}|{}|{}|{}|{}",
+                        "{}|{}|{}|{}|{}|{}|{}",
                         entry.title,
                         entry.url,
                         entry.channel,
                         entry.watched_at,
                         fetch_tx as u8,
-                        src.transcribe.unwrap_or(false) as u8
+                        src.transcribe.unwrap_or(false) as u8,
+                        policy as u8
                     )
                     .as_bytes(),
                 ),
@@ -1368,7 +1439,16 @@ async fn run_youtube_takeout(
                 stats.skipped += 1;
                 continue;
             }
-            let transcript = maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id).await;
+            let transcript = match maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id)
+                .await
+            {
+                Ok(transcript) => transcript,
+                Err(e) => {
+                    tracing::warn!(video_id = entry.video_id.as_str(), error = %format!("{e:#}"), "skipping entry without transcript; will retry on a later run");
+                    stats.failed += 1;
+                    continue;
+                }
+            };
             let rctx = RuleContext {
                 subject: Some(entry.title.clone()),
                 ..Default::default()
@@ -1435,19 +1515,25 @@ async fn run_youtube_api(
     let entries = crate::youtube::parse_playlist_items(&playlist, &channel_id);
     let fetch_tx = src.fetch_transcripts.unwrap_or(false);
     for entry in &entries {
+        if ctx.cancelled() {
+            tracing::info!(source = %name, "cancelled; remaining entries will retry next run");
+            break;
+        }
         let external_id = format!("youtube:{}", entry.video_id);
+        let policy = src.on_transcript_error.unwrap_or_default();
         let hash = combine_fingerprint(
             ctx,
             src,
             &sha256_hex(
                 format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}|{}",
                     entry.title,
                     entry.description,
                     entry.published_at,
                     entry.channel,
                     fetch_tx as u8,
-                    src.transcribe.unwrap_or(false) as u8
+                    src.transcribe.unwrap_or(false) as u8,
+                    policy as u8
                 )
                 .as_bytes(),
             ),
@@ -1456,7 +1542,15 @@ async fn run_youtube_api(
             stats.skipped += 1;
             continue;
         }
-        let transcript = maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id).await;
+        let transcript = match maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id).await
+        {
+            Ok(transcript) => transcript,
+            Err(e) => {
+                tracing::warn!(video_id = entry.video_id.as_str(), error = %format!("{e:#}"), "skipping entry without transcript; will retry on a later run");
+                stats.failed += 1;
+                continue;
+            }
+        };
         let rctx = RuleContext {
             subject: Some(entry.title.clone()),
             ..Default::default()
@@ -2072,6 +2166,7 @@ mod tests {
                 tools: &tools,
                 http: &http,
                 config: &loaded.config,
+                cancel: None,
             };
             let stats = run_source(&loaded.config.sources[index], index, &ctx, &mut state).await;
             state.save(&loaded.state_path).unwrap();
@@ -2473,6 +2568,7 @@ mod tests {
             tools: &tools,
             http: &http,
             config: &loaded.config,
+            cancel: None,
         };
         let item = |url: String, ty: &str| crate::feeds::FeedItem {
             transcript_url: url,

@@ -118,6 +118,10 @@ pub(crate) struct AppInner {
     pub(crate) log_replay: Mutex<std::collections::VecDeque<String>>,
     /// Serializes one-shot runs against the daemon's lifetime.
     pub(crate) run_lock: Arc<Mutex<()>>,
+    /// Cooperative cancel flag for the one-shot run currently holding
+    /// `run_lock` (capture import or Collect-now): flipping it stops
+    /// the collector between items.
+    pub(crate) run_cancel: std::sync::Mutex<Option<watch::Sender<bool>>>,
     /// Shared HTTP client for client-proxy calls (connection/TLS reuse);
     /// config (URL/token) is still re-loaded per call so runtime key
     /// changes take effect immediately.
@@ -412,6 +416,7 @@ pub fn run() {
             log_tx,
             log_replay: Mutex::new(std::collections::VecDeque::new()),
             run_lock: Arc::new(Mutex::new(())),
+            run_cancel: std::sync::Mutex::new(None),
             http_client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(120))
                 .user_agent("mem2-collect-gui")
@@ -445,10 +450,10 @@ pub fn run() {
             // the flag still surface it via show_main_window. In
             // quit-on-close mode there is no tray to hide to, so
             // --hidden is ignored and the window always shows.
-            if quit_on_close() || !std::env::args().any(|a| a == "--hidden") {
-                if let Some(window) = app.handle().get_webview_window("main") {
-                    let _ = window.show();
-                }
+            if (quit_on_close() || !std::env::args().any(|a| a == "--hidden"))
+                && let Some(window) = app.handle().get_webview_window("main")
+            {
+                let _ = window.show();
             }
             // Route tracing into the log broadcast instead of a console
             // (release builds are GUI-subsystem with no console).
@@ -510,6 +515,7 @@ pub fn run() {
             commands::restart_app,
             commands::run_once,
             commands::capture_path,
+            commands::cancel_run,
             commands::source_previews,
             commands::config_schema,
             commands::subscribe_logs,

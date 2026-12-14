@@ -6,14 +6,13 @@
 //! and `{stem}` placeholders, split into argv here — never through a shell,
 //! so a hostile filename cannot become a second command.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result, bail};
 use tokio::process::Command;
 
-use crate::config::ToolsConfig;
+use crate::config::{CommandsConfig, ToolsConfig};
 
 /// Spawn a configured tool without a console window flashing on Windows
 /// (a GUI-subsystem host has no console; spawned console tools would
@@ -21,6 +20,9 @@ use crate::config::ToolsConfig;
 fn tool_command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
+    // A dropped run future (e.g. the GUI's command task going away)
+    // kills the tool subprocess instead of leaving it orphaned.
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: the tool still inherits stdio pipes, it just
@@ -47,7 +49,7 @@ pub enum Transcriber {
 /// instead of depending on concrete tools.
 #[derive(Debug, Clone)]
 pub struct Tools {
-    pub commands: BTreeMap<String, String>,
+    pub commands: CommandsConfig,
     pub transcribers: Vec<Transcriber>,
     /// `auto` | `force` | `skip` for PDF OCR (config-validated).
     pub ocr_mode: String,
@@ -57,6 +59,9 @@ pub struct Tools {
     pub stt_language: Option<String>,
     pub stt_chunk_secs: u64,
     pub ocr_below_chars: usize,
+    /// Preferred subtitle languages (base codes, preference order) for
+    /// ranking downloaded YouTube subtitle tracks; empty = no preference.
+    pub subtitle_languages: Vec<String>,
 }
 
 impl Tools {
@@ -95,7 +100,7 @@ impl Tools {
             transcribers.push(Transcriber::SttApi);
         }
         if let Some(w) = commands.get("transcribe") {
-            transcribers.push(Transcriber::Command(w.clone()));
+            transcribers.push(Transcriber::Command(w.to_string()));
         }
         Tools {
             commands,
@@ -117,11 +122,17 @@ impl Tools {
                 .filter(|m| matches!(m.as_str(), "auto" | "force" | "skip"))
                 .unwrap_or_else(|| "auto".to_string()),
             ocr_below_chars: cfg.ocr_below_chars.unwrap_or(300),
+            subtitle_languages: cfg
+                .subtitle_languages
+                .iter()
+                .map(|l| l.trim().to_ascii_lowercase())
+                .filter(|l| !l.is_empty())
+                .collect(),
         }
     }
 
     pub fn command(&self, name: &str) -> Option<&str> {
-        self.commands.get(name).map(String::as_str)
+        self.commands.get(name)
     }
 
     pub fn has_ocr(&self) -> bool {
@@ -632,14 +643,7 @@ impl Tools {
                 .unwrap_or(false)
         });
         candidates.sort();
-        candidates.sort_by_key(|p| {
-            let name = p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase();
-            !name.contains(".en") as i64
-        });
+        rank_subtitle_candidates(&mut candidates, video_id, &self.subtitle_languages);
         let mut found = String::new();
         for c in &candidates {
             if let Ok(t) = std::fs::read_to_string(c)
@@ -680,7 +684,7 @@ impl Tools {
         if argv.is_empty() {
             bail!("empty yt-dlp command");
         }
-        let argv: Vec<String> = argv
+        let mut argv: Vec<String> = argv
             .iter()
             .map(|a| {
                 a.replace("{url}", url)
@@ -689,6 +693,15 @@ impl Tools {
                     .replace("{stem}", stem)
             })
             .collect();
+        // One language's subtitle error (missing track, HTTP 429, ...)
+        // must not abort the remaining `--sub-langs` downloads: without
+        // this, `en.*,ru.*` templates never reach `ru` when `en` fails.
+        // Appended only when the template does not already ask for it;
+        // yt-dlp still exits nonzero on partial failure, and the caller
+        // salvages whichever subtitle files were produced.
+        if !argv.iter().any(|a| a == "--ignore-errors" || a == "-i") {
+            argv.push("--ignore-errors".to_string());
+        }
         let out = tool_command(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -731,6 +744,71 @@ fn find_audio_file(dir: &Path) -> Option<PathBuf> {
     });
     files.sort();
     files.into_iter().next()
+}
+
+/// The subtitle language tag of a downloaded track file
+/// (`<stem>.<lang>.<ext>`), lowercased; `None` when the name does not
+/// have the expected shape.
+fn subtitle_lang_of(path: &Path, video_id: &str) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let rest = name.strip_prefix(video_id)?.strip_prefix('.')?;
+    let lang = rest.rsplit_once('.')?.0;
+    Some(lang.to_ascii_lowercase())
+}
+
+/// Preference key for one downloaded track (lower is better), given
+/// the video's original language (when an `<orig>-orig` ASR track is
+/// present it names it) and the configured preference list:
+/// 0 = original track in a preferred language (plain manual sub-track
+/// before the `<orig>-orig` ASR track before regional variants),
+/// 1 = exact preferred-language track (manual original in a language
+/// with no ASR track, or a translation into the preferred language),
+/// 2 = regional variant of a preferred language (`en-US`, ...),
+/// 3 = anything else. The second element is the preference index.
+fn subtitle_rank(lang: &str, orig: Option<&str>, preferred: &[String]) -> (u8, usize, u8) {
+    if let Some(orig) = orig
+        && let Some(index) = preferred.iter().position(|p| p == orig)
+    {
+        if lang == orig {
+            return (0, index, 0);
+        }
+        if lang == format!("{orig}-orig") {
+            return (0, index, 1);
+        }
+        if lang.starts_with(&format!("{orig}-")) {
+            return (0, index, 2);
+        }
+    }
+    for (index, pref) in preferred.iter().enumerate() {
+        if lang == pref {
+            return (1, index, 0);
+        }
+    }
+    for (index, pref) in preferred.iter().enumerate() {
+        if lang.starts_with(&format!("{pref}-")) {
+            return (2, index, 0);
+        }
+    }
+    (3, usize::MAX, 0)
+}
+
+/// Order downloaded subtitle tracks by preference (stable, so the
+/// pre-sorted filename order breaks ties): original-language tracks
+/// in a preferred language first, then translations into the
+/// preferred languages in list order, then anything else. With no
+/// preference list configured the sorted order stands.
+fn rank_subtitle_candidates(candidates: &mut [PathBuf], video_id: &str, preferred: &[String]) {
+    if preferred.is_empty() || candidates.len() < 2 {
+        return;
+    }
+    let orig = candidates
+        .iter()
+        .filter_map(|p| subtitle_lang_of(p, video_id))
+        .find_map(|lang| lang.strip_suffix("-orig").map(str::to_string));
+    candidates.sort_by_cached_key(|p| {
+        let lang = subtitle_lang_of(p, video_id).unwrap_or_default();
+        subtitle_rank(&lang, orig.as_deref(), preferred)
+    });
 }
 
 pub(crate) fn temp_dir(name: String) -> Result<PathBuf> {
@@ -888,12 +966,90 @@ mod tests {
         );
     }
 
+    // The subtitle runner appends --ignore-errors so one language's
+    // failure (missing track, HTTP 429) does not abort the remaining
+    // --sub-langs downloads: the fake tool only produces its file
+    // when the flag is present.
+    #[cfg(unix)]
     #[tokio::test]
-    async fn commands_map_wires_whisper() {
-        let mut commands = std::collections::BTreeMap::new();
-        commands.insert("transcribe".to_string(), "cat {file}".to_string());
+    async fn subtitle_fetch_passes_ignore_errors() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-tools-subs-ignore-errors-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             if [ \"$4\" != \"--ignore-errors\" ]; then exit 9; fi\n\
+             printf 'WEBVTT\\n\\n00:00.000 --> 00:01.000\\nprivet\\n' > \"$2/$3.ru.vtt\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
         let tools = Tools::resolve(&crate::config::ToolsConfig {
-            commands,
+            commands: CommandsConfig {
+                fetch_subtitles: Some(format!("{} {{url}} {{dir}} {{stem}}", script.display())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let text = tools
+            .youtube_transcript("https://www.youtube.com/watch?v=vid123", "vid123")
+            .await
+            .unwrap();
+        assert!(text.contains("privet"), "{text:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subtitle_ranking_prefers_original_then_translations() {
+        let preferred = vec!["en".to_string(), "ru".to_string()];
+        let ranked = |names: &[&str]| {
+            let mut candidates: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            candidates.sort();
+            rank_subtitle_candidates(&mut candidates, "vid", &preferred);
+            candidates
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        // Original en: manual en beats en-orig ASR beats ru-orig.
+        assert_eq!(
+            ranked(&["vid.ru-orig.vtt", "vid.en.vtt", "vid.en-orig.vtt"]),
+            vec!["vid.en.vtt", "vid.en-orig.vtt", "vid.ru-orig.vtt"]
+        );
+        // Original ru (preferred): ru manual + ru-orig beat the en
+        // translation even though en is first in the list.
+        assert_eq!(
+            ranked(&["vid.en.vtt", "vid.ru-orig.vtt", "vid.ru.vtt"]),
+            vec!["vid.ru.vtt", "vid.ru-orig.vtt", "vid.en.vtt"]
+        );
+        // Original de (not preferred): translations in list order win.
+        assert_eq!(
+            ranked(&["vid.de.vtt", "vid.ru.vtt", "vid.en.vtt"]),
+            vec!["vid.en.vtt", "vid.ru.vtt", "vid.de.vtt"]
+        );
+        assert_eq!(
+            ranked(&["vid.de-orig.vtt", "vid.en.vtt"]),
+            vec!["vid.en.vtt", "vid.de-orig.vtt"]
+        );
+    }
+
+    #[tokio::test]
+    async fn commands_struct_wires_whisper() {
+        let tools = Tools::resolve(&crate::config::ToolsConfig {
+            commands: CommandsConfig {
+                transcribe: Some("cat {file}".to_string()),
+                ..Default::default()
+            },
             ..Default::default()
         });
         assert_eq!(tools.command("transcribe"), Some("cat {file}"));
@@ -950,9 +1106,10 @@ mod tests {
                 api_key_env: Some("MEM2_COLLECT_TEST_STT_KEY".to_string()),
                 ..Default::default()
             },
-            commands: [("transcribe".to_string(), "cat {file}".to_string())]
-                .into_iter()
-                .collect(),
+            commands: CommandsConfig {
+                transcribe: Some("cat {file}".to_string()),
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
@@ -1075,12 +1232,13 @@ mod tests {
                 api_key_env: Some("MEM2_COLLECT_TEST_STT_KEY".to_string()),
                 ..Default::default()
             },
-            commands: [(
-                "segment_audio".to_string(),
-                format!("{} {{file}} {{dir}} {{stem}}", script.to_string_lossy()),
-            )]
-            .into_iter()
-            .collect(),
+            commands: CommandsConfig {
+                segment_audio: Some(format!(
+                    "{} {{file}} {{dir}} {{stem}}",
+                    script.to_string_lossy()
+                )),
+                ..Default::default()
+            },
             ..Default::default()
         });
         let file = audio_file("big.mp3", &vec![b'a'; 26 * 1024 * 1024]);
@@ -1117,15 +1275,11 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tools = Tools::resolve(&crate::config::ToolsConfig {
-            commands: [
-                (
-                    "render_pdf_pages".to_string(),
-                    format!("{} {{file}} {{dir}}", script.to_string_lossy()),
-                ),
-                ("ocr_image".to_string(), "cat {file}".to_string()),
-            ]
-            .into_iter()
-            .collect(),
+            commands: CommandsConfig {
+                render_pdf_pages: Some(format!("{} {{file}} {{dir}}", script.to_string_lossy())),
+                ocr_image: Some("cat {file}".to_string()),
+                ..Default::default()
+            },
             ..Default::default()
         });
         let file = audio_file("doc.pdf", b"%PDF fake");
