@@ -58,6 +58,14 @@ android {
     }
 
     buildTypes {
+        // Debug installs side-by-side with the published app: a
+        // different applicationId (separate data, no signature clash
+        // with the release key) and a distinguishing launcher label.
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "app_name", "mem2 debug")
+        }
         release {
             // Small-size goal: shrink both code and resources. The one
             // native library (`liburlcanon.so`, built by the
