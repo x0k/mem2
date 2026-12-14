@@ -2,7 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { Alert, Button } from "mem2-ui";
+  import { Alert, Button, ConfirmDialog } from "mem2-ui";
   import { uiString } from "mem2-ui/locale.js";
   import { localeManager } from "mem2-ui/locale.svelte.js";
   import { themeManager } from "mem2-ui/theme.svelte.js";
@@ -171,6 +171,11 @@
 
 <ConnectionSetupDialog />
 <SettingsDialog />
+<ConfirmDialog
+  defaultTitle={m.confirm_default_title()}
+  defaultConfirmLabel={m.confirm_default_label()}
+  defaultCancelLabel={m.confirm_default_cancel()}
+/>
 {#snippet toastDismiss()}
   <button
     type="button"

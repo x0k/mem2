@@ -1447,11 +1447,57 @@ pub fn list_documents(
     offset: i64,
     filters: &Filters,
 ) -> Result<Vec<Doc>> {
-    let mut sql = String::from(
+    let (where_sql, mut args, index) = filtered_document_where(user_id, filters);
+    let sql = format!(
         "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                 d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
                 d.storage_tier, d.summary
-         FROM document d
+         {where_sql}
+         ORDER BY d.seq DESC LIMIT ?{index} OFFSET ?{}",
+        index + 1
+    );
+    args.push(Box::new(limit));
+    args.push(Box::new(offset));
+
+    let mut stmt = conn.prepare(&sql).context("prepare document list")?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(args.iter()), map_doc)
+        .context("run document list")?;
+    let mut documents: Vec<Doc> = rows
+        .collect::<Result<_, _>>()
+        .context("read document list")?;
+    drop(stmt);
+    let ids: Vec<String> = documents.iter().map(|doc| doc.id.clone()).collect();
+    let by_document = categories_for(conn, &ids)?;
+    for doc in &mut documents {
+        if let Some(found) = by_document.get(&doc.id) {
+            doc.categories = found.clone();
+        }
+    }
+    Ok(documents)
+}
+
+/// Counts one user's documents narrowed by `filters` (the `total` a paged
+/// listing reports). Shares its WHERE clause with [`list_documents`] so
+/// the count can never drift from the pages it totals.
+pub fn count_documents(conn: &Connection, user_id: i64, filters: &Filters) -> Result<u64> {
+    let (where_sql, args, _index) = filtered_document_where(user_id, filters);
+    let sql = format!("SELECT count(*) {where_sql}");
+    let total: i64 = conn
+        .query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| r.get(0))
+        .context("run document count")?;
+    Ok(u64::try_from(total).unwrap_or(0))
+}
+
+/// The `FROM document d WHERE …` clause for the filtered listing, with its
+/// bound args in placeholder order and the next free placeholder index
+/// (for the caller's `LIMIT`/`OFFSET`).
+fn filtered_document_where(
+    user_id: i64,
+    filters: &Filters,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>, usize) {
+    let mut sql = String::from(
+        " FROM document d
          WHERE d.user_id = ?1
            AND (?2 IS NULL OR d.domain = ?2)
            AND (?3 IS NULL OR lower(d.source_type) = ?3)
@@ -1490,29 +1536,7 @@ pub fn list_documents(
         }
         index = args.len() + 1;
     }
-    sql.push_str(&format!(
-        " ORDER BY d.seq DESC LIMIT ?{index} OFFSET ?{}",
-        index + 1
-    ));
-    args.push(Box::new(limit));
-    args.push(Box::new(offset));
-
-    let mut stmt = conn.prepare(&sql).context("prepare document list")?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(args.iter()), map_doc)
-        .context("run document list")?;
-    let mut documents: Vec<Doc> = rows
-        .collect::<Result<_, _>>()
-        .context("read document list")?;
-    drop(stmt);
-    let ids: Vec<String> = documents.iter().map(|doc| doc.id.clone()).collect();
-    let by_document = categories_for(conn, &ids)?;
-    for doc in &mut documents {
-        if let Some(found) = by_document.get(&doc.id) {
-            doc.categories = found.clone();
-        }
-    }
-    Ok(documents)
+    (sql, args, index)
 }
 
 fn map_doc(r: &rusqlite::Row<'_>) -> rusqlite::Result<Doc> {

@@ -680,6 +680,22 @@ pub(crate) async fn client_delete_document(
 }
 
 #[tauri::command]
+pub(crate) async fn client_bulk_documents(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> CmdResult<Value> {
+    client_request(
+        &state,
+        reqwest::Method::POST,
+        &["api", "v1", "documents", "bulk"],
+        Vec::new(),
+        Some(body),
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn client_create_document(
     state: tauri::State<'_, AppState>,
     mut body: Value,

@@ -36,6 +36,24 @@ Filters sit next to the search box:
 
 With no query at all, the page simply lists your latest memories.
 
+## Selecting and deleting many at once
+
+Clicking a card toggles its selection — click the title to open the memory
+instead. While nothing is selected, cards show no checkbox; as soon as one
+is selected, checkboxes appear on every card (replacing the source-type
+icon), and they disappear again when the selection is cleared. The toolbar
+above the list shows how many are selected, a select-all checkbox, and an
+**Actions** menu on the right. Select-all picks every memory matching
+the current search and filters — not just the cards scrolled into view — and
+the server resolves that set when you delete, so a big result set does not
+need paging through first. Unchecking a card after select-all keeps just that
+memory out of the deletion. Use it to clean up after a bad import — filter to
+the offending kind first (for example, videos from a channel), select all,
+and choose **Delete selected** after confirming against the server's match
+count. With no query and no filters, select-all means your whole archive.
+Deleting is permanent and also removes the memory's derived rows (chunks,
+vectors, text index).
+
 ## Web results (Discover)
 
 If your server has an AI provider configured, the same search box can also

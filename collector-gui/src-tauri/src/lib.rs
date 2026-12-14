@@ -528,6 +528,7 @@ pub fn run() {
             commands::client_get_document,
             commands::client_get_related,
             commands::client_delete_document,
+            commands::client_bulk_documents,
             commands::client_create_document,
             commands::open_collected_file
         ])

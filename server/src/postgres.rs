@@ -1471,34 +1471,16 @@ impl Store for PostgresStore {
         offset: i64,
         filters: Filters,
     ) -> Result<Vec<Doc>> {
-        let mut sql = String::from(
-            "SELECT d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
+        let (mut sql, groups, index) = filtered_document_sql(
+            "d.id, d.seq, d.title, d.url, d.external_id, d.domain, d.source_type,
                     d.captured_at, d.updated_at, d.word_count, d.chunk_count, d.embedded_count,
-                    d.storage_tier, d.summary
-             FROM document d
-             WHERE d.user_id = $1
-               AND ($2::text IS NULL OR d.domain = $2)
-               AND ($3::text IS NULL OR lower(d.source_type) = $3)
-               AND ($4::text IS NULL OR d.captured_at >= $4)
-               AND ($5::text IS NULL OR d.captured_at <= $5)
-               AND ($6::text IS NULL OR d.external_id = $6)
-               AND ($7::text IS NULL OR d.url = $7)",
+                    d.storage_tier, d.summary",
+            &filters,
         );
-        let mut index = 8;
-        for _ in filters.category_groups() {
-            sql.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM document_category c
-                              WHERE c.document_id = d.id AND c.kind = ${index} AND c.label = ANY(${}))",
-                index + 1
-            ));
-            index += 2;
-        }
         sql.push_str(&format!(
             " ORDER BY d.seq DESC LIMIT ${index} OFFSET ${}",
             index + 1
         ));
-
-        let groups = filters.category_groups();
         // `sql` interpolates only $n placeholder indices; values are bound.
         let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
@@ -1529,6 +1511,28 @@ impl Store for PostgresStore {
             }
         }
         Ok(documents)
+    }
+
+    async fn count_documents(&self, user_id: i64, filters: Filters) -> Result<u64> {
+        let (sql, groups, _index) = filtered_document_sql("count(*) AS total", &filters);
+        // `sql` interpolates only $n placeholder indices; values are bound.
+        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(user_id)
+            .bind(filters.domain)
+            .bind(filters.source_type)
+            .bind(filters.since)
+            .bind(filters.until)
+            .bind(filters.external_id)
+            .bind(filters.url);
+        for (kind, labels) in &groups {
+            statement = statement.bind(kind).bind(labels);
+        }
+        let row = statement
+            .fetch_one(&self.pool)
+            .await
+            .context("count documents")?;
+        let total: i64 = row.try_get("total")?;
+        Ok(u64::try_from(total).unwrap_or(0))
     }
 
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>> {
@@ -2639,6 +2643,38 @@ async fn refresh_embedded_count(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// The filtered document listing's SQL up to (not including) `ORDER BY`:
+/// `select` projected from `document d` narrowed by `filters`, the
+/// category groups to bind after the seven fixed filter parameters, and
+/// the next free placeholder index. Shared by the list and its count so
+/// the total can never drift from the pages it totals.
+fn filtered_document_sql(
+    select: &str,
+    filters: &Filters,
+) -> (String, Vec<(String, Vec<String>)>, usize) {
+    let mut sql = format!(
+        "SELECT {select}
+         FROM document d
+         WHERE d.user_id = $1
+           AND ($2::text IS NULL OR d.domain = $2)
+           AND ($3::text IS NULL OR lower(d.source_type) = $3)
+           AND ($4::text IS NULL OR d.captured_at >= $4)
+           AND ($5::text IS NULL OR d.captured_at <= $5)
+           AND ($6::text IS NULL OR d.external_id = $6)
+           AND ($7::text IS NULL OR d.url = $7)"
+    );
+    let mut index = 8;
+    for _ in filters.category_groups() {
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM document_category c
+                          WHERE c.document_id = d.id AND c.kind = ${index} AND c.label = ANY(${}))",
+            index + 1
+        ));
+        index += 2;
+    }
+    (sql, filters.category_groups(), index)
 }
 
 /// Batch-reads stored categories for many documents, keyed by document id.

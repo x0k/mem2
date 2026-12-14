@@ -108,6 +108,11 @@ pub trait Store: TextIndex + VectorIndex {
         filters: Filters,
     ) -> Result<Vec<Doc>>;
 
+    /// Counts one user's documents narrowed by the same filters
+    /// [`Store::list_documents`] accepts, before limit/offset — the
+    /// `total` a paged listing reports alongside its pages.
+    async fn count_documents(&self, user_id: i64, filters: Filters) -> Result<u64>;
+
     async fn get_document(&self, user_id: i64, id: String) -> Result<Option<DocBody>>;
     /// Moves a document along the storage ladder. `None` means the document does
     /// not exist; an illegal or unready move is a [`crate::tier::TierError`].

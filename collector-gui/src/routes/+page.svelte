@@ -1,19 +1,10 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import {
-    Alert,
-    Button,
-    DocumentCard,
-    Field,
-    IconButton,
-    Panel,
-    SegmentedControl,
-    Spinner,
-  } from "mem2-ui";
-  import { createQuery, createTask, debounce } from "mem2-ui/task.svelte.js";
+  import { Button, Field, IconButton, PagedList, Panel, SegmentedControl } from "mem2-ui";
+  import type { PagedCardPage } from "mem2-ui/PagedList.svelte";
+  import { createQuery, debounce } from "mem2-ui/task.svelte.js";
   import { type UiIcon } from "mem2-ui/types.js";
-  import { tick } from "svelte";
   import Blend from "~icons/lucide/blend";
   import Sparkles from "~icons/lucide/sparkles";
   import Type from "~icons/lucide/type";
@@ -27,15 +18,16 @@
     hasLocalCollectedSource,
     hitToCard,
     sourceTypeLabel,
-    type DocumentCardData,
   } from "#lib/documentCard";
   import { m } from "#lib/paraglide/messages.js";
   import { failureMessage, getApp } from "#lib/store.svelte";
   import {
+    clientBulkDocuments,
     clientListCategories,
     clientListDocuments,
     clientSearch,
     SOURCE_TYPES,
+    type BulkRequest,
     type Category,
     type CategoryKind,
     type DocumentFilters,
@@ -65,9 +57,11 @@
   let since = $state("");
   let until = $state("");
   let selectedCategoryEntries = $state<string[]>([]);
-  // Bumped by Retry to re-run the first-page query for the unchanged key.
-  let firstPageToken = $state(0);
-  let loadMoreError = $state("");
+  // Bumped after a bulk delete to restart the list for the unchanged key:
+  // it is part of the PagedList requestKey below, so the shared list
+  // refetches its first page and discards its loaded pages.
+  let listRefresh = $state(0);
+  let cardsEl = $state<HTMLDivElement | null>(null);
 
   function toggleCategory(kind: CategoryKind, label: string): void {
     const entry = `${kind}:${label}`;
@@ -141,93 +135,59 @@
   });
   const requestKey = $derived(request.key);
 
-  interface LoadedPage {
-    key: string;
-    offset: number;
-    cards: DocumentCardData[];
-    /** Rows returned by the server before de-duplication, so the cursor advances. */
-    count: number;
-    hasMore: boolean;
-    total?: number;
-    tookMs?: number;
-    degraded?: boolean;
-    notes: string[];
-  }
-  interface LoadedPageResult {
-    key: string;
-    offset: number;
-    page: LoadedPage;
-  }
-
-  async function fetchPage(
-    signal: AbortSignal,
-    req: ListRequest,
-    offset: number,
-    applyDebounce: boolean,
-  ): Promise<LoadedPage> {
-    if (req.searching) {
-      const body = { q: req.q, mode: req.mode, limit: PAGE_SIZE, offset, ...req.filters };
-      const out = applyDebounce ? await debouncedSearch(signal, body) : await clientSearch(body);
-      return {
-        key: req.key,
-        offset,
-        cards: out.results.map(hitToCard),
-        count: out.results.length,
-        hasMore: out.offset + out.results.length < out.total,
-        total: out.total,
-        tookMs: out.took_ms,
-        degraded: out.degraded,
-        notes: out.notes ?? [],
-      };
-    }
-    const out = await clientListDocuments({ limit: PAGE_SIZE, offset, ...req.filters });
-    return {
-      key: req.key,
-      offset,
-      cards: out.documents.map(documentToCard),
-      count: out.documents.length,
-      hasMore: out.documents.length === PAGE_SIZE,
-      notes: [],
-    };
-  }
-
   // Typing debounce for the first search page only; later pages are explicit
   // "Load more" clicks and go out immediately. The signal argument is supplied
-  // by createQuery/createTask (abortPrevious cancels a pending debounce);
+  // by the shared list's query (abortPrevious cancels a pending debounce);
   // the Tauri wrappers themselves take no signal.
   const debouncedSearch = debounce(
     (_signal: AbortSignal, body: Parameters<typeof clientSearch>[0]) => clientSearch(body),
     () => 300,
   );
 
-  // Extra pages ("Load more") keyed by request key. Displayed items are
-  // derived from this record compared against the current key (below), so a
-  // stale page arriving after the query/filters changed is simply ignored —
-  // no state is synchronised inside $effect.
-  let extraPages = $state<Record<string, LoadedPage[]>>({});
+  async function fetchPage(
+    signal: AbortSignal,
+    req: ListRequest,
+    offset: number,
+    applyDebounce: boolean,
+  ): Promise<PagedCardPage> {
+    if (req.searching) {
+      const body = { q: req.q, mode: req.mode, limit: PAGE_SIZE, offset, ...req.filters };
+      const out = applyDebounce ? await debouncedSearch(signal, body) : await clientSearch(body);
+      const degradedNote = out.degraded
+        ? out.notes.length > 0
+          ? m.search_summary_degraded_notes({ notes: out.notes.join("; ") })
+          : m.search_summary_degraded()
+        : "";
+      const took = typeof out.took_ms === "number" ? m.search_took_ms({ tookMs: out.took_ms }) : "";
+      return {
+        cards: out.results.map(hitToCard),
+        count: out.results.length,
+        total: out.total,
+        hasMore: out.offset + out.results.length < out.total,
+        summary: `${m.search_results_summary({ count: out.total })}${took}${degradedNote}`,
+        notes: out.degraded ? [] : (out.notes ?? []),
+      };
+    }
+    const out = await clientListDocuments({ limit: PAGE_SIZE, offset, ...req.filters });
+    return {
+      cards: out.documents.map(documentToCard),
+      count: out.documents.length,
+      total: out.total,
+      hasMore: out.documents.length === PAGE_SIZE,
+      notes: [],
+    };
+  }
 
-  // First page: gated on connectionReady in deps. When not ready, execute
-  // returns a sentinel whose key never matches the current request key, so no
-  // API call fires behind the first-run modal and nothing renders as a result.
-  const NOT_READY_KEY = "__not_ready__";
-  const firstPageQuery = createQuery({
-    timeoutMs: 120_000,
-    execute: async (
-      _signal: AbortSignal,
-      req: ListRequest,
-      ready: boolean,
-      _token: number,
-    ): Promise<LoadedPage> => {
-      if (!ready) {
-        return { key: NOT_READY_KEY, offset: 0, cards: [], count: 0, hasMore: false, notes: [] };
-      }
-      return fetchPage(_signal, req, 0, true);
-    },
-    deps: (): [ListRequest, boolean, number] => [request, app.connectionReady, firstPageToken],
-    onSuccess: () => {
-      void fillViewport();
-    },
-  });
+  // The shared list's loader. Connection readiness gates it: until ready,
+  // an empty page is returned and nothing renders behind the first-run
+  // modal (the readiness flag is part of the requestKey passed below, so
+  // flipping it restarts the list). The Tauri wrappers take no signal.
+  async function loadPage(signal: AbortSignal, offset: number): Promise<PagedCardPage> {
+    if (!app.connectionReady) {
+      return { cards: [], count: 0, total: 0, hasMore: false };
+    }
+    return fetchPage(signal, request, offset, offset === 0);
+  }
 
   const categoriesQuery = createQuery({
     timeoutMs: 120_000,
@@ -257,120 +217,18 @@
     return [...known, ...extra];
   });
 
-  const LOAD_MARGIN = 400;
-  let sentinel: HTMLDivElement | null = null;
-  let cardsEl = $state<HTMLDivElement | null>(null);
-
-  const loadMoreTask = createTask({
-    timeoutMs: 120_000,
-    execute: async (
-      _signal: AbortSignal,
-      req: ListRequest,
-      offset: number,
-    ): Promise<LoadedPageResult> => {
-      const page = await fetchPage(_signal, req, offset, false);
-      return { key: req.key, offset, page };
-    },
-    onSuccess: ({ key, page }) => {
-      const grew = page.cards.filter(
-        (card) => !displayedCards.some((displayed) => displayed.id === card.id),
-      ).length;
-      extraPages[key] = [...(extraPages[key] ?? []), page];
-      loadMoreError = "";
-      if (grew > 0) void fillViewport();
-    },
-    onFailure: (failure) => {
-      loadMoreError = failureMessage(failure);
-    },
-  });
-
-  const currentFirstPage = $derived.by(() => {
-    const page = firstPageQuery.current;
-    return page && page.key === requestKey ? page : null;
-  });
-  const extraForRequest = $derived(extraPages[requestKey] ?? []);
-  const displayedCards = $derived.by(() => {
-    if (!currentFirstPage) return [] as DocumentCardData[];
-    const seen: Record<string, boolean> = {};
-    const cards: DocumentCardData[] = [];
-    for (const card of [
-      ...currentFirstPage.cards,
-      ...extraForRequest.flatMap((page) => page.cards),
-    ]) {
-      if (seen[card.id]) continue;
-      seen[card.id] = true;
-      cards.push(card);
-    }
-    return cards;
-  });
-  const lastPage = $derived(extraForRequest.at(-1) ?? currentFirstPage);
-  const hasMore = $derived(lastPage?.hasMore ?? false);
-  const nextOffset = $derived(lastPage ? lastPage.offset + lastPage.count : 0);
-  const firstPageError = $derived.by(() => {
-    if (!app.connectionReady) return "";
-    const failure = firstPageQuery.error;
-    if (!failure || failure.reason === "aborted") return "";
-    return failureMessage(failure);
-  });
-  const firstLoading = $derived(
-    app.connectionReady && !currentFirstPage && firstPageQuery.isProcessing,
-  );
-  const searchSummary = $derived.by(() => {
-    if (!searching || !lastPage || typeof lastPage.total !== "number") return "";
-    const degradedNote = lastPage.degraded
-      ? lastPage.notes.length > 0
-        ? m.search_summary_degraded_notes({ notes: lastPage.notes.join("; ") })
-        : m.search_summary_degraded()
-      : "";
-    const took =
-      typeof lastPage.tookMs === "number" ? m.search_took_ms({ tookMs: lastPage.tookMs }) : "";
-    return `${m.search_results_summary({ count: lastPage.total })}${took}${degradedNote}`;
-  });
-  const searchNotes = $derived(
-    searching && lastPage && !lastPage.degraded ? (lastPage.notes ?? []) : [],
-  );
-  const emptyText = $derived(
-    searching || filtering ? m.search_empty_no_match() : m.search_empty_no_memories(),
-  );
-  const showEmpty = $derived(
-    app.connectionReady &&
-      !firstLoading &&
-      !firstPageError &&
-      currentFirstPage !== null &&
-      displayedCards.length === 0,
-  );
-  const showTrueEmpty = $derived(showEmpty && !searching && !filtering);
   const highlightQuery = $derived(searching ? q.trim() : "");
 
-  function loadMore(): void {
-    if (!app.connectionReady || loadMoreTask.isProcessing || !hasMore || !currentFirstPage) return;
-    loadMoreError = "";
-    loadMoreTask.run(request, nextOffset);
-  }
-  async function fillViewport(): Promise<void> {
-    await tick();
-    if (!sentinel || !cardsEl || !hasMore || loadMoreTask.isProcessing) return;
-    const container = cardsEl.getBoundingClientRect();
-    if (sentinel.getBoundingClientRect().top <= container.bottom + LOAD_MARGIN) {
-      loadMore();
-    }
-  }
-  function observeSentinel(node: HTMLDivElement): () => void {
-    sentinel = node;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) loadMore();
-      },
-      { root: cardsEl, rootMargin: `${LOAD_MARGIN}px 0px` },
-    );
-    observer.observe(node);
-    return () => {
-      observer.disconnect();
-      sentinel = null;
+  /// The current request as the `query` selection of a bulk delete: the
+  /// search text and mode while searching, the filters always.
+  function bulkDeleteQuery(excludeIds: string[]): BulkRequest {
+    return {
+      operation: "delete",
+      query: request.searching
+        ? { q: request.q, mode: request.mode, ...request.filters }
+        : { ...request.filters },
+      exclude_ids: excludeIds,
     };
-  }
-  function retryFirstPage(): void {
-    firstPageToken += 1;
   }
 </script>
 
@@ -469,7 +327,7 @@
                   class={`focus-visible:outline-accent cursor-pointer rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
                     categorySelected(entry.kind, entry.label)
                       ? "border-accent bg-accent text-canvas font-semibold"
-                      : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-ink"
+                      : "border-line bg-panel-2 text-ink/85 hover:border-accent/50 hover:text-accent"
                   }`}
                 >
                   {entry.label}<span class="ml-1 tabular-nums opacity-60">{entry.count}</span>
@@ -482,80 +340,74 @@
     </form>
   </Panel>
 
-  <section class="flex min-h-0 flex-1 flex-col">
-    {#if searchSummary}
-      <p class="text-muted mt-1 text-sm leading-6">{searchSummary}</p>
-    {/if}
-    {#each searchNotes as note, index (index)}
-      <p class="border-accent/40 text-muted mt-2 border-l-2 pl-3 text-sm">{note}</p>
-    {/each}
-
-    {#if firstPageError}
-      <Alert variant="error" class="mt-3">
-        {firstPageError}
-        <Button size="sm" class="ml-2" onclick={retryFirstPage}>{m.search_retry()}</Button>
-      </Alert>
-    {:else if firstLoading}
-      <p class="text-muted mt-3 flex items-center gap-2 text-sm">
-        <Spinner />
-        {m.search_loading()}
-      </p>
-    {:else if showEmpty && !showTrueEmpty}
-      <p class="text-muted mt-3 text-sm leading-6">{emptyText}</p>
-    {/if}
-
-    {#if displayedCards.length > 0}
-      <div bind:this={cardsEl} class="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto">
-        {#each displayedCards as card (card.id)}
-          <DocumentCard
-            {...card}
-            labels={buildDocumentCardLabels()}
-            {highlightQuery}
-            {selectedCategories}
-            onCategoryClick={onCardCategoryClick}
-            onDomainClick={(d) => {
-              domain = domain.trim() === d ? "" : d;
-            }}
-            selectedDomain={domain}
-            showOpenFile={hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])}
-            onOpenFile={(id) => app.openCollectedFile(id)}
-          />
-        {/each}
-        <div {@attach observeSentinel} class="mt-4 flex justify-center" aria-live="polite">
-          {#if loadMoreTask.isProcessing}
-            <span class="text-muted flex items-center gap-2 text-sm"
-              ><Spinner /> {m.search_loading()}</span
-            >
-          {:else if loadMoreError && hasMore}
-            <Button onclick={loadMore}>{m.search_retry()}</Button>
-          {:else if hasMore && displayedCards.length > 0}
-            <Button onclick={loadMore}>{m.search_load_more()}</Button>
-          {:else if displayedCards.length > 0}
-            <span class="text-muted text-sm">{m.search_no_more_results()}</span>
+  <section aria-labelledby="memory-list-title" class="flex min-h-0 flex-1 flex-col">
+    <div bind:this={cardsEl} class="min-h-0 flex-1 overflow-y-auto">
+      <PagedList
+        requestKey={`${requestKey}:${app.connectionReady}:${listRefresh}`}
+        {loadPage}
+        labels={{
+          loading: m.search_loading(),
+          retry: m.search_retry(),
+          loadMore: m.search_load_more(),
+          noMoreResults: m.search_no_more_results(),
+          selectAll: m.search_select_all(),
+          selectAllMatching: m.search_select_all_matching(),
+          selectedCount: (count) => m.search_selected_count({ count }),
+          selectDocument: (title) => m.search_select_document({ title }),
+          actions: m.search_actions(),
+          bulkDeleteAction: m.search_bulk_delete_action(),
+          bulkDeleteConfirmMessage: (count) => m.search_bulk_delete_confirm_message({ count }),
+          bulkDeleteConfirmLabel: m.search_bulk_delete_confirm_label(),
+        }}
+        cardLabels={buildDocumentCardLabels()}
+        failureText={failureMessage}
+        {highlightQuery}
+        onCategoryClick={onCardCategoryClick}
+        onDomainClick={(d) => {
+          domain = domain.trim() === d ? "" : d;
+        }}
+        {selectedCategories}
+        selectedDomain={domain}
+        selectable
+        scrollRoot={() => cardsEl}
+        onOpenFileForCard={(card) =>
+          hasLocalCollectedSource(card.externalId, app.config?.sources ?? [])
+            ? (id) => app.openCollectedFile(id)
+            : undefined}
+        onBulkDelete={async (_signal, selection) => {
+          if (selection.kind === "ids") {
+            await clientBulkDocuments({ operation: "delete", ids: selection.ids });
+          } else {
+            await clientBulkDocuments(bulkDeleteQuery(selection.excludeIds));
+          }
+          // Restart the list so deleted cards disappear (the request key
+          // changes, which also clears the selection).
+          listRefresh += 1;
+        }}
+      >
+        {#snippet emptyState()}
+          {#if app.connectionReady}
+            {#if searching || filtering}
+              <p class="text-muted mt-3 text-sm leading-6">{m.search_empty_no_match()}</p>
+            {:else}
+              <Panel class="shrink-0">
+                <p class="text-muted text-sm">
+                  {m.search_empty_panel_description()}
+                </p>
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <Button variant="primary" onclick={() => void goto(resolve("/capture"))}
+                    >{m.search_empty_capture_text()}</Button
+                  >
+                  <Button onclick={() => void goto(resolve("/capture?mode=file"))}
+                    >{m.search_empty_drop_file()}</Button
+                  >
+                  <Button onclick={() => gotoAddSource()}>{m.search_empty_add_source()}</Button>
+                </div>
+              </Panel>
+            {/if}
           {/if}
-        </div>
-      </div>
-    {/if}
-
-    {#if loadMoreError}
-      <Alert variant="error" class="mt-3">{loadMoreError}</Alert>
-    {/if}
+        {/snippet}
+      </PagedList>
+    </div>
   </section>
-
-  {#if showTrueEmpty}
-    <Panel class="shrink-0">
-      <p class="text-muted text-sm">
-        {m.search_empty_panel_description()}
-      </p>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <Button variant="primary" onclick={() => void goto(resolve("/capture"))}
-          >{m.search_empty_capture_text()}</Button
-        >
-        <Button onclick={() => void goto(resolve("/capture?mode=file"))}
-          >{m.search_empty_drop_file()}</Button
-        >
-        <Button onclick={() => gotoAddSource()}>{m.search_empty_add_source()}</Button>
-      </div>
-    </Panel>
-  {/if}
 </div>

@@ -1,4 +1,5 @@
 import {
+  bulkDocuments as bulkDocumentsOp,
   createDocumentInternal as createDocumentInternalOp,
   createKey as createKeyOp,
   deleteAllDocuments as deleteAllDocumentsOp,
@@ -19,6 +20,8 @@ import {
   searchPost as searchPostOp,
 } from "./api-client/sdk.gen";
 import type {
+  BulkQuery,
+  BulkResponse,
   CaptureResult,
   CreateDocumentInternalData,
   DiscoverRouteData,
@@ -137,6 +140,42 @@ export async function getRelatedDocuments(
 
 export async function deleteDocument(id: string, signal?: AbortSignal): Promise<void> {
   await deleteDocumentOp({ path: { id }, signal, throwOnError: true });
+}
+
+export async function bulkDeleteDocuments(
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<BulkResponse> {
+  const { data } = await bulkDocumentsOp({
+    body: { operation: "delete", ids },
+    signal,
+    throwOnError: true,
+  });
+  return data;
+}
+
+/**
+ * Deletes every document the given search query — or, with no `q`, the given
+ * filters — selects, minus `excludeIds` (individually deselected cards), via
+ * the `query` selection of the bulk endpoint's `delete` operation. This is
+ * the server side of "select all matching": the server resolves the query, so results never
+ * paged into the client are included. (How many that is needs no counting
+ * call — search and list responses already carry the matching `total`.)
+ */
+export async function bulkDeleteDocumentsByQuery(
+  query: BulkQuery,
+  options: { excludeIds?: string[]; signal?: AbortSignal } = {},
+): Promise<BulkResponse> {
+  const { data } = await bulkDocumentsOp({
+    body: {
+      operation: "delete",
+      query,
+      exclude_ids: options.excludeIds,
+    },
+    signal: options.signal,
+    throwOnError: true,
+  });
+  return data;
 }
 
 export async function deleteAllDocuments(signal?: AbortSignal): Promise<DeletedResponse> {

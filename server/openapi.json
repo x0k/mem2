@@ -83,6 +83,103 @@
         ],
         "type": "object"
       },
+      "BulkQuery": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/FilterQuery",
+            "description": "The same filter fields `/search` and `/documents` accept."
+          },
+          {
+            "properties": {
+              "mode": {
+                "description": "`text`, `semantic` or `hybrid` (default); only consulted when `q` is\nnon-empty. Aliases `fts`/`full` and `vector`/`nn` are also accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "q": {
+                "description": "Search text. Empty selects by the filter fields alone.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "The `query` selection of a bulk operation: the search text and mode plus\nthe same filter fields `/search` and `/documents` accept. With an empty\n`q` the filters alone select (the filtered latest list, no text search)."
+      },
+      "BulkRequest": {
+        "description": "Body of `POST /api/v1/documents/bulk` — the one endpoint for bulk\ndocument operations. `operation` names what to do (currently only\n`\"delete\"`); future bulk operations add an operation value here rather\nthan a new route per verb. Every operation shares the selection fields:\nexactly one of `ids` (an explicit list) or `query` (resolved server-side\n— every hit of that search, or every document of that filtered listing,\ncovering results the client never paged in). Counting a selection needs no\noperation of its own: `/search` and the document list both return the\nmatching `total`.",
+        "properties": {
+          "exclude_ids": {
+            "description": "Document ids matched by `query` but individually deselected; they\nare kept. Only valid with `query` (at most 10000 entries).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ids": {
+            "description": "Document ids to apply the operation to (at most 1000 for `delete`;\nduplicates are collapsed). Mutually exclusive with `query`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "operation": {
+            "description": "The operation to apply to the selection: `\"delete\"` today. Unknown\noperations are rejected with 400.",
+            "type": "string"
+          },
+          "query": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BulkQuery",
+                "description": "The search or filtered listing to select by, resolved server-side.\nMutually exclusive with `ids`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "BulkResponse": {
+        "properties": {
+          "deleted": {
+            "description": "`delete` only: how many of the selected documents existed and were\ndeleted. Absent for operations it does not apply.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "matched": {
+            "description": "Documents selected for the operation, after de-duplication (and, for\na query selection, after exclusions): how many the call applied to.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "missing": {
+            "description": "`delete` only: selected ids with no such document. Absent for\noperations it does not apply.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "operation": {
+            "description": "The operation that was applied (echoed from the request).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "matched"
+        ],
+        "type": "object"
+      },
       "CaptureInput": {
         "description": "What a capture request carries, after validation.",
         "properties": {
@@ -1048,10 +1145,17 @@
             "format": "int32",
             "minimum": 0,
             "type": "integer"
+          },
+          "total": {
+            "description": "Documents matching the filters, before paging — the same `total`\n`/search` reports for a query, so a filtered listing can number\nits full result set (e.g. a select-all confirmation) from the\npages it already fetched.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "documents",
+          "total",
           "limit",
           "offset"
         ],
@@ -2866,7 +2970,7 @@
                 }
               }
             },
-            "description": "Newest first, with `limit`/`offset` echoed as applied"
+            "description": "Newest first, with the filtered `total` before paging and `limit`/`offset` echoed as applied"
           },
           "400": {
             "content": {
@@ -3023,6 +3127,86 @@
           }
         ],
         "summary": "Stores one document: the create half of `/api/v1/documents`.",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/documents/bulk": {
+      "post": {
+        "operationId": "bulk_documents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            },
+            "description": "Operation counts (matched, plus operation-specific results)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Unknown operation, both or neither of ids/query, empty or oversized ids, query-only fields without a query, invalid query/mode/filter, or too many exclude_ids"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Semantic query but the embedding endpoint is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/v1/documents/bulk` — apply a bulk operation to a selection of\nthe caller's documents. The operation is named on the body (`\"delete\"`\ntoday); future bulk operations add a value rather than a new route. The\nselection is shared by every operation: explicit `ids`, or a `query` the\nserver resolves itself (see [`matching_document_ids`]).",
         "tags": [
           "documents"
         ]

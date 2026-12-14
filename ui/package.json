@@ -39,6 +39,10 @@
       "types": "./dist/task.svelte.d.ts",
       "default": "./dist/task.svelte.js"
     },
+    "./confirm.svelte.js": {
+      "types": "./dist/confirm.svelte.d.ts",
+      "default": "./dist/confirm.svelte.js"
+    },
     "./types.js": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { Field, IconButton, Panel, PanelHead, SegmentedControl } from "mem2-ui";
+  import { resolve } from "$app/paths";
+  import { Field, IconButton, PagedList, Panel, SegmentedControl } from "mem2-ui";
+  import type { PagedCardPage } from "mem2-ui/PagedList.svelte";
   import { createQuery, debounce } from "mem2-ui/task.svelte.js";
   import Blend from "~icons/lucide/blend";
   import Columns2 from "~icons/lucide/columns-2";
@@ -11,12 +13,25 @@
 
   import { m } from "#lib/paraglide/messages.js";
 
-  import { listCategories, listDocuments, searchPost } from "../api-client";
-  import { documentCard, hitCard, PAGE_SIZE, type CardPage } from "../cards";
+  import { failureText, isUnauthorized } from "../api";
+  import {
+    bulkDeleteDocuments,
+    bulkDeleteDocumentsByQuery,
+    listCategories,
+    listDocuments,
+    searchPost,
+  } from "../api-client";
+  import {
+    documentCard,
+    hitCard,
+    PAGE_SIZE,
+    toDocumentCardData,
+    webDocumentCardLabels,
+  } from "../cards";
   import { CATEGORY_KINDS } from "../consolidation";
+  import { formatDateTime } from "../format";
   import { SOURCE_TYPES, type CategoryKind } from "../types";
   import DiscoverPanel from "./DiscoverPanel.svelte";
-  import PagedList from "./PagedList.svelte";
   let q = $state("");
   /// Icon toggle for the search mode: blend (text + semantic), type (exact
   /// words), sparkles (meaning — the model glyph established in
@@ -203,15 +218,16 @@
   }
   /// `/documents` is ordered by `seq DESC` in the store, so offset paging walks
   /// from the newest capture backwards.
-  async function loadLatestPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+  async function loadLatestPage(signal: AbortSignal, offset: number): Promise<PagedCardPage> {
     const out = await listDocuments(documentQuery(offset), signal);
     return {
-      cards: out.documents.map(documentCard),
+      cards: out.documents.map((doc) => toDocumentCardData(documentCard(doc))),
       count: out.documents.length,
+      total: out.total,
       hasMore: out.documents.length === PAGE_SIZE,
     };
   }
-  async function loadSearchPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+  async function loadSearchPage(signal: AbortSignal, offset: number): Promise<PagedCardPage> {
     const body = searchBody(offset);
     const out =
       offset > 0 ? await searchPost(body, signal) : await fetchFirstSearchPage(signal, body);
@@ -241,8 +257,9 @@
           })
         : "";
     return {
-      cards: out.results.map(hitCard),
+      cards: out.results.map((hit) => toDocumentCardData(hitCard(hit))),
       count: out.results.length,
+      total: out.total,
       hasMore: out.offset + out.results.length < out.total,
       summary: m.search_summary({
         count: out.total,
@@ -254,8 +271,23 @@
     };
   }
   /// The one loader: hits when there is a query, the newest captures otherwise.
-  async function loadPage(signal: AbortSignal, offset: number): Promise<CardPage> {
+  async function loadPage(signal: AbortSignal, offset: number): Promise<PagedCardPage> {
     return searching ? loadSearchPage(signal, offset) : loadLatestPage(signal, offset);
+  }
+  /// The current list request as the `query` selection of a bulk delete:
+  /// the search text and mode while searching, the filters always. No
+  /// `limit`/`offset` — the server resolves the whole matching set, paged
+  /// or not.
+  function bulkDeleteQuery() {
+    const entries = categoryEntries();
+    return {
+      ...(sourceType ? { source_type: sourceType } : {}),
+      ...(domain.trim() ? { domain: domain.trim() } : {}),
+      ...(since ? { since } : {}),
+      ...(until ? { until } : {}),
+      ...(entries.length ? { category: entries } : {}),
+      ...(searching ? { q: q.trim(), mode } : {}),
+    };
   }
 </script>
 
@@ -395,8 +427,41 @@
     : "space-y-4"}
 >
   <section aria-labelledby="memory-list-title">
-    <PanelHead id="memory-list-title" title={listTitle} />
     <PagedList
+      title={listTitle}
+      selectable
+      labels={{
+        loading: m.list_loading(),
+        retry: m.list_retry(),
+        loadMore: m.list_load_more(),
+        noMoreResults: m.list_no_more_results(),
+        selectAll: m.search_select_all(),
+        selectAllMatching: m.search_select_all_matching(),
+        selectedCount: (count) => m.search_selected_count({ count }),
+        selectDocument: (title) => m.search_select_document({ title }),
+        actions: m.search_actions(),
+        bulkDeleteAction: m.search_bulk_delete_action(),
+        bulkDeleteConfirmMessage: (count) => m.search_bulk_delete_confirm_message({ count }),
+        bulkDeleteConfirmLabel: m.search_bulk_delete_confirm_label(),
+      }}
+      cardLabels={webDocumentCardLabels}
+      {failureText}
+      formatDate={formatDateTime}
+      unauthorized={isUnauthorized}
+      errorAction={{ href: resolve("/account"), label: m.list_open_account() }}
+      onBulkDelete={async (signal, selection) => {
+        if (selection.kind === "ids") {
+          await bulkDeleteDocuments(selection.ids, signal);
+        } else {
+          await bulkDeleteDocumentsByQuery(bulkDeleteQuery(), {
+            excludeIds: selection.excludeIds,
+            signal,
+          });
+        }
+        // Restart the list so deleted cards disappear (its request key
+        // changes, which also clears the selection).
+        listRefresh += 1;
+      }}
       requestKey={requestKey()}
       {loadPage}
       highlightQuery={searching ? q.trim() : ""}

@@ -3,6 +3,9 @@
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from "./client";
 import { client } from "./client.gen";
 import type {
+  BulkDocumentsData,
+  BulkDocumentsErrors,
+  BulkDocumentsResponses,
   CreateDocumentData,
   CreateDocumentErrors,
   CreateDocumentInternalData,
@@ -472,6 +475,34 @@ export const createDocument = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/api/v1/documents",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `POST /api/v1/documents/bulk` — apply a bulk operation to a selection of
+ * the caller's documents. The operation is named on the body (`"delete"`
+ * today); future bulk operations add a value rather than a new route. The
+ * selection is shared by every operation: explicit `ids`, or a `query` the
+ * server resolves itself (see [`matching_document_ids`]).
+ */
+export const bulkDocuments = <ThrowOnError extends boolean = false>(
+  options: Options<BulkDocumentsData, ThrowOnError>,
+): RequestResult<BulkDocumentsResponses, BulkDocumentsErrors, ThrowOnError> =>
+  (options.client ?? client).post<BulkDocumentsResponses, BulkDocumentsErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/v1/documents/bulk",
     ...options,
     headers: {
       "Content-Type": "application/json",

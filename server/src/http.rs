@@ -125,6 +125,11 @@ pub struct ListKeysResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ListDocumentsResponse {
     pub documents: Vec<Doc>,
+    /// Documents matching the filters, before paging — the same `total`
+    /// `/search` reports for a query, so a filtered listing can number
+    /// its full result set (e.g. a select-all confirmation) from the
+    /// pages it already fetched.
+    pub total: u64,
     pub limit: u32,
     pub offset: u32,
 }
@@ -144,6 +149,71 @@ pub struct RelatedResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct DeletedResponse {
     pub deleted: u64,
+}
+
+/// Body of `POST /api/v1/documents/bulk` — the one endpoint for bulk
+/// document operations. `operation` names what to do (currently only
+/// `"delete"`); future bulk operations add an operation value here rather
+/// than a new route per verb. Every operation shares the selection fields:
+/// exactly one of `ids` (an explicit list) or `query` (resolved server-side
+/// — every hit of that search, or every document of that filtered listing,
+/// covering results the client never paged in). Counting a selection needs no
+/// operation of its own: `/search` and the document list both return the
+/// matching `total`.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct BulkRequest {
+    /// The operation to apply to the selection: `"delete"` today. Unknown
+    /// operations are rejected with 400.
+    #[serde(default)]
+    pub operation: String,
+    /// Document ids to apply the operation to (at most 1000 for `delete`;
+    /// duplicates are collapsed). Mutually exclusive with `query`.
+    #[serde(default)]
+    pub ids: Vec<String>,
+    /// The search or filtered listing to select by, resolved server-side.
+    /// Mutually exclusive with `ids`.
+    #[serde(default)]
+    pub query: Option<BulkQuery>,
+    /// Document ids matched by `query` but individually deselected; they
+    /// are kept. Only valid with `query` (at most 10000 entries).
+    #[serde(default)]
+    pub exclude_ids: Vec<String>,
+    // Operation-specific parameters join here as future operations land
+    // (each validated only for the operation that defines it).
+}
+
+/// The `query` selection of a bulk operation: the search text and mode plus
+/// the same filter fields `/search` and `/documents` accept. With an empty
+/// `q` the filters alone select (the filtered latest list, no text search).
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct BulkQuery {
+    /// Search text. Empty selects by the filter fields alone.
+    #[serde(default)]
+    pub q: String,
+    /// `text`, `semantic` or `hybrid` (default); only consulted when `q` is
+    /// non-empty. Aliases `fts`/`full` and `vector`/`nn` are also accepted.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The same filter fields `/search` and `/documents` accept.
+    #[serde(flatten)]
+    pub filters: search::FilterQuery,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BulkResponse {
+    /// The operation that was applied (echoed from the request).
+    pub operation: String,
+    /// Documents selected for the operation, after de-duplication (and, for
+    /// a query selection, after exclusions): how many the call applied to.
+    pub matched: u64,
+    /// `delete` only: how many of the selected documents existed and were
+    /// deleted. Absent for operations it does not apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<u64>,
+    /// `delete` only: selected ids with no such document. Absent for
+    /// operations it does not apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -298,6 +368,7 @@ impl Modify for SecurityAddon {
         delete_all_documents,
         get_document,
         delete_document,
+        bulk_documents,
         get_related_documents,
         list_categories,
         search_get,
@@ -324,6 +395,9 @@ impl Modify for SecurityAddon {
         CategoriesResponse,
         RelatedResponse,
         DeletedResponse,
+        BulkRequest,
+        BulkQuery,
+        BulkResponse,
         ResetReviewsResponse,
         ConsolidationResponse,
         PutConsolidationRequest,
@@ -436,6 +510,10 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             get(list_documents::<E>)
                 .post(create_document::<E>)
                 .delete(delete_all_documents::<E>),
+        )
+        .route(
+            "/api/v1/documents/bulk",
+            axum::routing::post(bulk_documents::<E>),
         )
         .route(
             "/api/v1/documents/{id}",
@@ -1289,27 +1367,7 @@ async fn run_search<E: EmbedSource>(
         .map_err(anyhow::Error::from)
         .map_err(search_failure)?;
 
-    let embedder = state.embedder.clone();
-
-    // Query embedding is the one network call in the request path. It happens
-    // before the connection mutex is taken, and its failure degrades hybrid search
-    // rather than ending it.
-    let query_vec = if req.mode == Mode::Text {
-        None
-    } else {
-        match embedder.embed(vec![req.q.clone()]).await {
-            Ok(vectors) => vectors.into_iter().next().map(|e| vec::quantize(&e.vector)),
-            Err(err) => {
-                tracing::warn!("query embedding failed: {err:#}");
-                if req.mode == Mode::Semantic {
-                    return Err(ApiError::service_unavailable(
-                        "the embedding endpoint is unavailable, so semantic search cannot run",
-                    ));
-                }
-                None
-            }
-        }
-    };
+    let query_vec = embed_query(&state, &req).await?;
     let degraded = req.mode != Mode::Text && query_vec.is_none();
 
     let out = search::run(state.store.as_ref(), user_id, &req, query_vec.as_deref())
@@ -1317,6 +1375,33 @@ async fn run_search<E: EmbedSource>(
         .map_err(search_failure)?;
 
     Ok(Json(out.with_degraded(degraded)).into_response())
+}
+
+/// Embeds the query text for the semantic leg. Query embedding is the one
+/// network call in the request path: it happens before the connection mutex
+/// is taken, and its failure degrades hybrid search rather than ending it —
+/// except a purely semantic search, which has no text leg to fall back on
+/// and answers 503. `None` for text mode, and for a degraded hybrid/semantic
+/// run whose caller may still use the text leg.
+async fn embed_query<E: EmbedSource>(
+    state: &AppState<E>,
+    req: &SearchRequest,
+) -> Result<Option<Vec<i8>>, ApiError> {
+    if req.mode == Mode::Text {
+        return Ok(None);
+    }
+    match state.embedder.embed(vec![req.q.clone()]).await {
+        Ok(vectors) => Ok(vectors.into_iter().next().map(|e| vec::quantize(&e.vector))),
+        Err(err) => {
+            tracing::warn!("query embedding failed: {err:#}");
+            if req.mode == Mode::Semantic {
+                return Err(ApiError::service_unavailable(
+                    "the embedding endpoint is unavailable, so semantic search cannot run",
+                ));
+            }
+            Ok(None)
+        }
+    }
 }
 
 fn search_failure(err: anyhow::Error) -> ApiError {
@@ -1768,7 +1853,7 @@ struct ListParams {
         ("category" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Assigned categories as repeatable `kind:label` entries; OR within a kind, AND across kinds"),
     ),
     responses(
-        (status = 200, description = "Newest first, with `limit`/`offset` echoed as applied", body = ListDocumentsResponse),
+        (status = 200, description = "Newest first, with the filtered `total` before paging and `limit`/`offset` echoed as applied", body = ListDocumentsResponse),
         (status = 400, description = "Invalid filter or timestamp", body = ApiErrorBody),
         (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
         (status = 403, description = "Forbidden", body = ApiErrorBody),
@@ -1782,12 +1867,14 @@ async fn list_documents<E: EmbedSource>(
     let limit = params.limit.unwrap_or(25).clamp(1, MAX_LIMIT);
     let offset = params.offset.unwrap_or(0);
     let filters = search::Filters::parse(&params.filters).map_err(list_filter_failure)?;
+    let total = state.store.count_documents(user.0, filters.clone()).await?;
     let docs = state
         .store
         .list_documents(user.0, limit as i64, offset as i64, filters)
         .await?;
     Ok(Json(ListDocumentsResponse {
         documents: docs,
+        total,
         limit,
         offset,
     })
@@ -1925,6 +2012,197 @@ async fn delete_document<E: EmbedSource>(
     } else {
         Err(ApiError::not_found("no such document"))
     }
+}
+
+/// `POST /api/v1/documents/bulk` — apply a bulk operation to a selection of
+/// the caller's documents. The operation is named on the body (`"delete"`
+/// today); future bulk operations add a value rather than a new route. The
+/// selection is shared by every operation: explicit `ids`, or a `query` the
+/// server resolves itself (see [`matching_document_ids`]).
+#[utoipa::path(
+    post,
+    path = "/api/v1/documents/bulk",
+    tag = "documents",
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
+    request_body = BulkRequest,
+    responses(
+        (status = 200, description = "Operation counts (matched, plus operation-specific results)", body = BulkResponse),
+        (status = 400, description = "Unknown operation, both or neither of ids/query, empty or oversized ids, query-only fields without a query, invalid query/mode/filter, or too many exclude_ids", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid credential", body = ApiErrorBody),
+        (status = 403, description = "Session request without a valid `X-Mem2-CSRF` header", body = ApiErrorBody),
+        (status = 503, description = "Semantic query but the embedding endpoint is unavailable", body = ApiErrorBody),
+    )
+)]
+async fn bulk_documents<E: EmbedSource>(
+    State(state): State<AppState<E>>,
+    Extension(user): Extension<CurrentUser>,
+    Json(req): Json<BulkRequest>,
+) -> Result<Response, ApiError> {
+    let result = match req.operation.as_str() {
+        "delete" => bulk_delete(&state, user.0, &req).await?,
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown bulk operation {other:?}"
+            )));
+        }
+    };
+    Ok(Json(result).into_response())
+}
+
+/// Resolves the selection of a bulk request to document ids: the explicit
+/// `ids` as given (de-duplicated by the operation that uses them), or the
+/// `query` resolved server-side minus `exclude_ids`. Exactly one of the
+/// two must be named.
+async fn selected_document_ids<E: EmbedSource>(
+    state: &AppState<E>,
+    user_id: i64,
+    req: &BulkRequest,
+) -> Result<Vec<String>, ApiError> {
+    if let Some(query) = &req.query {
+        if !req.ids.is_empty() {
+            return Err(ApiError::bad_request(
+                "provide either ids or query, not both",
+            ));
+        }
+        if req.exclude_ids.len() > 10000 {
+            return Err(ApiError::bad_request("too many exclude_ids (max 10000)"));
+        }
+        return matching_document_ids(state, user_id, query, &req.exclude_ids).await;
+    }
+    if !req.exclude_ids.is_empty() {
+        return Err(ApiError::bad_request("exclude_ids require a query"));
+    }
+    if req.ids.is_empty() {
+        return Err(ApiError::bad_request("ids must not be empty"));
+    }
+    if req.ids.len() > 1000 {
+        return Err(ApiError::bad_request("too many ids (max 1000)"));
+    }
+    Ok(req.ids.clone())
+}
+
+/// The `delete` bulk operation: delete many of the caller's documents at
+/// once (mass cleanup after a bad import). The selection is named either by
+/// explicit `ids` (de-duplicated, at most 1000) or by a `query`, which the
+/// server resolves itself — every hit of that search, or every document of
+/// that filtered listing, minus `exclude_ids` — so "select all matching
+/// results" covers documents the client never paged in. Each id is deleted
+/// in its own transaction, like the single delete.
+async fn bulk_delete<E: EmbedSource>(
+    state: &AppState<E>,
+    user_id: i64,
+    req: &BulkRequest,
+) -> Result<BulkResponse, ApiError> {
+    let ids = selected_document_ids(state, user_id, req).await?;
+    let (matched, deleted, missing) = delete_documents_by_id(state, user_id, &ids).await?;
+    Ok(BulkResponse {
+        operation: "delete".to_string(),
+        matched,
+        deleted: Some(deleted),
+        missing: Some(missing),
+    })
+}
+
+/// Deletes the given ids one by one (each in its own transaction, like the
+/// single delete), collapsing duplicates. Returns `(matched, deleted,
+/// missing)`, where `matched` is the de-duplicated id count.
+async fn delete_documents_by_id<E: EmbedSource>(
+    state: &AppState<E>,
+    user_id: i64,
+    ids: &[String],
+) -> Result<(u64, u64, u64), ApiError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut deleted = 0u64;
+    let mut missing = 0u64;
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        match state
+            .store
+            .delete_document(user_id, id.clone(), None)
+            .await?
+        {
+            Some(_) => deleted += 1,
+            None => missing += 1,
+        }
+    }
+    Ok((seen.len() as u64, deleted, missing))
+}
+
+/// Resolves the documents a bulk-delete `query` selects: every hit of its
+/// search, or every document of its filtered listing when `q` is empty.
+/// Duplicates (one document, several hits) collapse, and `exclude_ids` —
+/// documents the user individually deselected — are kept.
+async fn matching_document_ids<E: EmbedSource>(
+    state: &AppState<E>,
+    user_id: i64,
+    query: &BulkQuery,
+    exclude_ids: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let excluded: std::collections::HashSet<&str> =
+        exclude_ids.iter().map(String::as_str).collect();
+    let mut ids: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |id: String| {
+        if !excluded.contains(id.as_str()) && seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    };
+
+    if query.q.trim().is_empty() {
+        // The filtered latest list: page through the store collecting ids
+        // before anything is deleted, so deletes cannot shift the offsets
+        // mid-walk.
+        let filters = search::Filters::parse(&query.filters).map_err(list_filter_failure)?;
+        let mut offset = 0i64;
+        loop {
+            let page = state
+                .store
+                .list_documents(user_id, 200, offset, filters.clone())
+                .await?;
+            let fetched = page.len() as i64;
+            for doc in page {
+                push(doc.id);
+            }
+            if fetched < 200 {
+                break;
+            }
+            offset += fetched;
+        }
+    } else {
+        // The search universe is one fused candidate set behind the paging
+        // (`search::run` computes every hit, then slices), so a single run
+        // with no page limit resolves exactly what scrolling the results
+        // would eventually show — without the client paging through it.
+        let mut search_req = SearchRequest::parse(
+            SearchQuery {
+                q: query.q.clone(),
+                mode: query.mode.clone(),
+                limit: None,
+                offset: None,
+                filters: query.filters.clone(),
+            },
+            state.cfg.max_query_chars,
+        )
+        .map_err(anyhow::Error::from)
+        .map_err(search_failure)?;
+        search_req.limit = usize::MAX;
+        search_req.offset = 0;
+        let query_vec = embed_query(state, &search_req).await?;
+        let out = search::run(
+            state.store.as_ref(),
+            user_id,
+            &search_req,
+            query_vec.as_deref(),
+        )
+        .await
+        .map_err(search_failure)?;
+        for hit in out.results {
+            push(hit.document_id);
+        }
+    }
+    Ok(ids)
 }
 
 /// `DELETE /api/v1/documents` — the caller's whole archive. Other users are untouched.
@@ -3265,6 +3543,191 @@ mod tests {
         )
         .await;
         assert_eq!(counts["counts"]["documents"], 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bulk_delete_documents_counts_deleted_and_missing() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let mut ids = Vec::new();
+        for text in [
+            "First bulk-delete target about brushless motors.",
+            "Second bulk-delete target about kv ratings.",
+        ] {
+            let created =
+                json_of(call(&app, post_json("/api/v1/documents", &capture_body(text))).await)
+                    .await;
+            ids.push(created["id"].as_str().unwrap().to_string());
+        }
+
+        // Duplicate ids collapse; unknown ids count as missing.
+        let body = serde_json::json!({
+            "operation": "delete",
+            "ids": [ids[0], ids[1], ids[0], "no-such-document"],
+        });
+        let resp =
+            json_of(call(&app, post_json("/api/v1/documents/bulk", &body.to_string())).await).await;
+        assert_eq!(resp["operation"], "delete");
+        assert_eq!(resp["matched"], 3);
+        assert_eq!(resp["deleted"], 2);
+        assert_eq!(resp["missing"], 1);
+
+        let listed = json_of(call(&app, get_uri("/api/v1/documents?limit=10")).await).await;
+        assert_eq!(listed["documents"].as_array().unwrap().len(), 0);
+
+        let again = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/v1/documents/bulk",
+                    &serde_json::json!({ "operation": "delete", "ids": [ids[0]] }).to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(again["deleted"], 0);
+        assert_eq!(again["missing"], 1);
+
+        let empty = call(
+            &app,
+            post_json(
+                "/api/v1/documents/bulk",
+                &serde_json::json!({ "operation": "delete", "ids": [] }).to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bulk_delete_operation_resolves_search_and_filters() {
+        let app = router(state(config(&[]), Deterministic::ok()));
+        let mut ids = Vec::new();
+        for (key, title, text) in [
+            (
+                "byquery:a",
+                "Motor timing",
+                "First target about brushless motors and kv ratings.",
+            ),
+            (
+                "byquery:b",
+                "Baking notes",
+                "Second target about sourdough hydration and ferment times.",
+            ),
+            (
+                "byquery:c",
+                "Controller bench",
+                "Third target about brushless motor controllers.",
+            ),
+        ] {
+            let body = serde_json::json!({
+                "body": text,
+                "title": title,
+                "url": format!("https://example.org/{key}"),
+                "source_type": "web",
+                "external_id": key,
+            })
+            .to_string();
+            let created = json_of(call(&app, post_json("/api/v1/documents", &body)).await).await;
+            ids.push(created["id"].as_str().unwrap().to_string());
+        }
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            3,
+            "each capture is its own document: {ids:?}"
+        );
+
+        // The search and list totals already carry the matching counts
+        // (two brushless hits; three documents before paging) — no
+        // counting call is needed to number a select-all.
+        let searched = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/v1/search",
+                    &serde_json::json!({ "q": "brushless", "mode": "text" }).to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(searched["total"], 2);
+        let listed = json_of(call(&app, get_uri("/api/v1/documents?limit=1")).await).await;
+        assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["total"], 3);
+        let filtered =
+            json_of(call(&app, get_uri("/api/v1/documents?source_type=note")).await).await;
+        assert_eq!(filtered["total"], 0);
+
+        // The real call deletes only the non-excluded matches.
+        let resp = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/v1/documents/bulk",
+                    &serde_json::json!({
+                        "operation": "delete",
+                        "query": { "q": "brushless", "mode": "text" },
+                        "exclude_ids": [ids[0]],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(resp["matched"], 1);
+        assert_eq!(resp["deleted"], 1);
+        assert_eq!(resp["missing"], 0);
+        let gone = call(&app, get_uri(&format!("/api/v1/documents/{}", ids[2]))).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let kept = call(&app, get_uri(&format!("/api/v1/documents/{}", ids[0]))).await;
+        assert_eq!(kept.status(), StatusCode::OK);
+
+        // With an empty `q` the same call resolves the filtered listing —
+        // here unfiltered, i.e. everything left — minus exclusions.
+        let listed_resp = json_of(
+            call(
+                &app,
+                post_json(
+                    "/api/v1/documents/bulk",
+                    &serde_json::json!({
+                        "operation": "delete",
+                        "query": {},
+                        "exclude_ids": [ids[1]],
+                    })
+                    .to_string(),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(listed_resp["matched"], 1);
+        assert_eq!(listed_resp["deleted"], 1);
+        let remaining = json_of(call(&app, get_uri("/api/v1/documents?limit=10")).await).await;
+        let remaining_ids: Vec<&str> = remaining["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|doc| doc["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(remaining_ids, [ids[1].as_str()]);
+
+        // Invalid mode and filter values are rejected like `/search` rejects
+        // them, not silently broadened — and the two selections (ids vs
+        // query), plus query-only fields without a query, are ambiguous and
+        // rejected rather than guessed at.
+        for body in [
+            serde_json::json!({ "operation": "bogus", "query": { "q": "brushless" } }),
+            serde_json::json!({ "operation": "delete", "query": { "q": "brushless", "mode": "bogus" } }),
+            serde_json::json!({ "operation": "delete", "query": { "q": "brushless", "category": ["bogus:x"] } }),
+            serde_json::json!({ "operation": "delete", "query": { "since": "nonsense" } }),
+            serde_json::json!({ "operation": "delete", "ids": [ids[1]], "query": { "q": "brushless" } }),
+            serde_json::json!({ "operation": "delete", "exclude_ids": [ids[1]] }),
+        ] {
+            let resp = call(&app, post_json("/api/v1/documents/bulk", &body.to_string())).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

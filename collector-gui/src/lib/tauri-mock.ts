@@ -7,6 +7,8 @@ import type { DragDropEvent } from "@tauri-apps/api/webview";
 
 import type {
   AppInfo,
+  BulkRequest,
+  BulkResponse,
   AvailableUpdate,
   CaptureInput,
   CaptureResult,
@@ -537,6 +539,7 @@ export async function clientListDocuments(
   const filtered = mockFiltered(query).toSorted((a, b) => b.seq - a.seq);
   return {
     documents: filtered.slice(query.offset, query.offset + query.limit).map(mockSummary),
+    total: filtered.length,
     limit: query.limit,
     offset: query.offset,
   };
@@ -582,6 +585,45 @@ export async function clientDeleteDocument(id: string): Promise<DeletedResponse>
   if (index < 0) throw new Error(`HTTP 404: document not found: ${id}`);
   mockDocs.splice(index, 1);
   return { deleted: 1 };
+}
+
+export async function clientBulkDocuments(body: BulkRequest): Promise<BulkResponse> {
+  const requested = body.ids ? [...new Set(body.ids)] : null;
+  if (!requested && !body.query) throw new Error("provide either ids or query, not both");
+  let matchedDocs: DocumentBody[];
+  if (requested) {
+    matchedDocs = mockDocs.filter((doc) => requested.includes(doc.id));
+  } else {
+    const query = body.query ?? {};
+    const text = query.q?.trim().toLowerCase() ?? "";
+    const filters: DocumentFilters = {
+      ...(query.source_type ? { source_type: query.source_type } : {}),
+      ...(query.domain ? { domain: query.domain } : {}),
+      ...(query.since ? { since: query.since } : {}),
+      ...(query.until ? { until: query.until } : {}),
+      ...(query.category?.length ? { category: query.category } : {}),
+    };
+    const excluded = new Set(body.exclude_ids ?? []);
+    matchedDocs = mockFiltered(filters).filter(
+      (doc) =>
+        !excluded.has(doc.id) &&
+        (!text ||
+          [doc.title, doc.summary, doc.body].some((field) =>
+            (field ?? "").toLowerCase().includes(text),
+          )),
+    );
+  }
+  const matched = requested ? requested.length : matchedDocs.length;
+  const ids = new Set(matchedDocs.map((doc) => doc.id));
+  for (let index = mockDocs.length - 1; index >= 0; index--) {
+    if (ids.has(mockDocs[index].id)) mockDocs.splice(index, 1);
+  }
+  return {
+    operation: body.operation ?? "delete",
+    matched,
+    deleted: matchedDocs.length,
+    missing: matched - matchedDocs.length,
+  };
 }
 
 // Subset mirror of the Rust proxy's urlcanon derivation, for dev:browser
@@ -692,6 +734,7 @@ const _mockParity: typeof TauriApi = {
   clientGetDocument,
   clientGetRelated,
   clientDeleteDocument,
+  clientBulkDocuments,
   openCollectedFile,
   clientCreateDocument,
   SOURCE_TYPES,

@@ -30,6 +30,9 @@ export interface CardPage {
   cards: MemoryCard[];
   /// Rows returned before duplicate removal, so the cursor always advances.
   count: number;
+  /// Documents matching the request before paging — the full result-set
+  /// size (search and list responses both report it).
+  total: number;
   hasMore: boolean;
   summary?: string;
   notes?: string[];
