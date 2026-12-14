@@ -72,7 +72,7 @@ ab:
   gradle -p android assembleDebug
 
 ad:
-  gradle -p android installDebug && adb shell am start -W -n dev.mem2.android/.MainActivity
+  gradle -p android installDebug && adb shell am start -W -n dev.mem2.android.debug/dev.mem2.android.MainActivity
 
 ar:
   gradle -p android installRelease && adb shell am start -W -n dev.mem2.android/.MainActivity

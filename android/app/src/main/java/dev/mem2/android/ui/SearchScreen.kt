@@ -1,10 +1,10 @@
 package dev.mem2.android.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Badge
@@ -28,9 +29,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +70,13 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    // The capture button's height is measured from the field itself
+    // (see the row below) rather than guessed: neither layout
+    // constraints nor intrinsic sizing line the two up reliably.
+    // The initial value is the field's laid-out height with a label
+    // (56dp visual border + the 8dp M3 label inset above it).
+    var fieldHeight by remember { mutableStateOf(64.dp) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -182,7 +198,7 @@ fun SearchScreen(
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         ) {
         OutlinedTextField(
@@ -219,17 +235,27 @@ fun SearchScreen(
             keyboardActions = KeyboardActions(
                 onSearch = { keyboard?.hide() },
             ),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .onSizeChanged { fieldHeight = with(density) { it.height.toDp() } },
         )
 
-        Button(
-            onClick = { viewModel.selectTab(Tab.Capture) },
-            modifier = Modifier.size(56.dp),
-            contentPadding = PaddingValues(0.dp),
-            // Match the text field's corner radius (extraSmall): the
-            // default pill shape at a square 56dp size renders as a
-            // circle that visually misaligns with the field beside it.
-            shape = MaterialTheme.shapes.extraSmall,
+        // Plain box button (no Button/IconButton min-size layout
+        // wrappers to offset it), sized to the field's *visual*
+        // border rather than its layout box: the M3 text field
+        // reserves an 8dp inset above the border for the floating
+        // label (measured from a device screenshot: the layout is
+        // 64dp, the border 56dp, bottoms flush), so the box starts
+        // 8dp down and is 8dp shorter than the measured layout.
+        Box(
+            modifier = Modifier
+                .width(56.dp)
+                .padding(top = 8.dp)
+                .height((fieldHeight - 8.dp).coerceAtLeast(0.dp))
+                .clip(MaterialTheme.shapes.extraSmall)
+                .background(MaterialTheme.colorScheme.primary)
+                .clickable(role = Role.Button) { viewModel.selectTab(Tab.Capture) },
+            contentAlignment = Alignment.Center,
         ) {
             BadgedBox(
                 badge = {
@@ -241,6 +267,7 @@ fun SearchScreen(
                 Icon(
                     painter = painterResource(R.drawable.ic_tab_capture),
                     contentDescription = stringResource(R.string.tab_capture),
+                    tint = MaterialTheme.colorScheme.onPrimary,
                 )
             }
         }

@@ -173,10 +173,15 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
                                 modifier = Modifier.size(28.dp),
                             )
                         }
-                        // Brand on tab screens; the document's own
-                        // title when reading.
+                        // Current page on tab screens (there is no
+                        // navigation bar left to label it); the
+                        // document's own title when reading.
                         Text(
-                            text = docTitle ?: "mem2",
+                            text = docTitle ?: when (state.tab) {
+                                Tab.Search -> stringResource(R.string.tab_search)
+                                Tab.Capture -> stringResource(R.string.tab_capture)
+                                Tab.Settings -> stringResource(R.string.tab_settings)
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
