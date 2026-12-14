@@ -181,7 +181,14 @@ fun SearchScreen(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
             label = { Text(stringResource(R.string.search_label)) },
-            placeholder = { Text(stringResource(R.string.search_placeholder)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.search_placeholder),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             leadingIcon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_tab_search),
