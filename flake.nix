@@ -151,6 +151,25 @@
         ];
       };
 
+      # The nixpkgs cargo hook forces system libraries in configure
+      # (AWS_LC_SYS_USE_SYSTEM=1, ZSTD_SYS_USE_PKG_CONFIG=1,
+      # LIBSQLITE3_SYS_USE_PKG_CONFIG=1), but this workspace builds the
+      # bundled/vendored sources everywhere (rusqlite's `bundled` feature,
+      # zstd-sys's vendored copy, aws-lc-sys's cc builder) and the hook's
+      # system probing fails in the sandbox. Restore the source builds.
+      rustSandboxPreBuild = ''
+        unset AWS_LC_SYS_USE_SYSTEM
+        unset ZSTD_SYS_USE_PKG_CONFIG
+        unset LIBSQLITE3_SYS_USE_PKG_CONFIG
+      '';
+
+      # reqwest 0.13's rustls backend verifies through the platform
+      # verifier, which finds no CA store in the sandbox; the OIDC
+      # client's construction fails the checkPhase without one.
+      rustSandboxSslCert = ''
+        export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+      '';
+
       mem2 = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2";
         version = "0.2.2";
@@ -173,21 +192,7 @@
           "-p"
           "mem2"
         ];
-        # The nixpkgs cargo hook forces system libraries in configure
-        # (AWS_LC_SYS_USE_SYSTEM=1, ZSTD_SYS_USE_PKG_CONFIG=1,
-        # LIBSQLITE3_SYS_USE_PKG_CONFIG=1), but this workspace builds the
-        # bundled/vendored sources everywhere (rusqlite's `bundled` feature,
-        # zstd-sys's vendored copy, aws-lc-sys's cc builder) and the hook's
-        # system probing fails in the sandbox. Restore the source builds.
-        preBuild = ''
-          unset AWS_LC_SYS_USE_SYSTEM
-          unset ZSTD_SYS_USE_PKG_CONFIG
-          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
-          # reqwest 0.13's rustls backend verifies through the platform
-          # verifier, which finds no CA store in the sandbox; the OIDC
-          # client's construction fails the checkPhase without one.
-          export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-        '';
+        preBuild = rustSandboxPreBuild + rustSandboxSslCert;
         # Tests are offline by construction (temporary SQLite files, a fake
         # embedder); tests/e2e.rs only reaches a real endpoint when
         # MEM2_E2E_EMBEDDINGS=1 is set explicitly.
@@ -215,13 +220,7 @@
           "-p"
           "mem2-collect"
         ];
-        # Same sandbox library fixups as the `mem2` derivation (see there).
-        preBuild = ''
-          unset AWS_LC_SYS_USE_SYSTEM
-          unset ZSTD_SYS_USE_PKG_CONFIG
-          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
-          export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-        '';
+        preBuild = rustSandboxPreBuild + rustSandboxSslCert;
         doCheck = true;
         meta = with lib; {
           description = "mem2-collect: user-hosted collector daemon for mem2 (files, mail and feeds)";
@@ -284,25 +283,13 @@
         '';
       });
 
-      # Rust workspace source for the GUI build (the whole workspace is
-      # present because Cargo resolves every member, but only
-      # mem2-collect-gui is installed below).
-      guiSource = lib.fileset.toSource {
-        root = ./.;
-        fileset = lib.fileset.unions [
-          ./Cargo.toml
-          ./Cargo.lock
-          ./server
-          ./urlcanon
-          ./collector
-          ./collector-gui/src-tauri
-        ];
-      };
-
       collectorGui = pkgs.rustPlatform.buildRustPackage {
         pname = "mem2-collect-gui";
         version = "0.2.2";
-        src = guiSource;
+        # Same workspace source as the server (see `source`): Cargo
+        # resolves every member, but only mem2-collect-gui is
+        # installed below.
+        src = source;
         postPatch = ''
           mkdir -p collector-gui
           cp -r ${guiWeb} collector-gui/dist
@@ -320,12 +307,7 @@
         # at the Vite dev server (http://localhost:1420 — the white
         # "Could not connect to localhost" screen in plain cargo builds).
         buildFeatures = [ "custom-protocol" ];
-        # Same sandbox library fixups as the `mem2` derivation (see there).
-        preBuild = ''
-          unset AWS_LC_SYS_USE_SYSTEM
-          unset ZSTD_SYS_USE_PKG_CONFIG
-          unset LIBSQLITE3_SYS_USE_PKG_CONFIG
-        '';
+        preBuild = rustSandboxPreBuild;
         doCheck = false;
         nativeBuildInputs = [
           pkgs.pkg-config
@@ -426,6 +408,31 @@
           services.mem2-collect.package =
             lib.mkDefault
               self.packages.${pkgs.stdenv.hostPlatform.system}.mem2-collect;
+          services.mem2-collect-gui.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.mem2-collect-gui;
+        };
+
+      # The home-manager modules, plus this flake's packages as the
+      # defaults (mkDefault: an explicit `package =` still wins).
+      # Importing nix/home-module.nix directly (plain home-manager,
+      # no flake) leaves the package options without defaults, as
+      # documented there.
+      homeModules.default =
+        {
+          lib,
+          pkgs,
+          ...
+        }:
+        {
+          imports = [ ./nix/home-module.nix ];
+          services.mem2.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.mem2;
+          services.mem2-collect.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.mem2-collect;
+          services.mem2-collect-gui.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.mem2-collect-gui;
         };
 
       devShells.${system}.default = pkgs.mkShell {

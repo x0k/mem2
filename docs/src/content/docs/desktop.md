@@ -202,6 +202,63 @@ Other secrets — mailbox passwords, YouTube and speech-to-text keys —
 are referenced by environment-variable *name*, and the app only sees
 variables present when it was launched.
 
+### Declarative config with Nix
+
+On NixOS or with home-manager the collector config can be managed
+declaratively instead of through the GUI, with the same `config`
+attribute set the headless daemon service takes. The flake's
+home-manager module deploys the generated `mem2-collect.yaml` to
+`~/.config/mem2-collect/` and launches the GUI pinned to it with
+`--read-only-config` (plus `--disable-automatic-updates`, the right
+default for a Nix-managed install):
+
+```nix
+imports = [ inputs.mem2.homeModules.default ];
+
+services.mem2-collect-gui = {
+  enable = true;
+  quitOnClose = true; # optional: no tray, closing the window quits
+  apiKeyFile = "/run/agenix/mem2-api-key"; # exported as MEM2_API_KEY at launch
+  extraPackages = [ pkgs.yt-dlp pkgs.ffmpeg ]; # for tools.commands templates
+  config = {
+    server.url = "https://mem2.example.com";
+    server.token_env = "MEM2_API_KEY";
+    sources = [
+      {
+        name = "inbox";
+        type = "folder";
+        path = "/home/you/inbox";
+        rules = [ { path_glob = "*"; } ];
+      }
+    ];
+  };
+};
+```
+
+With `config` (or `configFile`) set, the Collect page shows the
+read-only banner and every config editor is disabled — change
+sources, tools or the server URL in the Nix expression and rebuild.
+The collector state file defaults to next to the deployed config.
+Without either option no config is deployed and the first-launch
+dialog works as usual.
+
+On NixOS without home-manager, `services.mem2-collect-gui` in the
+flake's NixOS module is the same option set writing the same
+wrapper into `environment.systemPackages`, with the state file
+defaulting to `~/.local/state/mem2-collect/` for the invoking user.
+`homeModules.default` also provides `services.mem2` and
+`services.mem2-collect` as systemd *user* services — the server and
+the headless daemon with the same declarative `config` options as
+their NixOS counterparts. Do not run the daemon and the GUI's
+embedded collector against the same config: they are alternatives.
+
+Without any module system, the launch flags do the same job by
+hand: write the YAML wherever you like, then launch with
+`mem2-collect-gui --read-only-config --disable-automatic-updates`
+(`MEM2_COLLECT_CONFIG` selects the file, `MEM2_API_KEY` the key;
+copy the desktop entry to `~/.local/share/applications/` and add
+the flags to its `Exec=` line to bake them into launches).
+
 ## Headless instead?
 
 The `mem2-collect` daemon is unchanged and remains the way to run the
