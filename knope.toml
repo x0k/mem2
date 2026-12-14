@@ -33,6 +33,10 @@ versioned_files = [
   { path = "flake.nix", regex = 'version = "(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"' },
 ]
 changelog = "CHANGELOG.md"
+# Change types for changeset authors: `backend` for backend, auth and
+# migration changes, `config` for configuration changes, and `major` for
+# breaking changes. Each custom type gets its own heading above; `major`
+# renders under Breaking Changes.
 extra_changelog_sections = [
   { name = "Configuration and environment", types = ["config"] },
   { name = "Backend, auth and migrations", types = ["backend"] },
