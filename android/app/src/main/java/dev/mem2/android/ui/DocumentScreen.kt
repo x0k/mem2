@@ -11,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -34,10 +33,6 @@ fun DocumentScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        TextButton(onClick = viewModel::closeDocument) {
-            Text(stringResource(R.string.doc_back))
-        }
-
         Text(
             text = doc.title?.takeIf { it.isNotBlank() }
                 ?: doc.domain?.takeIf { it.isNotBlank() }

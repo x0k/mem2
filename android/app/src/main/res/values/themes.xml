@@ -3,8 +3,8 @@
     <!-- Compose owns the in-app palette; the platform theme only needs
          a window background that matches the first frame. -->
     <style name="Theme.Mem2" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FAF9F6</item>
-        <item name="android:statusBarColor">#FAF9F6</item>
-        <item name="android:navigationBarColor">#FAF9F6</item>
+        <item name="android:windowBackground">#F4F4F6</item>
+        <item name="android:statusBarColor">#F4F4F6</item>
+        <item name="android:navigationBarColor">#F4F4F6</item>
     </style>
 </resources>

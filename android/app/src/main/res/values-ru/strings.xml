@@ -10,6 +10,7 @@
     <string name="tab_settings">Настройки</string>
 
     <string name="search_label">Поиск по памяти</string>
+    <string name="search_clear">Очистить поиск</string>
     <string name="search_placeholder">Полузабытая фраза, имя, цитата…</string>
     <string name="mode_hybrid">Гибридный</string>
     <string name="mode_text">По ключевым словам</string>

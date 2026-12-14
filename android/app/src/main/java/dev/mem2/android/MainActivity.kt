@@ -11,9 +11,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,9 +36,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.mem2.android.data.extractFirstUrl
 import dev.mem2.android.ui.CaptureScreen
@@ -139,9 +146,51 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
         viewModel.closeDocument()
     }
 
+    val docTitle = state.selectedDoc?.let { doc ->
+        doc.title?.takeIf { it.isNotBlank() }
+            ?: doc.domain?.takeIf { it.isNotBlank() }
+            ?: doc.url?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.untitled)
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("mem2") })
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        if (state.selectedDoc == null) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        Text(
+                            text = docTitle ?: when (state.tab) {
+                                Tab.Search -> stringResource(R.string.tab_search)
+                                Tab.Capture -> stringResource(R.string.tab_capture)
+                                Tab.Settings -> stringResource(R.string.tab_settings)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    if (state.selectedDoc != null) {
+                        IconButton(onClick = viewModel::closeDocument) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_arrow_back),
+                                contentDescription = stringResource(R.string.doc_back),
+                            )
+                        }
+                    }
+                },
+            )
         },
         bottomBar = {
             NavigationBar {
@@ -218,13 +267,45 @@ private fun Mem2Theme(content: @Composable () -> Unit) {
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
 
-        dark -> darkColorScheme(primary = Color(0xFF5EEAD4), secondary = Color(0xFF99F6E4))
+        // Pre-dynamic fallback schemes mirror the shared web palette
+        // (ui/src/lib/tokens.css) instead of an unrelated teal, so the
+        // app looks like the same product on older Android versions.
+        dark -> darkColorScheme(
+            primary = Color(0xFF7FB4FF),
+            onPrimary = Color(0xFF101014),
+            secondary = Color(0xFF9A9AA8),
+            onSecondary = Color(0xFF101014),
+            secondaryContainer = Color(0xFF243650),
+            onSecondaryContainer = Color(0xFFE6E6EC),
+            background = Color(0xFF101014),
+            onBackground = Color(0xFFE6E6EC),
+            surface = Color(0xFF17171D),
+            onSurface = Color(0xFFE6E6EC),
+            surfaceVariant = Color(0xFF1D1D26),
+            onSurfaceVariant = Color(0xFF9A9AA8),
+            outline = Color(0xFF26262F),
+            outlineVariant = Color(0xFF26262F),
+            error = Color(0xFFFF9A9A),
+            onError = Color(0xFF101014),
+        )
+
         else -> lightColorScheme(
-            primary = Color(0xFF0F766E),
+            primary = Color(0xFF1C63D8),
             onPrimary = Color.White,
-            secondary = Color(0xFF115E59),
-            secondaryContainer = Color(0xFFCCFBF1),
-            onSecondaryContainer = Color(0xFF134E4A),
+            secondary = Color(0xFF5D5D6E),
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFFD9E6FD),
+            onSecondaryContainer = Color(0xFF17171D),
+            background = Color(0xFFF4F4F6),
+            onBackground = Color(0xFF17171D),
+            surface = Color.White,
+            onSurface = Color(0xFF17171D),
+            surfaceVariant = Color(0xFFE9E9EF),
+            onSurfaceVariant = Color(0xFF5D5D6E),
+            outline = Color(0xFFD6D6DF),
+            outlineVariant = Color(0xFFD6D6DF),
+            error = Color(0xFFBB1D1D),
+            onError = Color.White,
         )
     }
     MaterialTheme(colorScheme = scheme, content = content)

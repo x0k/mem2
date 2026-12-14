@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark counterpart of values/themes.xml: keeps the first frame
+         (and system bars before edge-to-edge takes over) on the brand
+         canvas colour instead of flashing the light background. -->
+    <style name="Theme.Mem2" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101014</item>
+        <item name="android:statusBarColor">#101014</item>
+        <item name="android:navigationBarColor">#101014</item>
+    </style>
+</resources>

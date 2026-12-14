@@ -5,15 +5,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -22,13 +28,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import dev.mem2.android.R
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.mem2.android.R
 import dev.mem2.android.data.DocSummary
 import dev.mem2.android.data.Hit
 
@@ -38,6 +46,11 @@ private val MODES = listOf(
     "semantic" to R.string.mode_semantic,
 )
 
+/**
+ * Search is docked at the bottom, above the tab bar, like the omnibox
+ * in mobile browsers: results fill the space above it, and the IME
+ * pushes the field up instead of covering the newest results.
+ */
 @Composable
 fun SearchScreen(
     state: UiState,
@@ -45,91 +58,54 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = viewModel::onQueryChange,
-            label = { Text(stringResource(R.string.search_label)) },
-            placeholder = { Text(stringResource(R.string.search_placeholder)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = { keyboard?.hide() },
-            ),
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-        )
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(vertical = 8.dp),
-        ) {
-            MODES.forEach { (value, label) ->
-                FilterChip(
-                    selected = state.mode == value,
-                    onClick = { viewModel.setMode(value) },
-                    label = { Text(stringResource(label)) },
-                )
-            }
-        }
-
-        SourceTypeChips(
-            selected = state.sourceFilter,
-            onSelect = viewModel::setSourceFilter,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
-
-        if (!state.settings.configured) {
-            Column(
-                modifier = Modifier.padding(vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.search_connect_prompt),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Button(onClick = { viewModel.selectTab(Tab.Settings) }) {
-                    Text(stringResource(R.string.search_open_settings))
-                }
-            }
-            return@Column
-        }
-
-        if (state.degraded) {
-            Text(
-                text = buildString {
-                    append(stringResource(R.string.search_degraded))
-                    state.notes.forEach { note ->
-                        append("\n"); append(note)
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+            .imePadding(),
+    ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                !state.settings.configured -> Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_tab_search),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.search_connect_prompt),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(onClick = { viewModel.selectTab(Tab.Settings) }) {
+                        Text(stringResource(R.string.search_open_settings))
+                    }
+                }
+
                 state.loadingResults && state.hits.isEmpty() && state.latest.isEmpty() ->
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
 
                 state.showingLatest && state.latest.isEmpty() && state.query.isBlank() ->
-                    Text(
+                    EmptyState(
                         text = stringResource(R.string.search_empty_latest),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        modifier = Modifier.align(Alignment.Center),
                     )
 
                 state.query.isNotBlank() && !state.showingLatest && state.hits.isEmpty() ->
-                    Text(
+                    EmptyState(
                         text = stringResource(R.string.search_no_matches, state.query),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        modifier = Modifier.align(Alignment.Center),
                     )
 
                 state.showingLatest -> LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(top = 12.dp),
                 ) {
                     items(state.latest, key = { it.id }) { doc ->
                         DocCard(doc) { viewModel.openDocument(doc.id) }
@@ -147,7 +123,7 @@ fun SearchScreen(
 
                 else -> LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(top = 12.dp),
                 ) {
                     items(state.hits, key = { it.document_id }) { hit ->
                         HitCard(hit) { viewModel.openDocument(hit.document_id) }
@@ -167,6 +143,91 @@ fun SearchScreen(
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             }
         }
+
+        if (state.settings.configured && state.degraded) {
+            Text(
+                text = buildString {
+                    append(stringResource(R.string.search_degraded))
+                    state.notes.forEach { note ->
+                        append("\n"); append(note)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+        ) {
+            MODES.forEach { (value, label) ->
+                FilterChip(
+                    selected = state.mode == value,
+                    onClick = { viewModel.setMode(value) },
+                    label = { Text(stringResource(label)) },
+                )
+            }
+        }
+
+        SourceTypeChips(
+            selected = state.sourceFilter,
+            onSelect = viewModel::setSourceFilter,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+
+        OutlinedTextField(
+            value = state.query,
+            onValueChange = viewModel::onQueryChange,
+            label = { Text(stringResource(R.string.search_label)) },
+            placeholder = { Text(stringResource(R.string.search_placeholder)) },
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_tab_search),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            trailingIcon = {
+                if (state.query.isNotBlank()) {
+                    IconButton(onClick = { viewModel.onQueryChange("") }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close),
+                            contentDescription = stringResource(R.string.search_clear),
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { keyboard?.hide() },
+            ),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun EmptyState(text: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_tab_search),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.size(44.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
