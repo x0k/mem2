@@ -169,12 +169,12 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
                                 modifier = Modifier.size(28.dp),
                             )
                         }
+                        // Brand on tab screens (the navigation bar
+                        // already labels the current tab — repeating
+                        // it here would just duplicate it); the
+                        // document's own title when reading.
                         Text(
-                            text = docTitle ?: when (state.tab) {
-                                Tab.Search -> stringResource(R.string.tab_search)
-                                Tab.Capture -> stringResource(R.string.tab_capture)
-                                Tab.Settings -> stringResource(R.string.tab_settings)
-                            },
+                            text = docTitle ?: "mem2",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
