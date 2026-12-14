@@ -181,79 +181,77 @@
   {#if discoverError}
     <Alert variant="error" class="mt-3">{discoverError}</Alert>
   {/if}
-  {#if trimmed}
-    {#if discoverResponse}
-      <div class="mt-3 space-y-3">
-        {#each discoverResponse.results as result, index (`${result.url ?? ""}-${index}`)}
-          {@const url = result.url ?? ""}
-          <article class="border-line bg-panel-2/50 flex gap-3 rounded-lg border p-3">
-            <span
-              role="img"
-              aria-label="web"
-              title="web"
-              class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
-            >
-              <SourceIcon class="size-4" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <h3 class="text-base leading-snug font-semibold break-words">
-                {#if url}
-                  <a href={url} rel="external noreferrer noopener" target="_blank">
-                    <Highlight text={result.title || url} query={trimmed} />
-                  </a>
-                {:else}
-                  <Highlight text={result.title || labels.untitledResult} query={trimmed} />
-                {/if}
-              </h3>
-              <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
-                <Highlight text={(result.content || "").slice(0, 600)} query={trimmed} />
-              </p>
-              <!-- Footer mirrors MemoryCard's: chips left, actions right. Always
+  {#if trimmed && discoverResponse}
+    <div class="mt-3 space-y-3">
+      {#each discoverResponse.results as result (result)}
+        {@const url = result.url ?? ""}
+        <article class="border-line bg-panel-2/50 flex gap-3 rounded-lg border p-3">
+          <span
+            role="img"
+            aria-label="web"
+            title="web"
+            class="text-muted border-line bg-panel mt-0.5 grid size-9 shrink-0 place-items-center rounded-md border"
+          >
+            <SourceIcon class="size-4" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <h3 class="text-base leading-snug font-semibold break-words">
+              {#if url}
+                <a href={url} rel="external noreferrer noopener" target="_blank">
+                  <Highlight text={result.title || url} query={trimmed} />
+                </a>
+              {:else}
+                <Highlight text={result.title || labels.untitledResult} query={trimmed} />
+              {/if}
+            </h3>
+            <p class="mt-2 text-sm leading-6 break-words whitespace-pre-wrap">
+              <Highlight text={(result.content || "").slice(0, 600)} query={trimmed} />
+            </p>
+            <!-- Footer mirrors MemoryCard's: chips left, actions right. Always
                    rendered (Capture is always there); only the score Badge is conditional. -->
-              <div class="border-line/60 mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5">
-                {#if result.score !== null && result.score !== undefined}
-                  <Badge title={labels.relevanceScoreTitle}
-                    >{labels.score(result.score.toFixed(3))}</Badge
-                  >
+            <div class="border-line/60 mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5">
+              {#if result.score !== null && result.score !== undefined}
+                <Badge title={labels.relevanceScoreTitle}
+                  >{labels.score(result.score.toFixed(3))}</Badge
+                >
+              {/if}
+              <span class="ml-auto flex items-center gap-2">
+                {#if captureStates[url]}
+                  <span class={captureStates[url].error ? "text-err text-sm" : "text-ok text-sm"}>
+                    {captureStates[url].text}
+                  </span>
                 {/if}
-                <span class="ml-auto flex items-center gap-2">
-                  {#if captureStates[url]}
-                    <span class={captureStates[url].error ? "text-err text-sm" : "text-ok text-sm"}>
-                      {captureStates[url].text}
-                    </span>
-                  {/if}
-                  <Button
-                    size="sm"
-                    disabled={capturing[url] ?? false}
-                    onclick={() => void captureDiscovered(result)}
-                  >
-                    {capturing[url] ? labels.capturing : labels.capture}
-                  </Button>
-                </span>
-              </div>
+                <Button
+                  size="sm"
+                  disabled={capturing[url] ?? false}
+                  onclick={() => void captureDiscovered(result)}
+                >
+                  {capturing[url] ? labels.capturing : labels.capture}
+                </Button>
+              </span>
             </div>
-            {#if url}
-              <a
-                href={url}
-                rel="external noreferrer noopener"
-                target="_blank"
-                title={labels.openOriginal}
-                aria-label={labels.openOriginal}
-                class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
-              >
-                <ExternalLink aria-hidden="true" class="h-4 w-4" />
-              </a>
-            {/if}
-          </article>
-        {/each}
-        {#if discoverResponse.results.length === 0 && !discovering}
-          <p class="text-muted text-sm">{labels.noResults}</p>
-        {/if}
-      </div>
-    {:else if discovering}
-      <p class="sr-only" aria-live="polite">{labels.searchingWeb}</p>
-    {:else if !discoverError}
-      <p class="text-muted mt-3 text-sm">{labels.noResults}</p>
-    {/if}
+          </div>
+          {#if url}
+            <a
+              href={url}
+              rel="external noreferrer noopener"
+              target="_blank"
+              title={labels.openOriginal}
+              aria-label={labels.openOriginal}
+              class="text-muted hover:text-accent hover:bg-panel-2 relative z-10 self-start rounded-md p-1.5 transition-colors hover:no-underline"
+            >
+              <ExternalLink aria-hidden="true" class="h-4 w-4" />
+            </a>
+          {/if}
+        </article>
+      {/each}
+      {#if discoverResponse.results.length === 0 && !discovering}
+        <p class="text-muted text-sm">{labels.noResults}</p>
+      {/if}
+    </div>
+  {:else if trimmed && discovering}
+    <p class="sr-only" aria-live="polite">{labels.searchingWeb}</p>
+  {:else if trimmed && !discoverError}
+    <p class="text-muted mt-3 text-sm">{labels.noResults}</p>
   {/if}
 </section>
