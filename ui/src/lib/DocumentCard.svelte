@@ -171,7 +171,7 @@
 
 <article
   class={[
-    "card-sm focus-within:border-accent/60 focus-within:outline-accent relative flex gap-3 focus-within:outline-2 focus-within:outline-offset-2",
+    "border-line bg-panel-2/50 focus-within:border-accent/60 focus-within:outline-accent relative flex gap-3 rounded-lg border p-3 focus-within:outline-2 focus-within:outline-offset-2",
     selectionMode && selected && "border-accent bg-accent-soft/40",
     onToggleSelect && "cursor-pointer",
   ]}

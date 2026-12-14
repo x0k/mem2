@@ -44,7 +44,10 @@ three modes as the web app — **Best match** (hybrid), **Exact words**,
 and **By meaning** — plus filters by type, domain, captured dates, and
 the automatic category chips (clicking a chip on a result applies it as
 a filter). With an empty query it lists your latest memories instead.
-`Ctrl+K` (`⌘K` on macOS) focuses search from anywhere in the app. See
+With an AI provider configured, the **Web results** toggle beside the
+search modes also searches the web (below the cards or in two columns),
+and capturing a web result saves it like any other memory. `Ctrl+K`
+(`⌘K` on macOS) focuses search from anywhere in the app. See
 [Searching](/searching/) for how the modes differ.
 
 Opening a result shows the saved text (or summary), word and embedding

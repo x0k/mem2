@@ -523,6 +523,7 @@ pub fn run() {
             commands::stop_daemon,
             commands::daemon_status,
             commands::client_search,
+            commands::client_discover,
             commands::client_list_documents,
             commands::client_list_categories,
             commands::client_get_document,

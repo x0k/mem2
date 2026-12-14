@@ -43,6 +43,75 @@ export type ApiKey = {
 };
 
 /**
+ * The `query` selection of a bulk operation: the search text and mode plus
+ * the same filter fields `/search` and `/documents` accept. With an empty
+ * `q` the filters alone select (the filtered latest list, no text search).
+ */
+export type BulkQuery = FilterQuery & {
+  /**
+   * `text`, `semantic` or `hybrid` (default); only consulted when `q` is
+   * non-empty. Aliases `fts`/`full` and `vector`/`nn` are also accepted.
+   */
+  mode?: string | null;
+  /**
+   * Search text. Empty selects by the filter fields alone.
+   */
+  q?: string;
+};
+
+/**
+ * Body of `POST /api/v1/documents/bulk` — the one endpoint for bulk
+ * document operations. `operation` names what to do (currently only
+ * `"delete"`); future bulk operations add an operation value here rather
+ * than a new route per verb. Every operation shares the selection fields:
+ * exactly one of `ids` (an explicit list) or `query` (resolved server-side
+ * — every hit of that search, or every document of that filtered listing,
+ * covering results the client never paged in). Counting a selection needs no
+ * operation of its own: `/search` and the document list both return the
+ * matching `total`.
+ */
+export type BulkRequest = {
+  /**
+   * Document ids matched by `query` but individually deselected; they
+   * are kept. Only valid with `query` (at most 10000 entries).
+   */
+  exclude_ids?: Array<string>;
+  /**
+   * Document ids to apply the operation to (at most 1000 for `delete`;
+   * duplicates are collapsed). Mutually exclusive with `query`.
+   */
+  ids?: Array<string>;
+  /**
+   * The operation to apply to the selection: `"delete"` today. Unknown
+   * operations are rejected with 400.
+   */
+  operation?: string;
+  query?: BulkQuery | null;
+};
+
+export type BulkResponse = {
+  /**
+   * `delete` only: how many of the selected documents existed and were
+   * deleted. Absent for operations it does not apply.
+   */
+  deleted?: number | null;
+  /**
+   * Documents selected for the operation, after de-duplication (and, for
+   * a query selection, after exclusions): how many the call applied to.
+   */
+  matched: number;
+  /**
+   * `delete` only: selected ids with no such document. Absent for
+   * operations it does not apply.
+   */
+  missing?: number | null;
+  /**
+   * The operation that was applied (echoed from the request).
+   */
+  operation: string;
+};
+
+/**
  * What a capture request carries, after validation.
  */
 export type CaptureInput = {
@@ -234,7 +303,7 @@ export type DeletedResponse = {
 };
 
 /**
- * `POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.
+ * `POST /api/v1/discover` body. `max_results` defaults to 5 and caps at 20.
  */
 export type DiscoverRequest = {
   max_results?: number | null;
@@ -449,6 +518,13 @@ export type ListDocumentsResponse = {
   documents: Array<Doc>;
   limit: number;
   offset: number;
+  /**
+   * Documents matching the filters, before paging — the same `total`
+   * `/search` reports for a query, so a filtered listing can number
+   * its full result set (e.g. a select-all confirmation) from the
+   * pages it already fetched.
+   */
+  total: number;
 };
 
 export type ListKeysResponse = {
@@ -847,51 +923,6 @@ export type ResetDeferredReviewsResponses = {
 export type ResetDeferredReviewsResponse =
   ResetDeferredReviewsResponses[keyof ResetDeferredReviewsResponses];
 
-export type DiscoverRouteData = {
-  body: DiscoverRequest;
-  path?: never;
-  query?: never;
-  url: "/api/internal/discover";
-};
-
-export type DiscoverRouteErrors = {
-  /**
-   * Empty query or invalid body
-   */
-  400: ApiErrorBody;
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Session request without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-  /**
-   * The search endpoint failed or returned an unreadable response
-   */
-  502: ApiErrorBody;
-  /**
-   * No `OPENAI_API_KEY` configured, so discovery is disabled
-   */
-  503: ApiErrorBody;
-  /**
-   * The search endpoint timed out
-   */
-  504: ApiErrorBody;
-};
-
-export type DiscoverRouteError = DiscoverRouteErrors[keyof DiscoverRouteErrors];
-
-export type DiscoverRouteResponses = {
-  /**
-   * Web results from the configured search endpoint; nothing is stored
-   */
-  200: DiscoverResponse;
-};
-
-export type DiscoverRouteResponse = DiscoverRouteResponses[keyof DiscoverRouteResponses];
-
 export type CreateDocumentInternalData = {
   /**
    * Like the public create, plus server-side derivation: a prose capture with a URL but no `external_id` is keyed by the canonical URL
@@ -1187,6 +1218,51 @@ export type DecideRouteResponses = {
 
 export type DecideRouteResponse = DecideRouteResponses[keyof DecideRouteResponses];
 
+export type DiscoverRouteData = {
+  body: DiscoverRequest;
+  path?: never;
+  query?: never;
+  url: "/api/v1/discover";
+};
+
+export type DiscoverRouteErrors = {
+  /**
+   * Empty query or invalid body
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Session request without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+  /**
+   * The search endpoint failed or returned an unreadable response
+   */
+  502: ApiErrorBody;
+  /**
+   * No `OPENAI_API_KEY` configured, so discovery is disabled
+   */
+  503: ApiErrorBody;
+  /**
+   * The search endpoint timed out
+   */
+  504: ApiErrorBody;
+};
+
+export type DiscoverRouteError = DiscoverRouteErrors[keyof DiscoverRouteErrors];
+
+export type DiscoverRouteResponses = {
+  /**
+   * Web results from the configured search endpoint; nothing is stored
+   */
+  200: DiscoverResponse;
+};
+
+export type DiscoverRouteResponse = DiscoverRouteResponses[keyof DiscoverRouteResponses];
+
 export type DeleteAllDocumentsData = {
   body?: never;
   path?: never;
@@ -1280,7 +1356,7 @@ export type ListDocumentsError = ListDocumentsErrors[keyof ListDocumentsErrors];
 
 export type ListDocumentsResponses = {
   /**
-   * Newest first, with `limit`/`offset` echoed as applied
+   * Newest first, with the filtered `total` before paging and `limit`/`offset` echoed as applied
    */
   200: ListDocumentsResponse;
 };
@@ -1340,6 +1416,43 @@ export type CreateDocumentResponses = {
 };
 
 export type CreateDocumentResponse = CreateDocumentResponses[keyof CreateDocumentResponses];
+
+export type BulkDocumentsData = {
+  body: BulkRequest;
+  path?: never;
+  query?: never;
+  url: "/api/v1/documents/bulk";
+};
+
+export type BulkDocumentsErrors = {
+  /**
+   * Unknown operation, both or neither of ids/query, empty or oversized ids, query-only fields without a query, invalid query/mode/filter, or too many exclude_ids
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Session request without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+  /**
+   * Semantic query but the embedding endpoint is unavailable
+   */
+  503: ApiErrorBody;
+};
+
+export type BulkDocumentsError = BulkDocumentsErrors[keyof BulkDocumentsErrors];
+
+export type BulkDocumentsResponses = {
+  /**
+   * Operation counts (matched, plus operation-specific results)
+   */
+  200: BulkResponse;
+};
+
+export type BulkDocumentsResponse = BulkDocumentsResponses[keyof BulkDocumentsResponses];
 
 export type DeleteDocumentData = {
   body?: never;

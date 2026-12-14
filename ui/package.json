@@ -90,6 +90,7 @@
   "devDependencies": {
     "@iconify-json/lucide": "catalog:",
     "@sveltejs/package": "^3.0.3",
+    "@tailwindcss/vite": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@xyflow/svelte": "catalog:",
     "playwright": "catalog:",

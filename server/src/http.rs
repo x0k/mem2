@@ -477,22 +477,21 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
 
     // Internal is session-only as a whole: the browser-session sub-routers
     // plus the deriving create and the SPA-only routes no standalone client
-    // calls (consolidation read, discover — a bearer key must neither spend
-    // the owner's upstream search quota nor derive identities). The session
+    // calls (consolidation read — a bearer key must neither derive
+    // identities nor manage keys or the retention graph). The session
     // bootstrap route itself lives in the `open` router below and stays
     // self-authenticating, since it is what creates the session. Reads and
     // creates the GUI/Android/extension/collector/scripts make stay on
     // public v1, where they canonicalise client-side via `urlcanon`.
+    // Discover is public v1 too (next to `decide`): the desktop GUI runs
+    // web search beside memory search, so a bearer key may spend upstream
+    // search quota there — the one internal route that crossed over.
     let internal = Router::new()
         .route(
             "/api/internal/documents",
             axum::routing::post(create_document_internal::<E>),
         )
         .route("/api/internal/consolidation", get(get_consolidation::<E>))
-        .route(
-            "/api/internal/discover",
-            axum::routing::post(discover_route::<E>),
-        )
         .merge(consolidation_write)
         .merge(keys)
         .route_layer(axum::middleware::from_fn(require_session));
@@ -504,6 +503,7 @@ pub fn router<E: EmbedSource>(state: AppState<E>) -> Router {
             get(search_get::<E>).post(search_post::<E>),
         )
         .route("/api/v1/decide", axum::routing::post(decide_route::<E>))
+        .route("/api/v1/discover", axum::routing::post(discover_route::<E>))
         .route("/api/v1/categories", get(list_categories::<E>))
         .route(
             "/api/v1/documents",
@@ -726,8 +726,8 @@ async fn require_auth<E: EmbedSource>(
 
 /// Rejects every internal route that is not authenticated by a browser
 /// session, so a leaked API key cannot mint keys, rewrite the retention
-/// graph, spend upstream search quota, or derive identities. Key management
-/// is the sharpest instance: a key must never mint another key.
+/// graph, or derive identities. Key management is the sharpest instance:
+/// a key must never mint another key.
 async fn require_session(req: Request, next: Next) -> Response {
     if req.extensions().get::<AuthKind>() == Some(&AuthKind::Session) {
         next.run(req).await
@@ -1418,7 +1418,7 @@ fn search_failure(err: anyhow::Error) -> ApiError {
     }
 }
 
-/// `POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.
+/// `POST /api/v1/discover` body. `max_results` defaults to 5 and caps at 20.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 struct DiscoverRequest {
     #[serde(default)]
@@ -1428,16 +1428,19 @@ struct DiscoverRequest {
     max_results: Option<u32>,
 }
 
-/// `POST /api/internal/discover` — proxy one web-search call, persist nothing.
+/// `POST /api/v1/discover` — proxy one web-search call, persist nothing.
 ///
 /// The upstream is not keyed by document, so there is no cache and no write. The
 /// query and the result text deliberately never reach `tracing`: the request line
 /// (POST body) is not logged, and the failure mapper only reports the status.
+/// Public like `decide`: standalone clients (the desktop GUI above all) run web
+/// search beside memory search with a bearer credential, so an API key may
+/// spend upstream search quota here.
 #[utoipa::path(
     post,
-    path = "/api/internal/discover",
+    path = "/api/v1/discover",
     tag = "discovery",
-    security(("sessionCookie" = [], "csrfToken" = [])),
+    security(("bearerAuth" = []), ("sessionCookie" = [], "csrfToken" = [])),
     request_body = DiscoverRequest,
     responses(
         (status = 200, description = "Web results from the configured search endpoint; nothing is stored", body = crate::discover::DiscoverResponse),
@@ -2502,7 +2505,7 @@ mod tests {
         let app = router(state(config(&[]), Deterministic::ok()));
         for (method, path) in [
             ("GET", "/api/v1/search?q=anything"),
-            ("POST", "/api/internal/discover"),
+            ("POST", "/api/v1/discover"),
             ("POST", "/api/v1/decide"),
             ("GET", "/api/v1/documents"),
             ("GET", "/api/v1/categories"),
@@ -4183,7 +4186,7 @@ mod tests {
     }
 
     /// Search source that answers with one fixed result, or fails, so the
-    /// `/api/internal/discover` route can be exercised without a network.
+    /// `/api/v1/discover` route can be exercised without a network.
     #[derive(Clone)]
     struct FakeSearch {
         fail: bool,
@@ -4271,16 +4274,12 @@ mod tests {
     async fn discover_proxies_results_and_never_writes() {
         let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
         let app = router(discover_state(cfg, false));
-        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
 
         let resp = call(
             &app,
-            with_session(
-                "POST",
-                "/api/internal/discover",
-                &cookie,
-                &csrf,
-                Some(r#"{"query":"  brushless motors  ","max_results":3}"#.to_string()),
+            post_json(
+                "/api/v1/discover",
+                r#"{"query":"  brushless motors  ","max_results":3}"#,
             ),
         )
         .await;
@@ -4302,48 +4301,20 @@ mod tests {
     async fn discover_rejects_bad_input_and_maps_upstream_failure() {
         let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
         let app = router(discover_state(cfg.clone(), false));
-        let (cookie, csrf) = session_for_token(&app, TOKEN).await;
 
-        let empty = call(
-            &app,
-            with_session(
-                "POST",
-                "/api/internal/discover",
-                &cookie,
-                &csrf,
-                Some(r#"{"query":"   "}"#.to_string()),
-            ),
-        )
-        .await;
+        let empty = call(&app, post_json("/api/v1/discover", r#"{"query":"   "}"#)).await;
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_of(empty).await["error"], "bad_request");
 
         let too_many = call(
             &app,
-            with_session(
-                "POST",
-                "/api/internal/discover",
-                &cookie,
-                &csrf,
-                Some(r#"{"query":"x","max_results":99}"#.to_string()),
-            ),
+            post_json("/api/v1/discover", r#"{"query":"x","max_results":99}"#),
         )
         .await;
         assert_eq!(too_many.status(), StatusCode::BAD_REQUEST);
 
         let broken = router(discover_state(cfg, true));
-        let (broken_cookie, broken_csrf) = session_for_token(&broken, TOKEN).await;
-        let failed = call(
-            &broken,
-            with_session(
-                "POST",
-                "/api/internal/discover",
-                &broken_cookie,
-                &broken_csrf,
-                Some(r#"{"query":"x"}"#.to_string()),
-            ),
-        )
-        .await;
+        let failed = call(&broken, post_json("/api/v1/discover", r#"{"query":"x"}"#)).await;
         assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(json_of(failed).await["error"], "upstream_error");
     }
@@ -4351,19 +4322,45 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn discover_without_a_key_is_503() {
         let app = router(discover_state(config(&[]), false));
+        let resp = call(&app, post_json("/api/v1/discover", r#"{"query":"x"}"#)).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn discover_accepts_an_api_key_bearer() {
+        // Discover is public v1: a collector-style API key (what the desktop
+        // GUI sends) may run web search, while the session-only internal
+        // surface stays refused to the same key.
+        let cfg = config(&[("OPENAI_API_KEY", "test-key-not-real")]);
+        let app = router(discover_state(cfg, false));
         let (cookie, csrf) = session_for_token(&app, TOKEN).await;
-        let resp = call(
+        let created = call(
             &app,
             with_session(
                 "POST",
-                "/api/internal/discover",
+                "/api/internal/keys",
                 &cookie,
                 &csrf,
-                Some(r#"{"query":"x"}"#.to_string()),
+                Some(r#"{"name":"gui"}"#.to_string()),
             ),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let secret = json_of(created).await["secret"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let mut req = post_json("/api/v1/discover", r#"{"query":"brushless motors"}"#);
+        req.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {secret}")).unwrap(),
+        );
+        let resp = call(&app, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let keys = call(&app, with_token("GET", "/api/internal/keys", &secret)).await;
+        assert_eq!(keys.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4697,7 +4694,7 @@ mod tests {
             "/api/internal/documents",
             "/api/internal/session",
             "/api/internal/consolidation",
-            "/api/internal/discover",
+            "/api/v1/discover",
             "/health",
         ] {
             assert!(spec["paths"].get(path).is_some(), "missing {path}");

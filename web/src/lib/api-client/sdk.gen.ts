@@ -193,33 +193,6 @@ export const resetDeferredReviews = <ThrowOnError extends boolean = false>(
   });
 
 /**
- * `POST /api/internal/discover` — proxy one web-search call, persist nothing.
- *
- * The upstream is not keyed by document, so there is no cache and no write. The
- * query and the result text deliberately never reach `tracing`: the request line
- * (POST body) is not logged, and the failure mapper only reports the status.
- */
-export const discoverRoute = <ThrowOnError extends boolean = false>(
-  options: Options<DiscoverRouteData, ThrowOnError>,
-): RequestResult<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError> =>
-  (options.client ?? client).post<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError>({
-    security: [
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/internal/discover",
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...options.headers,
-    },
-  });
-
-/**
  * `POST /api/internal/documents` — the web app's create route. Identical to
  * the public create except for one step, done here in the handler wrapper
  * (never in `capture::prepare`, so the public semantics stay unchanged):
@@ -410,6 +383,37 @@ export const decideRoute = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/api/v1/decide",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `POST /api/v1/discover` — proxy one web-search call, persist nothing.
+ *
+ * The upstream is not keyed by document, so there is no cache and no write. The
+ * query and the result text deliberately never reach `tracing`: the request line
+ * (POST body) is not logged, and the failure mapper only reports the status.
+ * Public like `decide`: standalone clients (the desktop GUI above all) run web
+ * search beside memory search with a bearer credential, so an API key may
+ * spend upstream search quota here.
+ */
+export const discoverRoute = <ThrowOnError extends boolean = false>(
+  options: Options<DiscoverRouteData, ThrowOnError>,
+): RequestResult<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError> =>
+  (options.client ?? client).post<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/v1/discover",
     ...options,
     headers: {
       "Content-Type": "application/json",

@@ -57,9 +57,10 @@ vectors, text index).
 ## Web results (Discover)
 
 If your server has an AI provider configured, the same search box can also
-search the web. Web results appear separately and are **not saved** — they
-exist only for that search. If one is worth keeping, press its **Capture**
-button and it becomes an ordinary memory.
+search the web — in the web app and in the desktop app alike. Web results
+appear separately and are **not saved** — they exist only for that search.
+If one is worth keeping, press its **Capture** button and it becomes an
+ordinary memory.
 
 ## Labels
 

@@ -16,6 +16,8 @@ import type {
   CheckResult,
   CollectorConfig,
   DeletedResponse,
+  DiscoverRequest,
+  DiscoverResult,
   DocumentBody,
   DocumentFilters,
   DocumentSummary,
@@ -533,6 +535,30 @@ export async function clientSearch(body: SearchBody): Promise<SearchResponse> {
   };
 }
 
+export async function clientDiscover(
+  body: DiscoverRequest,
+): Promise<{ results: DiscoverResult[]; tookMs: number }> {
+  const query = (body.query ?? "").trim();
+  const limit = body.max_results ?? 5;
+  return {
+    tookMs: 42,
+    results: [
+      {
+        title: `${query} — example article`,
+        url: "https://example.org/article",
+        content: `An example web result about ${query}, with enough excerpt for the Capture button.`,
+        score: 0.9,
+      },
+      {
+        title: "Example reference",
+        url: "https://example.net/reference",
+        content: "A second mocked web result, farther from the query.",
+        score: 0.5,
+      },
+    ].slice(0, limit),
+  };
+}
+
 export async function clientListDocuments(
   query: ListDocumentsQuery,
 ): Promise<ListDocumentsResponse> {
@@ -729,6 +755,7 @@ const _mockParity: typeof TauriApi = {
   autostartEnabled,
   setAutostart,
   clientSearch,
+  clientDiscover,
   clientListDocuments,
   clientListCategories,
   clientGetDocument,
