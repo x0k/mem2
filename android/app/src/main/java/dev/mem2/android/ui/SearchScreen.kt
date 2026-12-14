@@ -226,6 +226,10 @@ fun SearchScreen(
             onClick = { viewModel.selectTab(Tab.Capture) },
             modifier = Modifier.size(56.dp),
             contentPadding = PaddingValues(0.dp),
+            // Match the text field's corner radius (extraSmall): the
+            // default pill shape at a square 56dp size renders as a
+            // circle that visually misaligns with the field beside it.
+            shape = MaterialTheme.shapes.extraSmall,
         ) {
             BadgedBox(
                 badge = {
