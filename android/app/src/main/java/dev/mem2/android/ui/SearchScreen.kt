@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -177,6 +180,11 @@ fun SearchScreen(
             modifier = Modifier.padding(bottom = 8.dp),
         )
 
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        ) {
         OutlinedTextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
@@ -211,8 +219,28 @@ fun SearchScreen(
             keyboardActions = KeyboardActions(
                 onSearch = { keyboard?.hide() },
             ),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            modifier = Modifier.weight(1f),
         )
+
+        Button(
+            onClick = { viewModel.selectTab(Tab.Capture) },
+            modifier = Modifier.size(56.dp),
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            BadgedBox(
+                badge = {
+                    if (state.pendingCount > 0) {
+                        Badge { Text(state.pendingCount.toString()) }
+                    }
+                },
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_tab_capture),
+                    contentDescription = stringResource(R.string.tab_capture),
+                )
+            }
+        }
+        }
     }
 }
 

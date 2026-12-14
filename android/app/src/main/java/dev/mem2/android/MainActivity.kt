@@ -19,8 +19,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -146,6 +144,12 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
         viewModel.closeDocument()
     }
 
+    // No navigation bar: system back returns to Search (home) from
+    // Capture/Settings.
+    BackHandler(enabled = state.selectedDoc == null && state.tab != Tab.Search) {
+        viewModel.selectTab(Tab.Search)
+    }
+
     val docTitle = state.selectedDoc?.let { doc ->
         doc.title?.takeIf { it.isNotBlank() }
             ?: doc.domain?.takeIf { it.isNotBlank() }
@@ -169,10 +173,8 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
                                 modifier = Modifier.size(28.dp),
                             )
                         }
-                        // Brand on tab screens (the navigation bar
-                        // already labels the current tab — repeating
-                        // it here would just duplicate it); the
-                        // document's own title when reading.
+                        // Brand on tab screens; the document's own
+                        // title when reading.
                         Text(
                             text = docTitle ?: "mem2",
                             maxLines = 1,
@@ -190,51 +192,22 @@ private fun Mem2App(viewModel: Mem2ViewModel) {
                         }
                     }
                 },
+                actions = {
+                    if (state.selectedDoc == null) {
+                        IconButton(onClick = { viewModel.selectTab(Tab.Settings) }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_tab_settings),
+                                contentDescription = stringResource(R.string.tab_settings),
+                            )
+                        }
+                    }
+                },
             )
         },
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = state.tab == tab && state.selectedDoc == null,
-                        onClick = { viewModel.selectTab(tab) },
-                        icon = {
-                            // Hand-drawn vector glyphs instead of an icon
-                            // library dependency (see res/drawable/ic_tab_*).
-                            Icon(
-                                painter = painterResource(
-                                    when (tab) {
-                                        Tab.Search -> R.drawable.ic_tab_search
-                                        Tab.Capture -> R.drawable.ic_tab_capture
-                                        Tab.Settings -> R.drawable.ic_tab_settings
-                                    },
-                                ),
-                                contentDescription = null,
-                            )
-                        },
-                        label = {
-                            Text(
-                                when (tab) {
-                                    Tab.Capture ->
-                                        if (state.pendingCount > 0) {
-                                            stringResource(
-                                                R.string.tab_capture_pending,
-                                                stringResource(R.string.tab_capture),
-                                                state.pendingCount,
-                                            )
-                                        } else {
-                                            stringResource(R.string.tab_capture)
-                                        }
-
-                                    Tab.Search -> stringResource(R.string.tab_search)
-                                    Tab.Settings -> stringResource(R.string.tab_settings)
-                                },
-                            )
-                        },
-                    )
-                }
-            }
-        },
+        // No bottom navigation bar and no FAB: Search is home, its
+        // bottom row carries the Capture button (see SearchScreen),
+        // Settings is the app-bar action, and system back returns
+        // to Search from Capture/Settings.
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         val modifier = Modifier.padding(padding)
