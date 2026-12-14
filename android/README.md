@@ -39,6 +39,12 @@ cd android
 ./gradlew assembleRelease      # shrunk release APK (sign before publishing)
 ```
 
+Debug builds use the applicationId suffix `.debug` (label
+"mem2 debug"), so `mk ad` installs alongside the published app
+instead of failing with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+(the debug and release keys differ); the two installs keep
+separate settings, tokens and outboxes.
+
 Gradle is pinned by the flake (`pkgs.gradle`, currently 8.14.8), and
 `mk ab`/`mk ad` use it directly — no Gradle distribution is downloaded
 in the dev shell. The committed wrapper pins the same version for
