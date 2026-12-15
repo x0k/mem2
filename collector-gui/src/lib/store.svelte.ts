@@ -35,6 +35,7 @@ import {
   cancelRun,
   capturePath,
   checkAppUpdate,
+  clearPendingCapture,
   daemonStatus,
   defaultConfig,
   downloadAppUpdate,
@@ -43,6 +44,7 @@ import {
   openCollectedFile as openCollectedFileCmd,
   pickDirectory,
   pickFile,
+  readPendingCapture,
   runCheck,
   runOnce,
   saveConfig,
@@ -52,6 +54,7 @@ import {
   startDaemon,
   stopDaemon,
   subscribeLogs,
+  writePendingCapture,
   type AvailableUpdate,
   type CollectorConfig,
   type Platform,
@@ -203,6 +206,8 @@ export function createAppStore() {
   });
   let fileCaptureCurrentPath = $state<string | null>(null);
   let fileCaptureError = $state("");
+  // Guards the one-shot pending-capture resume after load (below).
+  let pendingResumed = false;
   // Set by the setup wizard after appending a source so the Sources page
   // expands the new card on arrival (the card state itself lives there).
   let expandSourceIndex = $state<number | null>(null);
@@ -494,6 +499,7 @@ export function createAppStore() {
       }
     },
     onSuccess: (_result, paths, options) => {
+      void clearPendingCapture().catch(() => {});
       fileCaptureCurrentPath = null;
       if (!options.dryRun) {
         const failed = fileCaptureResults.filter((r) => !r.ok).map((r) => r.path);
@@ -631,6 +637,7 @@ export function createAppStore() {
       daemonStatusQuery.current = result.running;
       autostart = result.auto;
       markClean();
+      if (!needsConnectionSetup) void resumePendingCapture();
       runAutomaticUpdateCheck();
     },
     onFailure: (failure) => {
@@ -797,12 +804,42 @@ export function createAppStore() {
     if (index >= 0) fileCapturePaths.splice(index, 1);
   }
 
+  // Resume an import interrupted by a quit/upgrade: the pending
+  // record (paths + options, written at import start) is restored
+  // and re-run; checkpointed collector entries skip via state.
+  // Explicit cancel and successful completion clear the record, so
+  // this only fires for genuinely interrupted runs. Once per launch.
+  async function resumePendingCapture(): Promise<void> {
+    if (pendingResumed) return;
+    pendingResumed = true;
+    try {
+      const pending = await readPendingCapture();
+      if (!pending || pending.paths.length === 0) return;
+      fileCapturePaths = [...pending.paths];
+      fileCaptureOptions.dryRun = pending.dryRun;
+      fileCaptureOptions.fetchSubtitles = pending.fetchSubtitles;
+      fileCaptureOptions.fallbackMetadata = pending.fallbackMetadata;
+      doCaptureFiles();
+    } catch {
+      // Best-effort resume: a missing/corrupt record or a failed
+      // restart leaves the Capture page exactly as it was.
+    }
+  }
+
   function doCaptureFiles(): void {
     if (fileCapturePaths.length === 0 || fileCaptureTask.isProcessing || !connectionReady) return;
     fileCaptureError = "";
     // Snapshot the options so later toggle flips don't affect the
     // in-flight run; progress lands in store state via the callback.
     fileCaptureResults = [];
+    // Persist the in-flight import so a quit/upgrade mid-run resumes
+    // on next launch (see resumePendingCapture).
+    void writePendingCapture({
+      paths: [...fileCapturePaths],
+      dryRun: fileCaptureOptions.dryRun,
+      fetchSubtitles: fileCaptureOptions.fetchSubtitles,
+      fallbackMetadata: fileCaptureOptions.fallbackMetadata,
+    }).catch(() => {});
     fileCaptureTask.run([...fileCapturePaths], { ...fileCaptureOptions }, (progress) => {
       fileCaptureCurrentPath = progress.currentPath;
       if (progress.result) fileCaptureResults.push(progress.result);
@@ -812,6 +849,9 @@ export function createAppStore() {
   // Backend cancellation rides the task AbortSignal (wired in each
   // execute above), so aborting locally is the only trigger needed.
   function doCancelCaptureFiles(): void {
+    // Explicit cancel: drop the pending record so the import does
+    // not resume on next launch.
+    void clearPendingCapture().catch(() => {});
     fileCaptureTask.abort();
   }
 

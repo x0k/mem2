@@ -20,3 +20,12 @@ but back off across runs — 1m → 5m → 15m → 1h, stored in collector
 state — instead of re-hammering the extractor on every poll. The
 `on_transcript_error: fail`/`fallback` policy choice is unchanged;
 only the retry behavior under `fail` gets smarter.
+
+Long runs also checkpoint collector state every 25 entries, so
+killing or upgrading mid-import loses at most one checkpoint window
+instead of the whole run; the desktop GUI persists an in-flight
+Capture import (paths + options) and resumes it automatically on
+next launch, skipping checkpointed entries. The GUI capture task's
+1-hour total timeout is gone (`timeoutMs: 0` disables it): a healthy
+13k-entry Takeout import was previously aborted at exactly one hour;
+explicit Cancel remains the stop path.

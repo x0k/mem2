@@ -531,6 +531,9 @@ pub fn run() {
             commands::client_delete_document,
             commands::client_bulk_documents,
             commands::client_create_document,
+            commands::write_pending_capture,
+            commands::read_pending_capture,
+            commands::clear_pending_capture,
             commands::open_collected_file
         ])
         .run(tauri::generate_context!())

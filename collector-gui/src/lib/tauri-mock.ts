@@ -24,6 +24,7 @@ import type {
   Hit,
   ListDocumentsQuery,
   ListDocumentsResponse,
+  PendingCapture,
   RelatedResponse,
   SearchBody,
   SearchResponse,
@@ -42,6 +43,10 @@ let mockDaemonRunning = false;
 
 // In-memory stand-in for the OS keyring entry (see setServerApiKey).
 let mockKeyringKey: string | null = null;
+
+// In-memory stand-in for the persisted pending capture (see
+// writePendingCapture in tauri.ts).
+let mockPendingCapture: PendingCapture | null = null;
 
 // Failure toggles for exercising error paths in browser dev:
 // ?mock=cancel-picks|fail-keyring|fail-autostart (comma-separated ok).
@@ -259,6 +264,18 @@ export async function capturePath(
     250,
   );
   return outcome;
+}
+
+export async function writePendingCapture(pending: PendingCapture): Promise<void> {
+  mockPendingCapture = clone(pending);
+}
+
+export async function readPendingCapture(): Promise<PendingCapture | null> {
+  return mockPendingCapture ? clone(mockPendingCapture) : null;
+}
+
+export async function clearPendingCapture(): Promise<void> {
+  mockPendingCapture = null;
 }
 
 export async function sourcePreviews(): Promise<
@@ -741,6 +758,9 @@ const _mockParity: typeof TauriApi = {
   downloadAppUpdate,
   runOnce,
   capturePath,
+  writePendingCapture,
+  readPendingCapture,
+  clearPendingCapture,
   sourcePreviews,
   configSchema,
   startDaemon,
