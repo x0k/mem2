@@ -2,6 +2,38 @@
 
 All notable changes to mem2 are documented here. Versions follow [Semantic Versioning](https://semver.org/). Knope writes each section from the change files in `.changeset/`.
 
+## 0.2.3 (2026-12-15)
+
+### Features
+
+#### Web search (Discover) is a public API, and the desktop GUI gains it
+
+`POST /api/internal/discover` moves to `POST /api/v1/discover` — the session-only internal path is retired. Like `/api/v1/decide`, the route now accepts a bearer credential (`MEM2_TOKEN`, an OIDC JWT, or an API key) as well as a browser session, so standalone clients can run web search; a bearer key may therefore spend upstream search quota, the one capability that crossed over from the session-only surface. Everything else internal (keys, consolidation, the deriving create) stays session-only. The bundled web app is the only internal consumer and ships in lockstep, so no client-visible breakage remains.
+
+With discover public, the desktop GUI's search page gains the same three-state **Web results** toggle as the web app (off / below / two columns, persisted locally): web results appear beside the memory cards for the same query, and **Capture** saves one through the GUI's usual `POST /api/v1/documents` path. The panel itself moves into the shared `mem2-ui` package with its transport (web-search call, capture call, failure formatting) and copy injected by each host, so the web app and the GUI now render — and test — one implementation. The search block above it (mode/filter form, category chips, request derivation, debounce, discover toggle and layout) moves into the same package as a shared `SearchPanel` for the same reason: both apps now keep only their transport and copy wiring, and the web app's category chips show the server's used labels like the GUI's do instead of a fixed variant list.
+
+_By [@x0k](https://github.com/x0k) in [#69](https://github.com/x0k/mem2/pull/69) ([`a7a4d27`](https://github.com/x0k/mem2/commit/a7a4d27))._
+
+#### User controls for YouTube subtitle fetching
+
+Subtitle fetching no longer decides languages and failures on the user's behalf. The fetch runs with `--ignore-errors` appended, so one language failing (no such track, HTTP 429) no longer aborts the remaining `--sub-langs` downloads — a missing `en` track now falls through to `ru` instead of failing the whole fetch. Among downloaded tracks, the new `tools.subtitle_languages` preference list (default `en, ru`, editable in Collect → Settings) picks the winner: an original-language track in a preferred language first, then translations into the preferred languages — a Russian original beats an English auto-translation, a German original yields its English translation. When a requested transcript cannot be obtained at all, the entry is now skipped without being recorded (retried on the next poll/import) instead of being sealed forever as metadata-only; the new per-source `on_transcript_error: fallback` option restores metadata-only captures. The Capture page's format cards gain inline controls (a subtitle segmented control — off / skip & retry / keep metadata — and preferred languages on the Takeout card, with help behind question-icon popups; OCR mode on Scanned PDFs; transcription language on Audio), shows a live log tail while importing, keeps its queue/results/busy state in the app store so navigating away and back no longer loses the import's progress indication, and gains cooperative cancellation (task abort signal → backend watch flag checked between items) on both the Capture page and Collect-now runs, with throttled per-source progress logs. Internally, `tools.commands` becomes a concrete `CommandsConfig` struct (one optional field per capability, same YAML shape; unknown keys now rejected by the parser instead of a hand-maintained validation list).
+
+_By [@x0k](https://github.com/x0k) in [#67](https://github.com/x0k/mem2/pull/67) ([`1ca9a67`](https://github.com/x0k/mem2/commit/1ca9a67))._
+
+#### Mass selection and bulk delete in the web app
+
+Search results and the latest list are now selectable: a checkbox replaces the source-type icon on each card, and the list heading is replaced by a selection toolbar with the selected count, a select-all checkbox, and an Actions dropdown on the right. **Delete selected** (after a confirmation naming the count) calls the new `POST /api/v1/documents/bulk` endpoint's `delete` operation, which deletes many of the caller's documents in one request (at most 1000 ids, duplicates collapsed) and reports `{matched, deleted, missing}` counts — for cleaning up after a bad import, e.g. metadata-only entries captured while subtitle fetching was failing. Select-all is server-side: instead of ids, the same endpoint accepts a `query` selection (the current search query and filters, minus any individually deselected cards) and resolves it server-side rather than only over the loaded cards; the count for the toolbar and confirmation comes from the `total` the search and list responses now both return. Future bulk document operations join this endpoint as new `operation` values rather than new routes. The shared `DocumentCard` gains the optional selection props, `mem2-ui` gains the shared paged list (selection toolbar, paging, bulk-delete task) and confirm dialog, and the collector GUI's search page ports onto them; the Android port follows after review.
+
+_By [@x0k](https://github.com/x0k) in [#68](https://github.com/x0k/mem2/pull/68) ([`f84801e`](https://github.com/x0k/mem2/commit/f84801e))._
+
+### Fixes
+
+#### Declarative collector config for the desktop GUI in Nix
+
+The desktop GUI can now be configured declaratively with the same `config` option as the headless daemon: a NixOS `services.mem2-collect-gui` option and a home-manager module (`homeModules.default`) render `mem2-collect.yaml` from the attribute set — generation shared with the daemon modules via `nix/collector-config.nix` so the front-ends cannot drift — pin it via `MEM2_COLLECT_CONFIG` and launch the GUI with `--read-only-config` and (by default) `--disable-automatic-updates`. `extraPackages` puts external extraction programs on the GUI's PATH for `tools.commands`, and `apiKeyFile` exports an API key file as `MEM2_API_KEY` at launch. The home-manager module additionally provides `services.mem2` and `services.mem2-collect` as systemd user services with their NixOS counterparts' declarative `config` options. Without any module system, the same setup is available by launching the package with the flags (see the desktop docs).
+
+_By [@x0k](https://github.com/x0k) in [#65](https://github.com/x0k/mem2/pull/65) ([`5e300d8`](https://github.com/x0k/mem2/commit/5e300d8))._
+
 ## 0.2.2 (2026-12-14)
 
 ### Fixes
