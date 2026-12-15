@@ -83,7 +83,11 @@ exit) stays unrecorded but backs off across runs (1m → 5m → 15m →
 1h) instead of re-running `yt-dlp` on every poll. Either way nothing
 is captured metadata-only or sealed by accident; set
 `on_transcript_error: fallback` on the source to keep the old
-metadata-only entry instead. The one exception to the
+metadata-only entry instead. Long folder and Takeout runs also
+checkpoint the collector state every 25 entries (the progress-log
+cadence), so killing or upgrading mid-import loses at most one
+checkpoint window — the next run resumes from the state file,
+skipping everything already recorded. The one exception to the
 opt-in is a one-shot GUI file capture of a Takeout export: there the
 synthetic source enables subtitle fetching whenever a
 `fetch_subtitles` tool is configured **and** the Capture page's

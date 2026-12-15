@@ -35,6 +35,11 @@ pub struct Ctx<'a> {
     pub tools: &'a Tools,
     pub http: &'a reqwest::Client,
     pub config: &'a Config,
+    /// Collector state file destination for mid-run checkpoints:
+    /// long loops persist periodically so a kill/upgrade loses at
+    /// most one checkpoint window of recorded entries instead of
+    /// the whole run (the service still saves at source completion).
+    pub state_path: &'a Path,
     /// Cooperative cancel signal, honoured between items by source
     /// loops (the item in flight finishes; state recorded so far is
     /// kept, everything after it is retried on the next run).
@@ -44,6 +49,14 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     pub fn cancelled(&self) -> bool {
         self.cancel.is_some_and(|rx| *rx.borrow())
+    }
+}
+
+/// Persist collector state mid-run. A failed checkpoint is logged
+/// and tolerated — the end-of-run save still applies.
+fn checkpoint_state(state: &State, path: &Path, source: &str) {
+    if let Err(e) = state.save(path) {
+        tracing::warn!(source, error = %e, "checkpoint state save failed; continuing");
     }
 }
 
@@ -210,6 +223,7 @@ async fn run_folder(
         }
         if (index + 1) % 25 == 0 || index + 1 == total {
             tracing::info!(source = %name, done = index + 1, total, "folder progress");
+            checkpoint_state(state, ctx.state_path, name);
         }
         let rel = rel_slashes(&root, &path);
         let external_id = format!("{machine}:{prefix}:{name}:{rel}");
@@ -1591,6 +1605,7 @@ async fn run_youtube_takeout(
             }
             if (index + 1) % 25 == 0 || index + 1 == total {
                 tracing::info!(source = %name, done = index + 1, total, "watch-history progress");
+                checkpoint_state(state, ctx.state_path, name);
             }
             let external_id = format!("youtube:{}", entry.video_id);
             let policy = src.on_transcript_error.unwrap_or_default();
@@ -2528,6 +2543,7 @@ mod tests {
                 tools: &tools,
                 http: &http,
                 config: &loaded.config,
+                state_path: &loaded.state_path,
                 cancel: None,
             };
             let stats = run_source(&loaded.config.sources[index], index, &ctx, &mut state).await;
@@ -2930,6 +2946,7 @@ mod tests {
             tools: &tools,
             http: &http,
             config: &loaded.config,
+            state_path: &loaded.state_path,
             cancel: None,
         };
         let item = |url: String, ty: &str| crate::feeds::FeedItem {

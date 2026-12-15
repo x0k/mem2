@@ -135,6 +135,7 @@ impl CollectorService {
                     tools: &tools,
                     http: &http,
                     config: &self.loaded.config,
+                    state_path: &self.loaded.state_path,
                     cancel: self.cancel.as_ref(),
                 };
                 let src = &self.loaded.config.sources[i];
@@ -321,6 +322,7 @@ impl CollectorService {
                         tools: &tools,
                         http: &http,
                         config: &self.loaded.config,
+                        state_path: &self.loaded.state_path,
                         cancel: self.cancel.as_ref(),
                     };
                     run_source(src, i, &ctx, &mut self.state).await
@@ -1019,6 +1021,131 @@ mod tests {
         assert_eq!(outcome.stats.skipped, 1, "{outcome:?}");
         let invocations = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(invocations.lines().count(), 1, "{invocations:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A long capture checkpoints state mid-run: aborting the run
+    // (a kill/upgrade) before it finishes still leaves the recorded
+    // entries on disk, so the next run resumes by skipping them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_checkpoints_state_mid_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-checkpoint-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        let mut entries = String::from("[");
+        for i in 0..60 {
+            if i > 0 {
+                entries.push(',');
+            }
+            entries.push_str(&format!(
+                r#"{{"header":"YouTube","title":"Video {i}","titleUrl":"https://www.youtube.com/watch?v=vid{i:03}","time":"2024-05-01T12:00:00.000Z","subtitles":[{{"name":"Ch","url":"https://www.youtube.com/channel/UCx"}}]}}"#
+            ));
+        }
+        entries.push(']');
+        std::fs::write(&takeout, entries).unwrap();
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nsleep 0.05\nprintf 'WEBVTT\\n\\n00:00.000 --> 00:01.000\\nhello\\n' > \"$2/$3.en.vtt\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Accepting mock mem2 server: reply created to every POST.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first).await;
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body).await;
+                let payload = r#"{"status":"created"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = reader.get_mut().write_all(response.as_bytes()).await;
+                let _ = reader.get_mut().flush().await;
+            }
+        });
+
+        let text = format!(
+            "server:\n  url: http://{addr}\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let state_path = loaded.state_path.clone();
+        let mut service = CollectorService::new(loaded, false).unwrap();
+
+        let run = tokio::spawn(async move {
+            service
+                .capture_once(&takeout, true, false, &mut |_| {})
+                .await
+        });
+        // Wait until the first mid-run checkpoint lands on disk.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let recorded = loop {
+            if let Ok(state) = State::load(&state_path) {
+                let n = state
+                    .sources
+                    .get("capture")
+                    .map(|s| s.files.len())
+                    .unwrap_or(0);
+                if n >= 24 {
+                    break n;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "checkpoint never landed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        assert!(recorded >= 24);
+
+        run.abort(); // Simulate a kill: future dropped, no end-of-run save.
+        let _ = run.await;
+        server.abort();
+
+        let state = State::load(&state_path).unwrap();
+        let files = &state.sources["capture"].files;
+        assert!(files.len() >= 24, "checkpointed {} entries", files.len());
+        assert!(
+            files.len() < 60,
+            "run should have been mid-flight, got {}",
+            files.len()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
