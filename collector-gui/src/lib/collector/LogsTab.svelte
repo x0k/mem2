@@ -85,7 +85,7 @@
     <pre
       bind:this={logsEl}
       onscroll={onLogsScroll}
-      class="border-line bg-canvas min-h-0 flex-1 overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5 whitespace-pre-wrap">{filteredLines.join(
+      class="border-line bg-canvas min-h-0 flex-1 overflow-y-auto rounded-md border p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap">{filteredLines.join(
         "\n",
       )}</pre>
   {/if}

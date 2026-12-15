@@ -197,6 +197,54 @@ describe("createTask", () => {
       expect(onFailure).not.toHaveBeenCalled();
       expect(rec.last().signal.aborted).toBe(false);
     });
+
+    it("timeoutMs: 0 disables the timeout", async () => {
+      const rec = recorder();
+      const onFailure = vi.fn();
+      const task = createTask<[], string, unknown>({
+        execute: rec.execute,
+        onFailure,
+        delayedMs: 5000,
+        timeoutMs: 0,
+      });
+
+      task.run();
+      await settle(80);
+
+      expect(task.isProcessing).toBe(true);
+      expect(onFailure).not.toHaveBeenCalled();
+      rec.resolve(0, "done");
+      await flush();
+      expect(task.isSuccess).toBe(true);
+    });
+
+    it("resolving after the timeout rejects with CompletionError instead of succeeding", async () => {
+      // An execute that ignores the abort signal and resolves late
+      // must not flip the timed-out task back to success.
+      const deferred = Promise.withResolvers<string>();
+      const onSuccess = vi.fn();
+      const task = createTask<[], string, unknown>({
+        execute: () => deferred.promise,
+        onSuccess,
+        delayedMs: 5000,
+        timeoutMs: 30,
+      });
+
+      const pending = task.runAsync();
+      const rejectionPromise = pending.catch((reason) => reason);
+      await settle(60);
+      expect(task.state).toEqual({ status: "failed", reason: "timeout" });
+
+      deferred.resolve("too late");
+      const rejection = await rejectionPromise;
+      expect(rejection).toBeInstanceOf(CompletionError);
+      expect((rejection as CompletionError<unknown>).state).toEqual({
+        status: "failed",
+        reason: "timeout",
+      });
+      expect(task.state).toEqual({ status: "failed", reason: "timeout" });
+      expect(onSuccess).not.toHaveBeenCalled();
+    });
   });
 
   describe("abort and clear", () => {
@@ -223,6 +271,31 @@ describe("createTask", () => {
         status: "failed",
         reason: "aborted",
       });
+    });
+
+    it("resolving after abort() rejects with CompletionError instead of succeeding", async () => {
+      // An execute that ignores the abort signal and resolves late
+      // must not flip the aborted task back to success.
+      const deferred = Promise.withResolvers<string>();
+      const onSuccess = vi.fn();
+      const task = createTask<[], string, unknown>({
+        execute: () => deferred.promise,
+        onSuccess,
+        ...FAST,
+      });
+
+      const pending = task.runAsync();
+      task.abort();
+      deferred.resolve("too late");
+
+      const rejection = await pending.catch((reason) => reason);
+      expect(rejection).toBeInstanceOf(CompletionError);
+      expect((rejection as CompletionError<unknown>).state).toEqual({
+        status: "failed",
+        reason: "aborted",
+      });
+      expect(task.state).toEqual({ status: "failed", reason: "aborted" });
+      expect(onSuccess).not.toHaveBeenCalled();
     });
 
     it("abort() on a non-processing task is a no-op", () => {

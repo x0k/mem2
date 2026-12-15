@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use mem2_collect::config::Config;
 use mem2_collect::service::CollectorService;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri_plugin_opener::OpenerExt;
@@ -264,6 +264,87 @@ pub(crate) async fn capture_path(
         .await;
     end_run_cancel(state.inner.as_ref());
     result.map_err(|e| GuiError::msg(format!("{e:#}")))
+}
+
+/// An in-flight Capture-page import, persisted next to the collector
+/// config so a quit/upgrade mid-import resumes on next launch
+/// instead of losing the selection: the store writes it when an
+/// import starts, clears it on success or explicit cancel, and
+/// re-runs it after load (checkpointed entries skip via collector
+/// state). A missing/corrupt file reads as none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingCapture {
+    pub paths: Vec<String>,
+    pub dry_run: bool,
+    pub fetch_subtitles: bool,
+    pub fallback_metadata: bool,
+}
+
+fn pending_capture_path(config_path: &Path) -> PathBuf {
+    match config_path.parent() {
+        Some(dir) => dir.join("pending-capture.json"),
+        None => PathBuf::from("pending-capture.json"),
+    }
+}
+
+fn write_pending_capture_file(path: &Path, pending: &PendingCapture) -> CmdResult<()> {
+    let json =
+        serde_json::to_string_pretty(pending).map_err(|e| GuiError::msg(format!("{e:#}")))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| GuiError::io(parent, &e))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| GuiError::io(&tmp, &e))?;
+    std::fs::rename(&tmp, path).map_err(|e| GuiError::io(path, &e))?;
+    Ok(())
+}
+
+fn read_pending_capture_file(path: &Path) -> Option<PendingCapture> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn clear_pending_capture_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+#[tauri::command]
+pub(crate) async fn write_pending_capture(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+    dry_run: bool,
+    fetch_subtitles: bool,
+    fallback_metadata: bool,
+) -> CmdResult<()> {
+    require_config_file(state.inner.as_ref())?;
+    let path = pending_capture_path(Path::new(&state.config_path));
+    write_pending_capture_file(
+        &path,
+        &PendingCapture {
+            paths,
+            dry_run,
+            fetch_subtitles,
+            fallback_metadata,
+        },
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn read_pending_capture(
+    state: tauri::State<'_, AppState>,
+) -> CmdResult<Option<PendingCapture>> {
+    let path = pending_capture_path(Path::new(&state.config_path));
+    Ok(read_pending_capture_file(&path))
+}
+
+#[tauri::command]
+pub(crate) async fn clear_pending_capture(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    let path = pending_capture_path(Path::new(&state.config_path));
+    clear_pending_capture_file(&path);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -894,6 +975,30 @@ mod tests {
                 tray_toggle: std::sync::Mutex::new(None),
             }),
         }
+    }
+
+    #[test]
+    fn pending_capture_round_trips_and_clears() {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("mem2-gui-pending-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = super::pending_capture_path(&dir.join("mem2-collect.yaml"));
+        assert!(super::read_pending_capture_file(&path).is_none());
+
+        let pending = super::PendingCapture {
+            paths: vec!["/tmp/watch-history.json".into()],
+            dry_run: false,
+            fetch_subtitles: true,
+            fallback_metadata: false,
+        };
+        super::write_pending_capture_file(&path, &pending).unwrap();
+        assert_eq!(super::read_pending_capture_file(&path), Some(pending));
+
+        super::clear_pending_capture_file(&path);
+        assert!(super::read_pending_capture_file(&path).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

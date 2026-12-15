@@ -282,6 +282,32 @@ export async function capturePath(
   });
 }
 
+/**
+ * An in-flight Capture-page import, persisted by the Rust side next
+ * to the collector config. The store writes it when an import
+ * starts, clears it on success or explicit cancel, and resumes it
+ * on launch after a quit/upgrade mid-import (collector state
+ * checkpoints make the resume skip already-recorded entries).
+ */
+export interface PendingCapture {
+  paths: string[];
+  dryRun: boolean;
+  fetchSubtitles: boolean;
+  fallbackMetadata: boolean;
+}
+
+export async function writePendingCapture(pending: PendingCapture): Promise<void> {
+  return invoke("write_pending_capture", { ...pending });
+}
+
+export async function readPendingCapture(): Promise<PendingCapture | null> {
+  return invoke<PendingCapture | null>("read_pending_capture");
+}
+
+export async function clearPendingCapture(): Promise<void> {
+  return invoke("clear_pending_capture");
+}
+
 export interface SourcePreview {
   name: string;
   items: number;
