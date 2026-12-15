@@ -457,8 +457,7 @@
             />
             {#if app.fileBusy}
               {@const currentIndex = app.fileCapturePaths.indexOf(app.fileCaptureCurrentPath ?? "")}
-              <span class="text-muted flex items-center gap-1.5 text-sm">
-                <Spinner />
+              <span class="text-muted text-sm" aria-live="polite">
                 {currentIndex >= 0
                   ? m.capture_importing_file({
                       current: currentIndex + 1,
@@ -500,7 +499,7 @@
           {#if app.fileBusy && app.logLines.length > 0}
             <h4 class="mt-4 text-sm font-semibold">{m.capture_recent_logs()}</h4>
             <pre
-              class="border-line bg-panel-2/50 mt-2 max-h-40 overflow-auto rounded-md border p-2 font-mono text-xs leading-5">{app.logLines
+              class="border-line bg-panel-2/50 mt-2 max-h-40 overflow-y-auto rounded-md border p-2 font-mono text-xs leading-5 break-words whitespace-pre-wrap">{app.logLines
                 .slice(-8)
                 .join("\n")}</pre>
           {/if}
