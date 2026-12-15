@@ -1,7 +1,0 @@
----
-default: minor
----
-
-# Mass selection and bulk delete in the web app
-
-Search results and the latest list are now selectable: a checkbox replaces the source-type icon on each card, and the list heading is replaced by a selection toolbar with the selected count, a select-all checkbox, and an Actions dropdown on the right. **Delete selected** (after a confirmation naming the count) calls the new `POST /api/v1/documents/bulk` endpoint's `delete` operation, which deletes many of the caller's documents in one request (at most 1000 ids, duplicates collapsed) and reports `{matched, deleted, missing}` counts — for cleaning up after a bad import, e.g. metadata-only entries captured while subtitle fetching was failing. Select-all is server-side: instead of ids, the same endpoint accepts a `query` selection (the current search query and filters, minus any individually deselected cards) and resolves it server-side rather than only over the loaded cards; the count for the toolbar and confirmation comes from the `total` the search and list responses now both return. Future bulk document operations join this endpoint as new `operation` values rather than new routes. The shared `DocumentCard` gains the optional selection props, `mem2-ui` gains the shared paged list (selection toolbar, paging, bulk-delete task) and confirm dialog, and the collector GUI's search page ports onto them; the Android port follows after review.
