@@ -1294,53 +1294,229 @@ async fn run_imap(
     Ok(stats)
 }
 
+/// Why a wanted transcript could not be obtained, as far as retry
+/// policy is concerned. The two classes have opposite semantics: a
+/// permanent failure (no caption track in the requested languages,
+/// or the video itself gone) will fail identically on every future
+/// run until the fetch settings change, while a transient one
+/// (HTTP 429, a bot-wall challenge, a network error, a generic
+/// `yt-dlp` exit) may succeed later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptFailureKind {
+    /// Definitive for the current fingerprint: the caller records it
+    /// as seen so later polls skip the entry without re-running
+    /// `yt-dlp`; a fetch-settings change alters the fingerprint and
+    /// the entry is attempted again.
+    Permanent,
+    /// May succeed later: the entry stays unrecorded, but attempts
+    /// back off across runs (see `record_transcript_failure`) instead
+    /// of re-hammering the extractor on every poll.
+    Transient,
+}
+
+#[derive(Debug)]
+struct TranscriptFailure {
+    error: anyhow::Error,
+    kind: TranscriptFailureKind,
+}
+
+/// `yt-dlp` stderr fragments meaning the video itself is gone for
+/// good (removed, private, terminated), as opposed to a failed
+/// attempt. Matched against the flattened error chain, lowercased.
+const PERMANENT_TRANSCRIPT_ERRORS: &[&str] = &[
+    "video unavailable",
+    "private video",
+    "no longer available",
+    "is not available",
+    "has been removed",
+    "removed following a copyright",
+    "terminated",
+];
+
+fn classify_transcript_error(error: &anyhow::Error) -> TranscriptFailureKind {
+    let text = format!("{error:#}").to_lowercase();
+    if PERMANENT_TRANSCRIPT_ERRORS
+        .iter()
+        .any(|pattern| text.contains(pattern))
+    {
+        TranscriptFailureKind::Permanent
+    } else {
+        TranscriptFailureKind::Transient
+    }
+}
+
+/// Delay before the next transcript attempt after `attempts`
+/// consecutive transient failures: 1m, 5m, 15m, then hourly.
+fn transcript_backoff_secs(attempts: u32) -> u64 {
+    match attempts {
+        0 | 1 => 60,
+        2 => 300,
+        3 => 900,
+        _ => 3600,
+    }
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `kv` key prefix for per-entry transcript retry state; the value is
+/// `{attempts} {next_retry_unix_secs} {fingerprint}`.
+const TRANSCRIPT_RETRY_KEY_PREFIX: &str = "yt-retry:";
+
+fn transcript_retry_key(external_id: &str) -> String {
+    format!("{TRANSCRIPT_RETRY_KEY_PREFIX}{external_id}")
+}
+
+/// True when a transiently failed entry is still inside its backoff
+/// window for the current fingerprint. Settings changes alter the
+/// fingerprint and make the entry eligible again immediately.
+fn transcript_retry_deferred(
+    state: &State,
+    source: &str,
+    external_id: &str,
+    hash: &str,
+    now_secs: u64,
+) -> bool {
+    let Some(src) = state.sources.get(source) else {
+        return false;
+    };
+    let Some(raw) = src.kv.get(&transcript_retry_key(external_id)) else {
+        return false;
+    };
+    let mut parts = raw.splitn(3, ' ');
+    let _attempts = parts.next();
+    let next = parts.next().and_then(|v| v.parse::<u64>().ok());
+    let stored_hash = parts.next();
+    matches!((next, stored_hash), (Some(next), Some(h)) if h == hash && now_secs < next)
+}
+
+/// Persist a transcript failure's retry consequence: permanent
+/// failures are recorded like a capture (fingerprint-gated, so a
+/// settings change re-attempts); transient ones advance the backoff
+/// counter. Dry runs record nothing, like every other state write.
+fn record_transcript_failure(
+    state: &mut State,
+    source: &str,
+    external_id: &str,
+    hash: &str,
+    failure: &TranscriptFailure,
+    now_secs: u64,
+) {
+    if state.dry_run {
+        return;
+    }
+    let key = transcript_retry_key(external_id);
+    match failure.kind {
+        TranscriptFailureKind::Permanent => {
+            state
+                .source(source)
+                .record_file(external_id, hash.len() as u64, 0, hash.to_string());
+            state.source(source).kv.remove(&key);
+        }
+        TranscriptFailureKind::Transient => {
+            let attempts = state
+                .source(source)
+                .kv
+                .get(&key)
+                .and_then(|raw| {
+                    let mut parts = raw.splitn(3, ' ');
+                    let attempts = parts.next()?.parse::<u32>().ok()?;
+                    let stored_hash = parts.nth(1)?;
+                    (stored_hash == hash).then_some(attempts)
+                })
+                .unwrap_or(0)
+                + 1;
+            let next = now_secs + transcript_backoff_secs(attempts);
+            state
+                .source(source)
+                .kv
+                .insert(key, format!("{attempts} {next} {hash}"));
+        }
+    }
+}
+
+fn clear_transcript_retry(state: &mut State, source: &str, external_id: &str) {
+    if state.dry_run {
+        return;
+    }
+    state
+        .source(source)
+        .kv
+        .remove(&transcript_retry_key(external_id));
+}
+
 /// The entry's transcript, when one was requested (`fetch_transcripts`
 /// and/or `transcribe`, with the corresponding tool configured).
 /// Subs are tried first, then the audio-transcription fallback.
 /// When everything requested fails or comes back empty, the error
-/// policy decides: `Fail` (default) propagates the error so the
-/// caller skips the entry *without recording it* — the next
-/// poll/import retries instead of a metadata-only entry sealing the
-/// video forever; `Fallback` keeps the metadata-only entry.
+/// policy decides: `Fail` (default) propagates a classified failure
+/// so the caller can record permanent outcomes (no retry until the
+/// fetch settings change) and back off transient ones, instead of a
+/// metadata-only entry sealing the video forever; `Fallback` keeps
+/// the metadata-only entry.
 async fn maybe_youtube_transcript(
     src: &SourceConfig,
     ctx: &Ctx<'_>,
     url: &str,
     video_id: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<String>, TranscriptFailure> {
     let want_subs = src.fetch_transcripts.unwrap_or(false) && ctx.tools.has_youtube_transcripts();
     let want_audio = src.transcribe.unwrap_or(false) && ctx.tools.has_transcription();
     if !want_subs && !want_audio {
         return Ok(None);
     }
-    let mut failure: Option<anyhow::Error> = None;
+    let mut failure: Option<(anyhow::Error, TranscriptFailureKind)> = None;
     if want_subs {
         match ctx.tools.youtube_transcript(url, video_id).await {
             Ok(text) if !text.trim().is_empty() => return Ok(Some(text)),
             Ok(_) => {
-                failure = Some(anyhow::anyhow!("no subtitles returned (no track fetched)"));
+                // Definitive only when nothing else will be tried:
+                // with the audio fallback enabled, an empty subtitle
+                // result is transient overall (audio decides).
+                let kind = if want_audio {
+                    TranscriptFailureKind::Transient
+                } else {
+                    TranscriptFailureKind::Permanent
+                };
+                failure = Some((
+                    anyhow::anyhow!("no subtitles returned (no track fetched)"),
+                    kind,
+                ));
             }
-            Err(e) => failure = Some(e),
+            Err(e) => {
+                let kind = classify_transcript_error(&e);
+                failure = Some((e, kind));
+            }
         }
     }
     if want_audio {
         match ctx.tools.youtube_audio_transcript(url, video_id).await {
             Ok(text) if !text.trim().is_empty() => return Ok(Some(text)),
             Ok(_) => {
-                failure
-                    .get_or_insert_with(|| anyhow::anyhow!("audio transcription returned no text"));
+                failure.get_or_insert_with(|| {
+                    (
+                        anyhow::anyhow!("audio transcription returned no text"),
+                        TranscriptFailureKind::Permanent,
+                    )
+                });
             }
             Err(e) => {
                 tracing::warn!(video_id, error = %format!("{e:#}"), "audio transcription failed");
-                failure.get_or_insert(e);
+                let kind = classify_transcript_error(&e);
+                failure.get_or_insert((e, kind));
             }
         }
     }
-    let error = failure.expect("a wanted transcript source was attempted");
+    let (error, kind) = failure.expect("a wanted transcript source was attempted");
     match src.on_transcript_error.unwrap_or_default() {
-        TranscriptErrorPolicy::Fail => {
-            Err(error.context(format!("no transcript obtained for {video_id}")))
-        }
+        TranscriptErrorPolicy::Fail => Err(TranscriptFailure {
+            error: error.context(format!("no transcript obtained for {video_id}")),
+            kind,
+        }),
         TranscriptErrorPolicy::Fallback => {
             tracing::warn!(video_id, error = %format!("{error:#}"), "transcript fetch failed; falling back to metadata");
             Ok(None)
@@ -1439,12 +1615,39 @@ async fn run_youtube_takeout(
                 stats.skipped += 1;
                 continue;
             }
+            if transcript_retry_deferred(state, name, &external_id, &hash, unix_now_secs()) {
+                tracing::debug!(source = %name, video_id = entry.video_id.as_str(), "transcript retry deferred by backoff");
+                stats.skipped += 1;
+                continue;
+            }
             let transcript = match maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id)
                 .await
             {
-                Ok(transcript) => transcript,
-                Err(e) => {
-                    tracing::warn!(video_id = entry.video_id.as_str(), error = %format!("{e:#}"), "skipping entry without transcript; will retry on a later run");
+                Ok(transcript) => {
+                    clear_transcript_retry(state, name, &external_id);
+                    transcript
+                }
+                Err(failure) => {
+                    record_transcript_failure(
+                        state,
+                        name,
+                        &external_id,
+                        &hash,
+                        &failure,
+                        unix_now_secs(),
+                    );
+                    match failure.kind {
+                        TranscriptFailureKind::Permanent => tracing::warn!(
+                            video_id = entry.video_id.as_str(),
+                            error = %format!("{:#}", failure.error),
+                            "skipping entry without transcript; recorded as unavailable for these fetch settings (retried only if they change)"
+                        ),
+                        TranscriptFailureKind::Transient => tracing::warn!(
+                            video_id = entry.video_id.as_str(),
+                            error = %format!("{:#}", failure.error),
+                            "skipping entry without transcript; will retry on a later run"
+                        ),
+                    }
                     stats.failed += 1;
                     continue;
                 }
@@ -1542,11 +1745,38 @@ async fn run_youtube_api(
             stats.skipped += 1;
             continue;
         }
+        if transcript_retry_deferred(state, name, &external_id, &hash, unix_now_secs()) {
+            tracing::debug!(source = %name, video_id = entry.video_id.as_str(), "transcript retry deferred by backoff");
+            stats.skipped += 1;
+            continue;
+        }
         let transcript = match maybe_youtube_transcript(src, ctx, &entry.url, &entry.video_id).await
         {
-            Ok(transcript) => transcript,
-            Err(e) => {
-                tracing::warn!(video_id = entry.video_id.as_str(), error = %format!("{e:#}"), "skipping entry without transcript; will retry on a later run");
+            Ok(transcript) => {
+                clear_transcript_retry(state, name, &external_id);
+                transcript
+            }
+            Err(failure) => {
+                record_transcript_failure(
+                    state,
+                    name,
+                    &external_id,
+                    &hash,
+                    &failure,
+                    unix_now_secs(),
+                );
+                match failure.kind {
+                    TranscriptFailureKind::Permanent => tracing::warn!(
+                        video_id = entry.video_id.as_str(),
+                        error = %format!("{:#}", failure.error),
+                        "skipping entry without transcript; recorded as unavailable for these fetch settings (retried only if they change)"
+                    ),
+                    TranscriptFailureKind::Transient => tracing::warn!(
+                        video_id = entry.video_id.as_str(),
+                        error = %format!("{:#}", failure.error),
+                        "skipping entry without transcript; will retry on a later run"
+                    ),
+                }
                 stats.failed += 1;
                 continue;
             }
@@ -1624,6 +1854,138 @@ mod tests {
             external_id: "file:t:x.pdf".to_string(),
             body: body.to_string(),
         }
+    }
+
+    #[test]
+    fn transcript_error_classification() {
+        use TranscriptFailureKind::{Permanent, Transient};
+        let cases = [
+            ("ERROR: [youtube] x: Video unavailable", Permanent),
+            (
+                "ERROR: Private video. Sign in if you've been granted access",
+                Permanent,
+            ),
+            (
+                "This video is no longer available because the uploader has closed their account",
+                Permanent,
+            ),
+            (
+                "This video has been removed following a copyright removal request",
+                Permanent,
+            ),
+            ("HTTP Error 429: Too Many Requests", Transient),
+            ("Sign in to confirm you're not a bot", Transient),
+            ("urlopen error timed out", Transient),
+            ("tool yt-dlp failed (exit status: 1)", Transient),
+        ];
+        for (message, want) in cases {
+            assert_eq!(
+                classify_transcript_error(&anyhow::anyhow!(message)),
+                want,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn transcript_backoff_escalates_and_caps() {
+        assert_eq!(transcript_backoff_secs(0), 60);
+        assert_eq!(transcript_backoff_secs(1), 60);
+        assert_eq!(transcript_backoff_secs(2), 300);
+        assert_eq!(transcript_backoff_secs(3), 900);
+        assert_eq!(transcript_backoff_secs(4), 3600);
+        assert_eq!(transcript_backoff_secs(99), 3600);
+    }
+
+    #[test]
+    fn transcript_retry_gates_on_backoff_and_fingerprint() {
+        let mut state = State::default();
+        let transient = TranscriptFailure {
+            error: anyhow::anyhow!("boom"),
+            kind: TranscriptFailureKind::Transient,
+        };
+        record_transcript_failure(
+            &mut state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            &transient,
+            1000,
+        );
+        // Inside the first 60s window: deferred; at its end: eligible.
+        assert!(transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            1000
+        ));
+        assert!(transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            1059
+        ));
+        assert!(!transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            1060
+        ));
+        // A fetch-settings change (new fingerprint) is eligible now.
+        assert!(!transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash2",
+            1000
+        ));
+        // The second failure escalates: next attempt at +300s.
+        record_transcript_failure(
+            &mut state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            &transient,
+            1060,
+        );
+        assert!(transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            1359
+        ));
+        assert!(!transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            1360
+        ));
+        // Permanent: recorded as seen, retry state cleared.
+        let permanent = TranscriptFailure {
+            error: anyhow::anyhow!("gone"),
+            kind: TranscriptFailureKind::Permanent,
+        };
+        record_transcript_failure(
+            &mut state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            &permanent,
+            2000,
+        );
+        assert!(state.source("capture").seen("youtube:x", "hash1"));
+        assert!(!transcript_retry_deferred(
+            &state,
+            "capture",
+            "youtube:x",
+            "hash1",
+            2000
+        ));
     }
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);

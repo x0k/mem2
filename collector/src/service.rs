@@ -825,11 +825,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A failed subtitle fetch must fail the entry (no metadata-only
-    // capture, no state recorded) so a later import retries it.
+    // A transiently failed subtitle fetch must fail the entry (no
+    // metadata-only capture, no seen-record) and back off: an
+    // immediate re-capture defers instead of re-running yt-dlp, and
+    // only once the backoff window passes does it attempt again.
     #[cfg(unix)]
     #[tokio::test]
-    async fn capture_once_failed_subtitles_fail_and_retry() {
+    async fn capture_once_transient_subtitle_failure_backs_off_then_retries() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = std::env::temp_dir().join(format!(
@@ -857,7 +859,7 @@ mod tests {
             vault = dir.join("vault").display(),
         );
         let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
-        let mut service = CollectorService::new(loaded, true).unwrap();
+        let mut service = CollectorService::new(loaded, false).unwrap();
 
         let outcome = service
             .capture_once(&takeout, true, false, &mut |_| {})
@@ -865,14 +867,158 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.stats.created, 0, "{outcome:?}");
         assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
-        // Not recorded as seen: a second capture retries (and fails
-        // again) instead of skipping.
+        assert_eq!(outcome.stats.skipped, 0, "{outcome:?}");
+        // Backoff: an immediate re-capture defers the entry instead of
+        // re-running yt-dlp.
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.skipped, 1, "{outcome:?}");
+        // Rewind the stored retry instant: the next capture attempts
+        // (and fails) again.
+        let key = "yt-retry:youtube:abc123_-X";
+        let src_state = service.state.sources.get_mut("capture").unwrap();
+        let raw = src_state.kv.get(key).unwrap().clone();
+        let mut parts = raw.splitn(3, ' ');
+        let attempts = parts.next().unwrap();
+        let _next = parts.next().unwrap();
+        let hash = parts.next().unwrap();
+        src_state
+            .kv
+            .insert(key.to_string(), format!("{attempts} 0 {hash}"));
         let outcome = service
             .capture_once(&takeout, true, false, &mut |_| {})
             .await
             .unwrap();
         assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
         assert_eq!(outcome.stats.skipped, 0, "{outcome:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A subtitle fetch that definitively finds no track (yt-dlp exits
+    // 0 with no subtitle files) is permanent for these fetch
+    // settings: recorded as seen, so later captures skip it without
+    // re-running yt-dlp.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_no_subtitle_track_is_recorded_permanent() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-nosubs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let calls = dir.join("calls");
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho x >> \"{}\"\nexit 0\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let text = format!(
+            "server:\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, false).unwrap();
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.skipped, 1, "{outcome:?}");
+        // yt-dlp ran exactly once across both captures.
+        let invocations = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(invocations.lines().count(), 1, "{invocations:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The same sealing applies when yt-dlp reports the video itself
+    // is gone (unavailable): permanent, no retry under these settings.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_once_unavailable_video_is_recorded_permanent() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mem2-collect-service-capture-unavailable-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let takeout = dir.join("watch-history.json");
+        std::fs::write(
+            &takeout,
+            br#"[{"header":"YouTube","title":"Watched Lo-fi beats","titleUrl":"https://www.youtube.com/watch?v=abc123_-X","time":"2024-05-01T12:00:00.000Z","subtitles":[{"name":"Chill Channel","url":"https://www.youtube.com/channel/UCx"}]}]"#,
+        )
+        .unwrap();
+        let calls = dir.join("calls");
+        let script = dir.join("fake-yt-dlp.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho x >> \"{}\"\necho 'ERROR: [youtube] abc123_-X: Video unavailable' >&2\nexit 1\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let text = format!(
+            "server:\n  token: test-token-123456\ntools:\n  commands:\n    fetch_subtitles: \"{script} {{url}} {{dir}} {{stem}}\"\nsources:\n  - name: vault\n    type: folder\n    path: {vault}\n    rules:\n      - filename_glob: \"*.md\"\n        source_type: note\n",
+            script = script.display(),
+            vault = dir.join("vault").display(),
+        );
+        let loaded = Config::load_from_str(&text, &dir.join("collect.yaml")).unwrap();
+        let mut service = CollectorService::new(loaded, false).unwrap();
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 1, "{outcome:?}");
+
+        let outcome = service
+            .capture_once(&takeout, true, false, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.stats.created, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.failed, 0, "{outcome:?}");
+        assert_eq!(outcome.stats.skipped, 1, "{outcome:?}");
+        let invocations = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(invocations.lines().count(), 1, "{invocations:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

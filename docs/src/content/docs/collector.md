@@ -71,11 +71,19 @@ Among the downloaded tracks, `tools.subtitle_languages` (default
 track in a preferred language first, then translations into the
 preferred languages — so a Russian original beats an English
 auto-translation, and a German original yields its English translation.
-When a requested transcript cannot be obtained at all, the entry is
-**skipped without being recorded** and retried on the next poll/import
-(`on_transcript_error: fail`, the default) instead of being sealed
-forever as metadata-only; set `on_transcript_error: fallback` on the
-source to keep the old metadata-only entry. The one exception to the
+When a requested transcript cannot be obtained at all, the default
+`on_transcript_error: fail` policy distinguishes why. A definitive
+miss — no caption track in the requested languages, or the video
+reported unavailable, private, or removed — is recorded for the
+current fetch settings and not retried until they change (toggling
+subtitle fetching or transcription, the error policy, or the
+`fetch_subtitles` command re-attempts it). A transient failure
+(network error, HTTP 429, a bot-wall challenge, a generic `yt-dlp`
+exit) stays unrecorded but backs off across runs (1m → 5m → 15m →
+1h) instead of re-running `yt-dlp` on every poll. Either way nothing
+is captured metadata-only or sealed by accident; set
+`on_transcript_error: fallback` on the source to keep the old
+metadata-only entry instead. The one exception to the
 opt-in is a one-shot GUI file capture of a Takeout export: there the
 synthetic source enables subtitle fetching whenever a
 `fetch_subtitles` tool is configured **and** the Capture page's
