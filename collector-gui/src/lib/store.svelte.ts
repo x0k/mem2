@@ -458,9 +458,13 @@ export function createAppStore() {
   // Capture-file import: same loop the Capture page used to run locally
   // (per-file results pushed live), but rooted in the factory so it
   // survives route changes. On success, succeeded paths drop out of the
-  // selection (failures stay for retry).
+  // selection (failures stay for retry). No total timeout: an
+  // explicit user import (a large Takeout history runs for hours)
+  // is cancellable via doCancelCaptureFiles, and the backend checks
+  // the cancel flag between entries — a wall-clock cap would only
+  // kill healthy long imports (it did, at exactly 1h).
   const fileCaptureTask = createTask({
-    timeoutMs: 3_600_000,
+    timeoutMs: 0,
     execute: async (
       signal: AbortSignal,
       paths: string[],

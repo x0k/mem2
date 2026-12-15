@@ -197,6 +197,26 @@ describe("createTask", () => {
       expect(onFailure).not.toHaveBeenCalled();
       expect(rec.last().signal.aborted).toBe(false);
     });
+
+    it("timeoutMs: 0 disables the timeout", async () => {
+      const rec = recorder();
+      const onFailure = vi.fn();
+      const task = createTask<[], string, unknown>({
+        execute: rec.execute,
+        onFailure,
+        delayedMs: 5000,
+        timeoutMs: 0,
+      });
+
+      task.run();
+      await settle(80);
+
+      expect(task.isProcessing).toBe(true);
+      expect(onFailure).not.toHaveBeenCalled();
+      rec.resolve(0, "done");
+      await flush();
+      expect(task.isSuccess).toBe(true);
+    });
   });
 
   describe("abort and clear", () => {

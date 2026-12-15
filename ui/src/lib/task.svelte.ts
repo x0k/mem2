@@ -53,7 +53,9 @@ export interface TaskOptions<T extends ReadonlyArray<unknown>, R, E> {
    */
   delayedMs?: number;
   /**
-   * @default 8000
+   * @default 8000. `0` disables the timeout entirely — for explicit
+   * user-driven long operations (imports) that have their own cancel
+   * path; a wall-clock cap there only kills healthy work.
    */
   timeoutMs?: number;
 }
@@ -152,6 +154,18 @@ export function createTask<T extends ReadonlyArray<unknown>, R = unknown, E = un
     processing.abortController.abort();
   }
 
+  function armTimeout(promise: Promise<R>, args: T) {
+    clearTimeout(timeoutCallbackId);
+    timeoutCallbackId = undefined;
+    if (timeoutMs <= 0) return;
+    timeoutCallbackId = setTimeout(() => {
+      if (state.status !== "processing" || state.promise !== promise) return;
+      abort(state);
+      state = { status: "failed", reason: "timeout" };
+      options.onFailure?.(state, ...args);
+    }, timeoutMs);
+  }
+
   function runEffect(promise: Promise<R>, effect: () => void) {
     if (state.status === "failed") {
       throw new CompletionError(state);
@@ -212,12 +226,7 @@ export function createTask<T extends ReadonlyArray<unknown>, R = unknown, E = un
         delayed: true,
       };
     }, delayedMs);
-    timeoutCallbackId = setTimeout(() => {
-      if (state.status !== "processing" || state.promise !== promise) return;
-      abort(state);
-      state = { status: "failed", reason: "timeout" };
-      options.onFailure?.(state, ...args);
-    }, timeoutMs);
+    armTimeout(promise, args);
     return promise;
   }
 
