@@ -63,7 +63,7 @@
       background gists and capture decisions; `MEM2_CAPTURE_DECISIONS`
       and `MEM2_DECIDE_TIMEOUT_SECS` control the `/decide` route
       used by automatic capture; `MEM2_DISCOVER_TIMEOUT_SECS`
-      bounds `/discover`; `MEM2_CONSOLIDATION` controls automatic
+      bounds `/api/v1/discover`; `MEM2_CONSOLIDATION` controls automatic
       encounter consolidation. All these features use
       `OPENAI_API_KEY` and are unavailable without it.
 

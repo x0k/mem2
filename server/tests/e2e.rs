@@ -979,24 +979,19 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
     eprintln!("filters: source_type and since/until behave");
 
     // ---- discover ---------------------------------------------------------
-    // Internal is session-only: discover runs on the web session's cookie.
-    let (discover_cookie, discover_csrf) = service.session().await?;
+    // Discover is public v1: it runs on the bearer token, like the GUI calls it.
     let mut discovered = None;
     if embeddings {
         let reply = service
-            .call_with(
-                Method::POST,
-                "/api/internal/discover",
-                Some(&json!({"query": "brushless motor commutation", "max_results": 2})),
-                None,
-                Some(&discover_cookie),
-                Some(&discover_csrf),
+            .post(
+                "/api/v1/discover",
+                json!({"query": "brushless motor commutation", "max_results": 2}),
                 None,
             )
             .await?;
         ensure!(
             reply.status == StatusCode::OK,
-            "POST /api/internal/discover returned {}: {}",
+            "POST /api/v1/discover returned {}: {}",
             reply.status,
             reply.body
         );
@@ -1044,13 +1039,9 @@ async fn run_e2e(backend: Backend, embeddings: bool) -> Result<()> {
         discovered = Some(id_discovered);
     } else {
         let reply = service
-            .call_with(
-                Method::POST,
-                "/api/internal/discover",
-                Some(&json!({"query": "anything", "max_results": 1})),
-                None,
-                Some(&discover_cookie),
-                Some(&discover_csrf),
+            .post(
+                "/api/v1/discover",
+                json!({"query": "anything", "max_results": 1}),
                 None,
             )
             .await?;

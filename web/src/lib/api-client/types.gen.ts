@@ -303,7 +303,7 @@ export type DeletedResponse = {
 };
 
 /**
- * `POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.
+ * `POST /api/v1/discover` body. `max_results` defaults to 5 and caps at 20.
  */
 export type DiscoverRequest = {
   max_results?: number | null;
@@ -923,51 +923,6 @@ export type ResetDeferredReviewsResponses = {
 export type ResetDeferredReviewsResponse =
   ResetDeferredReviewsResponses[keyof ResetDeferredReviewsResponses];
 
-export type DiscoverRouteData = {
-  body: DiscoverRequest;
-  path?: never;
-  query?: never;
-  url: "/api/internal/discover";
-};
-
-export type DiscoverRouteErrors = {
-  /**
-   * Empty query or invalid body
-   */
-  400: ApiErrorBody;
-  /**
-   * Missing or invalid credential
-   */
-  401: ApiErrorBody;
-  /**
-   * Session request without a valid `X-Mem2-CSRF` header
-   */
-  403: ApiErrorBody;
-  /**
-   * The search endpoint failed or returned an unreadable response
-   */
-  502: ApiErrorBody;
-  /**
-   * No `OPENAI_API_KEY` configured, so discovery is disabled
-   */
-  503: ApiErrorBody;
-  /**
-   * The search endpoint timed out
-   */
-  504: ApiErrorBody;
-};
-
-export type DiscoverRouteError = DiscoverRouteErrors[keyof DiscoverRouteErrors];
-
-export type DiscoverRouteResponses = {
-  /**
-   * Web results from the configured search endpoint; nothing is stored
-   */
-  200: DiscoverResponse;
-};
-
-export type DiscoverRouteResponse = DiscoverRouteResponses[keyof DiscoverRouteResponses];
-
 export type CreateDocumentInternalData = {
   /**
    * Like the public create, plus server-side derivation: a prose capture with a URL but no `external_id` is keyed by the canonical URL
@@ -1262,6 +1217,51 @@ export type DecideRouteResponses = {
 };
 
 export type DecideRouteResponse = DecideRouteResponses[keyof DecideRouteResponses];
+
+export type DiscoverRouteData = {
+  body: DiscoverRequest;
+  path?: never;
+  query?: never;
+  url: "/api/v1/discover";
+};
+
+export type DiscoverRouteErrors = {
+  /**
+   * Empty query or invalid body
+   */
+  400: ApiErrorBody;
+  /**
+   * Missing or invalid credential
+   */
+  401: ApiErrorBody;
+  /**
+   * Session request without a valid `X-Mem2-CSRF` header
+   */
+  403: ApiErrorBody;
+  /**
+   * The search endpoint failed or returned an unreadable response
+   */
+  502: ApiErrorBody;
+  /**
+   * No `OPENAI_API_KEY` configured, so discovery is disabled
+   */
+  503: ApiErrorBody;
+  /**
+   * The search endpoint timed out
+   */
+  504: ApiErrorBody;
+};
+
+export type DiscoverRouteError = DiscoverRouteErrors[keyof DiscoverRouteErrors];
+
+export type DiscoverRouteResponses = {
+  /**
+   * Web results from the configured search endpoint; nothing is stored
+   */
+  200: DiscoverResponse;
+};
+
+export type DiscoverRouteResponse = DiscoverRouteResponses[keyof DiscoverRouteResponses];
 
 export type DeleteAllDocumentsData = {
   body?: never;

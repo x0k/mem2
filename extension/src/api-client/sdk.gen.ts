@@ -3,6 +3,9 @@
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from "./client";
 import { client } from "./client.gen";
 import type {
+  BulkDocumentsData,
+  BulkDocumentsErrors,
+  BulkDocumentsResponses,
   CreateDocumentData,
   CreateDocumentErrors,
   CreateDocumentInternalData,
@@ -187,33 +190,6 @@ export const resetDeferredReviews = <ThrowOnError extends boolean = false>(
     ],
     url: "/api/internal/consolidation/reset-reviews",
     ...options,
-  });
-
-/**
- * `POST /api/internal/discover` — proxy one web-search call, persist nothing.
- *
- * The upstream is not keyed by document, so there is no cache and no write. The
- * query and the result text deliberately never reach `tracing`: the request line
- * (POST body) is not logged, and the failure mapper only reports the status.
- */
-export const discoverRoute = <ThrowOnError extends boolean = false>(
-  options: Options<DiscoverRouteData, ThrowOnError>,
-): RequestResult<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError> =>
-  (options.client ?? client).post<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError>({
-    security: [
-      { name: "X-Mem2-CSRF", type: "apiKey" },
-      {
-        in: "cookie",
-        name: "__Host-mem2_session",
-        type: "apiKey",
-      },
-    ],
-    url: "/api/internal/discover",
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...options.headers,
-    },
   });
 
 /**
@@ -415,6 +391,37 @@ export const decideRoute = <ThrowOnError extends boolean = false>(
   });
 
 /**
+ * `POST /api/v1/discover` — proxy one web-search call, persist nothing.
+ *
+ * The upstream is not keyed by document, so there is no cache and no write. The
+ * query and the result text deliberately never reach `tracing`: the request line
+ * (POST body) is not logged, and the failure mapper only reports the status.
+ * Public like `decide`: standalone clients (the desktop GUI above all) run web
+ * search beside memory search with a bearer credential, so an API key may
+ * spend upstream search quota here.
+ */
+export const discoverRoute = <ThrowOnError extends boolean = false>(
+  options: Options<DiscoverRouteData, ThrowOnError>,
+): RequestResult<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError> =>
+  (options.client ?? client).post<DiscoverRouteResponses, DiscoverRouteErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/v1/discover",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
  * `DELETE /api/v1/documents` — the caller's whole archive. Other users are untouched.
  */
 export const deleteAllDocuments = <ThrowOnError extends boolean = false>(
@@ -472,6 +479,34 @@ export const createDocument = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/api/v1/documents",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
+ * `POST /api/v1/documents/bulk` — apply a bulk operation to a selection of
+ * the caller's documents. The operation is named on the body (`"delete"`
+ * today); future bulk operations add a value rather than a new route. The
+ * selection is shared by every operation: explicit `ids`, or a `query` the
+ * server resolves itself (see [`matching_document_ids`]).
+ */
+export const bulkDocuments = <ThrowOnError extends boolean = false>(
+  options: Options<BulkDocumentsData, ThrowOnError>,
+): RequestResult<BulkDocumentsResponses, BulkDocumentsErrors, ThrowOnError> =>
+  (options.client ?? client).post<BulkDocumentsResponses, BulkDocumentsErrors, ThrowOnError>({
+    security: [
+      { scheme: "bearer", type: "http" },
+      { name: "X-Mem2-CSRF", type: "apiKey" },
+      {
+        in: "cookie",
+        name: "__Host-mem2_session",
+        type: "apiKey",
+      },
+    ],
+    url: "/api/v1/documents/bulk",
     ...options,
     headers: {
       "Content-Type": "application/json",

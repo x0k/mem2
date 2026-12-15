@@ -1,4 +1,5 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 import { playwright } from "@vitest/browser-playwright";
 import Icons from "unplugin-icons/vite";
 import { defineConfig } from "vitest/config";
@@ -11,7 +12,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   // Mirror collector-gui: Svelte compiles components and .svelte.ts rune
   // modules; Icons resolves the ~icons/* imports in some components.
-  plugins: [svelte(), Icons({ compiler: "svelte" })],
+  // Tailwind compiles tests/test.css (loaded via setupFiles below) so the
+  // browser tests render with the hosts' utilities, not unstyled defaults.
+  plugins: [svelte(), tailwindcss(), Icons({ compiler: "svelte" })],
   test: {
     expect: { requireAssertions: true },
     projects: [
@@ -27,6 +30,7 @@ export default defineConfig({
           // Tests live in tests/, not src/lib: svelte-package has no
           // exclude option and would ship *.test.js files in dist/.
           include: ["tests/**/*.svelte.test.ts"],
+          setupFiles: ["./tests/setup.ts"],
         },
       },
       {

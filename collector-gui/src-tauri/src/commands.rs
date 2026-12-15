@@ -591,6 +591,22 @@ pub(crate) async fn client_search(
 }
 
 #[tauri::command]
+pub(crate) async fn client_discover(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> CmdResult<Value> {
+    client_request(
+        &state,
+        reqwest::Method::POST,
+        &["api", "v1", "discover"],
+        Vec::new(),
+        Some(body),
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn client_list_documents(
     state: tauri::State<'_, AppState>,
     query: Value,

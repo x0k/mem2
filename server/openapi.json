@@ -609,7 +609,7 @@
         "type": "object"
       },
       "DiscoverRequest": {
-        "description": "`POST /api/internal/discover` body. `max_results` defaults to 5 and caps at 20.",
+        "description": "`POST /api/v1/discover` body. `max_results` defaults to 5 and caps at 20.",
         "properties": {
           "max_results": {
             "format": "int32",
@@ -2187,104 +2187,6 @@
         ]
       }
     },
-    "/api/internal/discover": {
-      "post": {
-        "description": "The upstream is not keyed by document, so there is no cache and no write. The\nquery and the result text deliberately never reach `tracing`: the request line\n(POST body) is not logged, and the failure mapper only reports the status.",
-        "operationId": "discover_route",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DiscoverRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DiscoverResponse"
-                }
-              }
-            },
-            "description": "Web results from the configured search endpoint; nothing is stored"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Empty query or invalid body"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "Session request without a valid `X-Mem2-CSRF` header"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "The search endpoint failed or returned an unreadable response"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "No `OPENAI_API_KEY` configured, so discovery is disabled"
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorBody"
-                }
-              }
-            },
-            "description": "The search endpoint timed out"
-          }
-        },
-        "security": [
-          {
-            "csrfToken": [],
-            "sessionCookie": []
-          }
-        ],
-        "summary": "`POST /api/internal/discover` — proxy one web-search call, persist nothing.",
-        "tags": [
-          "discovery"
-        ]
-      }
-    },
     "/api/internal/documents": {
       "post": {
         "operationId": "create_document_internal",
@@ -2813,6 +2715,107 @@
           }
         ],
         "summary": "`POST /api/v1/decide` answers one capture question. It is intentionally\nnot a general-purpose classifier: the request shape is the extension's\ncandidate summary, and the response is a closed label set.",
+        "tags": [
+          "discovery"
+        ]
+      }
+    },
+    "/api/v1/discover": {
+      "post": {
+        "description": "The upstream is not keyed by document, so there is no cache and no write. The\nquery and the result text deliberately never reach `tracing`: the request line\n(POST body) is not logged, and the failure mapper only reports the status.\nPublic like `decide`: standalone clients (the desktop GUI above all) run web\nsearch beside memory search with a bearer credential, so an API key may\nspend upstream search quota here.",
+        "operationId": "discover_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverResponse"
+                }
+              }
+            },
+            "description": "Web results from the configured search endpoint; nothing is stored"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Empty query or invalid body"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Session request without a valid `X-Mem2-CSRF` header"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The search endpoint failed or returned an unreadable response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "No `OPENAI_API_KEY` configured, so discovery is disabled"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "The search endpoint timed out"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "csrfToken": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "`POST /api/v1/discover` — proxy one web-search call, persist nothing.",
         "tags": [
           "discovery"
         ]

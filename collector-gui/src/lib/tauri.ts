@@ -33,6 +33,9 @@ import type {
   Category as GenCategory,
   CategoryCount as GenCategoryCount,
   DeletedResponse,
+  DiscoverRequest,
+  DiscoverResponse,
+  DiscoverResult,
   Doc,
   DocBody,
   FilterQuery,
@@ -51,6 +54,9 @@ export type {
   CaptureQuality,
   CaptureResult,
   DeletedResponse,
+  DiscoverRequest,
+  DiscoverResponse,
+  DiscoverResult,
   Doc,
   Hit,
   ListDocumentsResponse,
@@ -446,6 +452,19 @@ export interface ListDocumentsQuery extends DocumentFilters {
 
 export async function clientSearch(body: SearchBody): Promise<SearchResponse> {
   return invoke<SearchResponse>("client_search", { body });
+}
+
+/**
+ * One web-search call (`POST /api/v1/discover`), mapped to the shared
+ * panel's camelCase shape. Like the other `client_*` wrappers it takes
+ * no AbortSignal — the Tauri invoke cannot be aborted; the panel's
+ * query discards stale answers instead.
+ */
+export async function clientDiscover(
+  body: DiscoverRequest,
+): Promise<{ results: DiscoverResult[]; tookMs: number }> {
+  const wire = await invoke<DiscoverResponse>("client_discover", { body });
+  return { results: wire.results, tookMs: wire.took_ms };
 }
 
 export async function clientListDocuments(

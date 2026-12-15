@@ -18,9 +18,15 @@
     # in real Chromium via Vitest browser mode). The tag must match the
     # npm `playwright` version pinned in pnpm-workspace.yaml — bump both
     # together, or Playwright looks for a browser revision that is not in
-    # the patched set this flake provides. Deliberately not `follows`ing
-    # nixpkgs: the driver is built and tested against its own.
-    playwright.url = "github:pietdevries94/playwright-web-flake/1.66.0";
+    # the patched set this flake provides. `follows` mem2's nixpkgs on
+    # purpose: with its own pin, the devshell's LD_LIBRARY_PATH mixed two
+    # nixpkgs generations (glibc 2.42 libm vs an alsa-lib built for
+    # GLIBC_2.43) and the patched Chromium died at launch. One generation
+    # in the shell keeps the browser tests runnable as-is.
+    playwright = {
+      url = "github:pietdevries94/playwright-web-flake/1.66.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -500,6 +506,10 @@
           export CARGO_I686_LINUX_ANDROID="${rustAndroidCargo}"
           # Component tests: use the flake's patched browsers instead of
           # a CDN download (which cannot run on NixOS — missing system libs).
+          # The Playwright input follows this flake's nixpkgs (see the
+          # input comment): the shell's LD_LIBRARY_PATH must stay within
+          # one nixpkgs generation or the patched Chromium dies at launch
+          # mixing glibc versions.
           export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
           export PLAYWRIGHT_BROWSERS_PATH="${playwright.packages.${system}.playwright-driver.browsers}"
         '';

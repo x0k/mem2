@@ -5,7 +5,7 @@
   import type { UiIcon } from "./types";
 
   // Shared segmented / radiogroup control behind ThemeToggle,
-  // LanguageToggle and the other pill/joined/compact option groups in the
+  // LanguageToggle and the other pill/compact/field option groups in the
   // host apps. `value` is bindable, so pure-state parents can use
   // `bind:value` — plainly for a variable, or as a function binding
   // (`bind:value={get, set}`) when the backing store isn't a plain variable
@@ -38,7 +38,7 @@
     value?: V;
     onchange?: (value: V) => void;
     ariaLabel: string;
-    variant?: "pill" | "joined" | "compact" | "field";
+    variant?: "pill" | "compact" | "field";
     disabled?: boolean;
     class?: ClassValue;
   }
@@ -73,14 +73,6 @@
       inactive: "text-muted hover:bg-panel-2 hover:text-ink",
       icon: "size-4",
     },
-    joined: {
-      container: "flex",
-      button:
-        "grid w-10 cursor-pointer place-items-center border-y border-r py-2 text-sm transition-colors first:rounded-l-md first:border-l last:rounded-r-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50",
-      active: "border-line bg-panel-2 text-ink font-semibold",
-      inactive: "border-line bg-canvas text-muted hover:text-ink",
-      icon: "size-5",
-    },
     compact: {
       container:
         "border-line bg-canvas inline-flex items-center gap-0.5 rounded-[7px] border p-0.5",
@@ -91,6 +83,8 @@
       icon: "size-4",
     },
   };
+
+  const variantStyles = $derived(variants[variant]);
 
   let buttonEls: Array<HTMLButtonElement | undefined> = [];
 
@@ -168,7 +162,7 @@
   }
 </script>
 
-<div class={[variants[variant].container, extra]} role="radiogroup" aria-label={ariaLabel}>
+<div class={[variantStyles.container, extra]} role="radiogroup" aria-label={ariaLabel}>
   {#each options as option, index (option.value)}
     {@const accessibleName = option.ariaLabel ?? option.label ?? option.title}
     {@const Icon = option.icon}
@@ -181,15 +175,15 @@
       tabindex={index === tabbableIndex ? 0 : -1}
       disabled={optionDisabled(option)}
       class={[
-        variants[variant].button,
-        value === option.value ? variants[variant].active : variants[variant].inactive,
+        variantStyles.button,
+        value === option.value ? variantStyles.active : variantStyles.inactive,
       ]}
       onclick={() => choose(option)}
       onkeydown={(event) => handleKeydown(event, index)}
       {@attach registerButton(index)}
     >
       {#if Icon}
-        <Icon class={variants[variant].icon} aria-hidden="true" />
+        <Icon class={variantStyles.icon} aria-hidden="true" />
       {/if}
       {#if option.label && !option.iconOnly}
         {option.label}
